@@ -14,7 +14,7 @@ Set-Location $PSScriptRoot
 Copy-Item app\native\PinDown.apk "$folder\PinDown-$version-android.apk" -Force
 & $iscc /Qp "/DVersion=$version" "/DSource=$PSScriptRoot\build\package\PinDown" "/DOut=$folder" installer.iss; if ($LASTEXITCODE) { throw "installer" }
 Remove-Item "$folder\PinDown-$version-portable.zip" -ErrorAction SilentlyContinue
-tar -a -c -f "$folder\PinDown-$version-portable.zip" -C build\package PinDown; if ($LASTEXITCODE) { throw "zip" }
+& "$env:SystemRoot\System32\tar.exe" -a -c -f "$folder\PinDown-$version-portable.zip" -C build\package PinDown; if ($LASTEXITCODE) { throw "zip" }
 git archive --format=zip "--prefix=PinDown-$version/" -o "$folder\PinDown-$version-source.zip" HEAD; if ($LASTEXITCODE) { throw "source" }
 # What running copies of PinDown read to learn about this version, see app\update.py.
 $entry = { param($name) $f = Get-Item "$folder\$name"; [ordered]@{ name = $f.Name; size = $f.Length; sha256 = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() } }
