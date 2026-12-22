@@ -110,6 +110,7 @@ public class Update extends BroadcastReceiver {
             } catch (Exception e) {
                 Log.w(HelpService.TAG, "update: " + e);
                 state = "failed";
+                Store.all(c).edit().remove("update_looked").apply();        // what was known may be out of date: ask again
                 try { if (id >= 0) p.abandonSession(id); } catch (RuntimeException f) { /* gone already */ }
             } finally {
                 wifi.close();
