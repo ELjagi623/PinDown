@@ -118,9 +118,16 @@ class PeersTests(unittest.TestCase):
         real = P._connect
         P._connect = lambda address, seconds=4: (_ for _ in ()).throw(OSError("blocked")) if address.endswith(f":{b.port}") else real(address, seconds)
         try:
-            for c in list(a.contacts):
+            old = a.contacts + b.contacts
+            for c in old:
                 c.line.close()
-            until(lambda: a.contact(b.id) and not a.contact(b.id).line.dialed)
+
+            def turned():
+                for c in list(a.contacts):
+                    if c.line.dialed:                           # one that was on its way when the firewall came
+                        c.line.close()
+                return all((c := x.contact(y.id)) and c not in old and c.line.dialed == (x is b) for x, y in ((a, b), (b, a)))
+            until(turned)
             self.ready(a, b)
             self.ready(b, a)
             self.assertGreater(self.download(a).bytes.get("lan:" + b.id, 0), 0)
