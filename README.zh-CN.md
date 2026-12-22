@@ -3,10 +3,11 @@
 
   # PinDown
 
-  **让电脑、手机和平板协同下载同一个文件的下载工具**
+  **让多台电脑、手机和平板协同下载同一个文件的下载工具**
 
   [![Release](https://img.shields.io/github/v/release/ELjagi623/PinDown?style=flat-square&color=0071e3&label=%E7%89%88%E6%9C%AC)](https://github.com/ELjagi623/PinDown/releases/latest)
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
+  ![macOS](https://img.shields.io/badge/macOS-12%2B-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
   [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -17,7 +18,7 @@
   <img src="docs/window-zh.png" width="780" alt="PinDown 主窗口：电脑、两台安卓手机和一台 iPhone 正在协同下载">
 </div>
 
-校园、宿舍和办公网络通常会限制每台设备的速度。PinDown 将文件分段，由每台设备通过各自的 Wi-Fi 连接下载其中一部分；手机将数据直接传给电脑，由电脑合并并校验文件。
+校园、宿舍和办公网络通常会限制每台设备的速度。PinDown 将文件分段，由每台设备通过各自的 Wi-Fi 连接下载其中一部分；其他设备将数据直接传给发起下载的电脑，由其合并并校验文件。
 
 在每台设备限速约 4 MB/s 的网络中，下载 228 MB 仅用电脑需 64 秒，加入一台安卓手机后为 38 秒。
 
@@ -26,7 +27,9 @@
 
 ## 功能
 
-- **多设备协同下载**：多台安卓手机、iPhone 和 iPad 可参与同一个下载任务。预计耗时较长时自动加入，并持续至下载完成。
+- **多设备协同下载**：多台电脑、安卓手机、iPhone 和 iPad 可参与同一个下载任务。预计耗时较长时自动加入，并持续至下载完成。
+- **一次配对，自动协助**：已配对的电脑会自动互相发现并参与下载。不设固定的主设备，由发起下载的电脑负责调度。
+- **后台运行**：PinDown 随电脑启动，在系统托盘或菜单栏中待命。
 - **仅使用 Wi-Fi**：手机下载从不使用移动数据，也不提供相关选项。
 - **稳定下载**：动态分段、自动重试，暂停、重启或意外退出后均可断点续传。
 - **浏览器扩展**：接管 Chrome 和 Edge 的下载，在视频上显示下载按钮，并列出网页中的全部文件。
@@ -53,7 +56,17 @@
 
 ## 添加设备
 
-将电脑和手机连接至 Wi-Fi，然后在 PinDown 中打开**设置 > 设备 > 添加**。
+将设备连接至同一网络，然后在 PinDown 中打开**设置 > 设备 > 添加**。
+
+### 电脑
+
+1. 在两台电脑上均打开**设置 > 设备 > 添加**。
+2. 在其中一台上，选择另一台电脑旁的**配对**。
+3. 在两台电脑上确认显示的六位数字一致。
+
+此后，只要两台电脑都在运行 PinDown，即可相互协助下载。首次使用时 Windows 防火墙可能请求授权，请选择**允许**；两台电脑中有一台可被访问即可。如需停止，可关闭**允许已配对的设备通过此电脑下载**，或移除该设备。
+
+电脑处于按流量计费的网络或电量不足时，不会协助下载。
 
 ### 安卓
 
@@ -65,7 +78,7 @@
 
 ### iPhone 和 iPad
 
-无需安装 App，有两种连接方式：
+无需安装 App 即可使用，有两种连接方式：
 
 | | Wi-Fi | USB 数据线 |
 | --- | --- | --- |
@@ -75,6 +88,8 @@
 
 > [!TIP]
 > 学校和酒店的网络通常会隔离设备。如果 iPhone 无法打开页面，请使用 USB 数据线。
+
+`ios` 目录中另有 iPhone App，支持所有无需登录的网站，并可在后台保持在线。该 App 尚未上架 App Store，需使用 Xcode 构建并签名。安装后，在 PinDown 中选择 **iPhone, iPad > 使用 PinDown App** 并扫描二维码。
 
 ## 浏览器扩展
 
@@ -96,7 +111,7 @@ python pindown.py 链接 --list                         # 列出文件和大小
 python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 ```
 
-重新运行同一条命令即可续传。仅当全部文件下载完成时，退出码才为 `0`。
+已在 PinDown 窗口中配对的电脑也会参与命令行下载。重新运行同一条命令即可续传。仅当全部文件下载完成时，退出码才为 `0`。
 
 ## 兼容性
 
@@ -108,7 +123,10 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 | 安卓（无线） | 实验性功能，默认关闭 |
 | iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
 | iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
-| macOS 和 Linux | 可从源码运行，尚未测试 |
+| 多台电脑 | 已在同一网络的多个 PinDown 之间测试 |
+| macOS | 已在 macOS 15 上通过自动测试，尚未在实体 Mac 上使用 |
+| iPhone App | 已在 iOS 模拟器中通过自动测试，尚未在真机上测试 |
+| Linux | 可从源码运行，尚未测试 |
 
 不支持 BT 种子、磁力链接和网盘页面。如果服务器不支持分段下载，则仅使用电脑下载。
 
@@ -118,6 +136,8 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 - 浏览器扩展提供的 Cookie 仅保留在本机，只发送给所属网站，不会发送到手机。
 - 剪贴板仅用于识别下载链接，会忽略密码管理器标记为私密的内容，也可以关闭此功能。
 - Hugging Face 令牌从本机读取，仅发送给 huggingface.co。
+- 配对密钥仅保存在两台设备上。链接经过加密，所有数据均校验是否被篡改；仅在打开“添加设备”时，其他电脑才能发现此电脑。
+- 协助下载的电脑仅访问互联网地址，不会访问其所在局域网中的设备。
 - 为确认 iPhone 与电脑处于同一网络且未使用移动数据，PinDown 会通过 Cloudflare 或 ipify 比较公网 IP 地址。
 - 检查更新时仅向 GitHub 请求一个公开文件，可在设置中关闭。
 
@@ -129,7 +149,9 @@ python pindown.py        # 运行
 .\build.ps1              # 生成 dist\PinDown\PinDown.exe
 ```
 
-`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，可单独运行，例如 `python tests/test_core.py`。
+在 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
+
+`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。Mac 和 iPhone 版本由 GitHub Actions 构建并测试。
 
 ## 致谢
 

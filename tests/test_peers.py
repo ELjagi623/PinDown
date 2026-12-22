@@ -18,7 +18,8 @@ from app import core, peers as P
 
 P.LOCAL_OK = True
 HOME = {"127.0.0.1": "127.0.0.1"}
-PORTS = range(47460, 47472)
+_first = 20000 + os.getpid() // 4 % 2000 * 12       # tests that run at the same time must not meet each other
+PORTS = range(_first, _first + 12)
 
 
 def until(what, seconds=15):

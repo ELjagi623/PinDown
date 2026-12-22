@@ -405,6 +405,7 @@ class Peers:
         self.questions, self.found, self.ring = [], {}, b""         # what was asked; computers that strangers can see
         self.sheet = self.wanted = 0.0
         self.invite = None                      # the secret in the QR code
+        self.asked_wall = False, 0.0            # does the firewall block this program, and when that was read
         self.pairing, self.choice = None, threading.Event()
         self.server = self.ear = None
         self.port, self.running, self.closed = 0, False, False
@@ -865,8 +866,14 @@ class Peers:
                      if now - f["seen"] < 7 and i not in there]
         self.start()
         return {"name": self.name, "found": found, "pairing": dict(self.pairing) if self.pairing else None,
-                "note": "web_offline" if not self.caller.places() else "web_blocked" if web.firewall_blocks() else "",
+                "note": "web_offline" if not self.caller.places() else "web_blocked" if self._blocked() else "",
                 "address": next(iter(self.addresses()), "").partition(":")[0]}
+
+    def _blocked(self):
+        """Reading the rules of the firewall takes a while, so not every second."""
+        if time.time() - self.asked_wall[1] > 10:
+            self.asked_wall = web.firewall_blocks(), time.time()
+        return self.asked_wall[0]
 
     def nearby_end(self):
         self.sheet, self.invite = 0.0, None

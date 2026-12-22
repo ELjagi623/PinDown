@@ -3,10 +3,11 @@
 
   # PinDown
 
-  **A download manager that combines your computer, phones and tablets**
+  **A download manager that combines your computers, phones and tablets**
 
   [![Release](https://img.shields.io/github/v/release/ELjagi623/PinDown?style=flat-square&color=0071e3)](https://github.com/ELjagi623/PinDown/releases/latest)
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
+  ![macOS](https://img.shields.io/badge/macOS-12%2B-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
   [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -17,7 +18,7 @@
   <img src="docs/window.png" width="780" alt="PinDown main window with two active downloads shared by a computer, two Android phones and an iPhone">
 </div>
 
-Campus, dormitory and office networks often limit the speed of each device. PinDown splits a file into segments and lets every connected device download its share over its own Wi-Fi connection. The phone passes the data straight to the computer, which assembles and verifies the file.
+Campus, dormitory and office networks often limit the speed of each device. PinDown splits a file into segments and lets every connected device download its share over its own Wi-Fi connection. The other devices pass the data straight to the computer where the download was started, which assembles and verifies the file.
 
 On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one Android phone, compared with 64 seconds on the computer alone.
 
@@ -26,7 +27,9 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 
 ## Features
 
-- **Multi-device download**: several Android phones, iPhones and iPads can take part in the same download. They join when a download is expected to take long and stay until it is finished.
+- **Multi-device download**: several computers, Android phones, iPhones and iPads can take part in the same download. They join when a download is expected to take long and stay until it is finished.
+- **Pair once**: paired computers find each other again and help automatically. There is no fixed main device: the computer on which a download is started coordinates it.
+- **Runs in the background**: PinDown starts with the computer and waits in the system tray or menu bar.
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
@@ -53,7 +56,17 @@ Copy a download link, and PinDown offers to download it.
 
 ## Adding devices
 
-Connect the computer and the phone to Wi-Fi, then open **Settings > Devices > Add** in PinDown.
+Connect the devices to the same network, then open **Settings > Devices > Add** in PinDown.
+
+### Computers
+
+1. Open **Settings > Devices > Add** on both computers.
+2. On one of them, select **Pair** next to the other computer.
+3. Confirm on both that the same six digits are shown.
+
+From then on, each computer can download through the other whenever both are running PinDown. Windows Firewall may ask for permission the first time; select **Allow**. It is enough if one of the two computers can be reached. To stop sharing, turn off **Allow paired devices to download through this computer**, or remove the device.
+
+A computer never assists over a metered network, or when its battery is low.
 
 ### Android
 
@@ -65,7 +78,7 @@ If PinDown asks for phone support, it downloads Android Platform Tools from Goog
 
 ### iPhone and iPad
 
-No app is required. There are two ways to connect:
+No app is required. There are two ways to connect without one:
 
 | | Wi-Fi | USB cable |
 | --- | --- | --- |
@@ -75,6 +88,8 @@ No app is required. There are two ways to connect:
 
 > [!TIP]
 > School and hotel networks often isolate devices. If the page does not open on the iPhone, use the USB cable.
+
+There is also an app in `ios`, which supports all sites that do not require sign-in and stays available in the background. It is not in the App Store, so it has to be built and signed with Xcode. In PinDown, select **iPhone, iPad > Use the PinDown app** and scan the QR code.
 
 ## Browser extension
 
@@ -96,7 +111,7 @@ python pindown.py LINK --list                         # list files and sizes
 python pindown.py LINK --include "*Q4_K_M*.gguf"      # download selected files only
 ```
 
-Run the same command again to resume. The exit code is `0` only when every file is complete.
+Computers that were paired in the PinDown window assist here as well. Run the same command again to resume. The exit code is `0` only when every file is complete.
 
 ## Compatibility
 
@@ -108,7 +123,10 @@ Run the same command again to resume. The exit code is `0` only when every file 
 | Android without a cable | Experimental, off by default |
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
-| macOS and Linux | From source, not tested |
+| Several computers | Tested between PinDown instances on one network |
+| macOS | Tested automatically on macOS 15, not yet used on a physical Mac |
+| iPhone app | Tested automatically in the iOS Simulator, not yet on a physical device |
+| Linux | From source, not tested |
 
 Torrents, magnet links and cloud drive pages are not supported. If a server does not support partial downloads, only the computer is used.
 
@@ -118,6 +136,8 @@ Torrents, magnet links and cloud drive pages are not supported. If a server does
 - Cookies from the browser extension stay on the computer. They are sent only to the site they belong to and never to a phone.
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
+- Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
+- A computer that assists fetches only addresses on the internet, never devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
 - Update checks request a public file from GitHub and can be turned off in Settings.
 
@@ -129,7 +149,9 @@ python pindown.py        # run
 .\build.ps1              # build dist\PinDown\PinDown.exe
 ```
 
-`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests` and run individually, for example `python tests/test_core.py`.
+On a Mac, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
+
+`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them. The Mac and iPhone versions are built and tested on GitHub Actions.
 
 ## Acknowledgements
 
