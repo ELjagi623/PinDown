@@ -38,8 +38,7 @@ jobs:
       - run: pip install -q -r requirements.txt pillow
       - name: Window
         run: |
-          python tests/look_mac.py pictures
-          python tests/look_mac.py pictures --background
+          python tests/look_mac.py pictures && python tests/look_mac.py pictures --background
       - name: Build
         if: always()
         run: ./build_mac.sh ${{ matrix.chip }}

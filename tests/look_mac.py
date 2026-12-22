@@ -1,4 +1,5 @@
 """Drives the real window on a Mac with private settings and takes pictures. Run on a Mac: python tests/look_mac.py <folder for pictures>"""
+import faulthandler
 import os
 import subprocess
 import sys
@@ -123,8 +124,17 @@ W.Api = Api
 
 def body():
     began = time.time()
-    api = until(lambda: ref and ref[0]._corner and ref[0], 60)
+    api = until(lambda: ref and ref[0]._corner and ref[0], 30)
     print(f"started after {time.time() - began:.1f} s", flush=True)
+    if not api:                             # say as much as possible about what it waits for
+        import webview
+        for w in webview.windows:
+            print("window", w.title, w.real_url, {e: getattr(w.events, e).is_set() for e in ("before_show", "shown", "before_load", "loaded")})
+        sys.stdout.flush()
+        faulthandler.dump_traceback(all_threads=True)
+        shot("stuck")
+        print("FAILED: does not start", flush=True)
+        os._exit(2)
     try:
         drive(api, "--background" in sys.argv)
     except Exception:
