@@ -1,5 +1,5 @@
 """The real PinDown and the Swift part of the iPhone app, on one Mac: pair with the code, then download together.
-Run on a Mac: python tests/with_apple.py partner | simulator <udid>"""
+Run on a Mac: python tests/with_apple.py partner | simulator <udid> <PinDown.app> <folder for pictures>"""
 import hashlib
 import os
 import re
@@ -27,6 +27,29 @@ def until(what, seconds, words):
     raise SystemExit(f"FAILED: {words}")
 
 
+class Phone:
+    """The app in a simulator."""
+
+    def __init__(self, udid, app, pictures):
+        self.udid, self.pictures = udid, os.path.abspath(pictures)
+        os.makedirs(self.pictures, exist_ok=True)
+        self.do("install", app)
+
+    def do(self, what, *more):
+        subprocess.run(["xcrun", "simctl", what, self.udid, *more], check=True, timeout=300)
+
+    def start(self, *words):
+        print("start", *("..." if "k=" in w else w for w in words), flush=True)
+        subprocess.run(["xcrun", "simctl", "launch", "--terminate-running-process", self.udid, "app.pindown.ios", *words], check=True, timeout=300)
+
+    def stop(self):
+        self.do("terminate", "app.pindown.ios")
+
+    def shot(self, name, after=12):
+        time.sleep(after)                               # it is slow there
+        self.do("io", "screenshot", os.path.join(self.pictures, name + ".png"))
+
+
 def main():
     how, home = sys.argv[1], tempfile.mkdtemp()
     P.LOCAL_OK = True
@@ -48,16 +71,19 @@ def main():
             a.nearby()
             time.sleep(1)
     threading.Thread(target=sheet, daemon=True).start()
+    job = phone = None
     if how == "partner":
         job = subprocess.Popen(["swift", "run", "--package-path", IOS, "partner", link, "--local"], stdin=subprocess.PIPE)
     else:
-        job = subprocess.Popen(["xcodebuild", "test-without-building", "-project", os.path.join(IOS, "PinDown.xcodeproj"), "-scheme", "PinDown",
-                                "-destination", f"id={sys.argv[2]}", "-derivedDataPath", os.path.join(IOS, "build"),
-                                "-resultBundlePath", os.path.join(IOS, "build", "pairing.xcresult"),
-                                "-only-testing:PinDownUITests/ScreenTests/testPairsWithTheComputer"],
-                               env={**os.environ, "TEST_RUNNER_PINDOWN_LINK": link})
+        phone = Phone(*sys.argv[2:5])
+        for language in ("en", "zh-Hans"):
+            phone.start("--fresh", "-AppleLanguages", f"({language})")
+            phone.shot("main-" + language)
+        phone.start("--fresh", "--link", link)          # it asks first
+        phone.shot("ask")
+        phone.start("--local", "--link", link, "--agree")
     try:
-        device = until(lambda: next(iter(a.look()[0]), None) or (job.poll() and "over"), 240, f"nobody paired; peers {a.peers and list(a.names)}, {a.look()}")
+        device = until(lambda: next(iter(a.look()[0]), None) or (job and job.poll() and "over"), 240, f"nobody paired; peers {a.peers and list(a.names)}, {a.look()}")
         if device == "over":
             raise SystemExit("FAILED: it ended early")
         print("ready:", a.info(device), flush=True)
@@ -67,6 +93,8 @@ def main():
             d = core.Download(core.look_up(T.BASE + "/file.bin")[1], os.path.join(home, str(n)), "always")
             began = time.time()
             d.start()
+            if phone and n == 1:
+                phone.shot("helping", 1)
             d.thread.join(90)
             with open(d.entries[0].target, "rb") as f:
                 same = hashlib.sha256(f.read()).hexdigest() == T.SHA
@@ -76,8 +104,12 @@ def main():
         if how == "partner":
             a.forget(device)
             time.sleep(2)
-        elif job.wait(200):
-            raise SystemExit("FAILED: the app's own test")
+        else:
+            phone.stop()
+            until(lambda: not a.look()[0], 40, "it is still there")
+            phone.start("--local")                      # it remembers the computer
+            until(lambda: a.look()[0], 90, "it has forgotten the computer")
+            phone.shot("paired")
         print("OK")
     finally:
         a.close()

@@ -28,6 +28,11 @@ struct ContentView: View {
                 Button("cancel", role: .cancel) {}
                 Button("ok") { model.rename(name) }
             }
+        #if DEBUG
+            .onChange(of: model.invitation) { i in
+                if let i, ProcessInfo.processInfo.arguments.contains("--agree") { model.invitation = nil; pair(i) }     // nobody is there to tap
+            }
+        #endif
     }
 
     /// With the questions about pairs. In parts, because the compiler gives up on one long expression.
@@ -75,7 +80,7 @@ struct ContentView: View {
         Task {
             failed = await !helper.pair(i)
             pairing = false
-            if !failed { Notice.allow() }
+            if !failed && !ProcessInfo.processInfo.arguments.contains("--agree") { Notice.allow() }
         }
     }
 

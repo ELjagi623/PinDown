@@ -41,16 +41,6 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
-  PinDownUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources: [UITests]
-    dependencies: [{ target: PinDown }]
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.pindown.ios.uitests
 schemes:
   PinDown:
-    build: { targets: { PinDown: all, PinDownUITests: [test] } }
-    test: { targets: [PinDownUITests] }
+    build: { targets: { PinDown: all } }

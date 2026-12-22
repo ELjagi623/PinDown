@@ -23,26 +23,19 @@ jobs:
         run: swift test --package-path ios
       - name: With the real program
         run: python tests/with_apple.py partner
-      - name: Start an iPhone
-        run: |
-          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
-          echo "UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
       - name: Build the app
         run: |
           curl -fsSL -o "$RUNNER_TEMP/x.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip      # brew builds it for minutes
           unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP"
           cd ios && "$RUNNER_TEMP/xcodegen/bin/xcodegen"
-          xcodebuild build-for-testing -project PinDown.xcodeproj -scheme PinDown -destination "id=$UDID" -derivedDataPath build -quiet
-      - name: Screens
-        run: xcodebuild test-without-building -project ios/PinDown.xcodeproj -scheme PinDown -destination "id=$UDID" -derivedDataPath ios/build -resultBundlePath ios/build/screens.xcresult -only-testing:PinDownUITests/ScreenTests/testBothLanguages -quiet
-      - name: The app pairs with the real program and downloads
-        run: python tests/with_apple.py simulator "$UDID"
-      - name: Pictures
-        if: always()
+          xcodebuild build -project PinDown.xcodeproj -scheme PinDown -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath build ONLY_ACTIVE_ARCH=NO ARCHS=x86_64 -quiet
+      - name: Start an iPhone
         run: |
-          mkdir -p pictures
-          for r in screens pairing; do [ -d ios/build/$r.xcresult ] && xcrun xcresulttool export attachments --path ios/build/$r.xcresult --output-path pictures/$r || true; done
+          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+      - name: The app pairs with the real program and downloads
+        run: python tests/with_apple.py simulator "$UDID" ios/build/Build/Products/Debug-iphonesimulator/PinDown.app pictures
       - name: App for iPhone, not signed
         run: |
           cd ios

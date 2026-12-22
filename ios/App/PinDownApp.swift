@@ -29,13 +29,22 @@ import UserNotifications
         let device = UIDevice.current, tests = ProcessInfo.processInfo.arguments.contains("--fresh")
         device.isBatteryMonitoringEnabled = true
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--local") { Helper.allowLocalLinks() }
+        let words = ProcessInfo.processInfo.arguments           // see tests/with_apple.py
+        if words.contains("--local") { Helper.allowLocalLinks() }
         #endif
         helper = Helper(name: UserDefaults.standard.string(forKey: "name") ?? device.name, kind: device.userInterfaceIdiom == .pad ? "ipad" : "iphone",
                         vault: tests ? Forgetful() : Keychain())
         helper.batteryLow = { device.batteryLevel >= 0 && device.batteryLevel < 0.2 && device.batteryState == .unplugged }
         helper.begun = { title, computer in Notice.show(title, computer) }
         helper.on = help
+        #if DEBUG
+        if let i = words.firstIndex(of: "--link"), i + 1 < words.count, let url = URL(string: words[i + 1]) {
+            Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                invitation = Helper.Invitation(url)
+            }
+        }
+        #endif
     }
 
     func rename(_ name: String) {
