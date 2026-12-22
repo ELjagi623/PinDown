@@ -25,6 +25,7 @@ final class ScreenTests: XCTestCase {
     }
 
     /// The environment holds the link of a real PinDown that waits on this Mac: scan, agree, be connected.
+    @available(iOS 16.4, *)
     func testPairsWithTheComputer() throws {
         guard let link = ProcessInfo.processInfo.environment["PINDOWN_LINK"], let url = URL(string: link) else { throw XCTSkip("no computer") }
         let app = open("en")
