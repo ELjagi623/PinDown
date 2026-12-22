@@ -20,10 +20,6 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - run: pip install -q -r requirements.txt pillow
-      - name: LOOP (temporary)
-        run: |
-          cd tests
-          for r in 1 2 3 4 5; do for i in $(seq 10); do (python test_peers.py PeersTests.test_only_one_side_can_be_reached > l$i.txt 2>&1 || grep -E "STATE|Error|line [0-9]+, in test" l$i.txt) & done; wait; done; echo LOOP DONE
       - run: python -u tests/all.py
 
   app:
