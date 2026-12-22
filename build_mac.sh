@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds dist/PinDown.app and dist/PinDown-<version>-mac.dmg. Run on a Mac from this folder; needs Python 3.10 or newer.
+# Builds dist/PinDown.app and dist/PinDown-<version>-mac.dmg for the kind of Mac it runs on. Needs Python 3.10 or newer.
+# An argument becomes part of the name: ./build_mac.sh intel
 set -e
 cd "$(dirname "$0")"
 [ -d .venv ] || python3 -m venv .venv
@@ -15,6 +16,7 @@ iconutil -c icns build/icon.iconset -o build/icon.icns
   --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "extension:app/extension" \
   --exclude-module PIL --exclude-module tkinter pindown.py
 app=dist/PinDown.app
+dmg="dist/PinDown-$version-mac${1:+-$1}.dmg"
 plist="$app/Contents/Info.plist"
 put() { /usr/libexec/PlistBuddy -c "Delete :$1" "$plist" 2> /dev/null || true; /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$plist"; }
 put CFBundleShortVersionString string "$version"
@@ -26,9 +28,9 @@ for l in en zh-Hans; do mkdir -p "$app/Contents/Resources/$l.lproj"; done
 echo 'NSLocalNetworkUsageDescription = "PinDown 需要连接已配对的设备，以便协同下载文件。";' > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 # Signed for this computer only: Apple's own signature needs a paid developer account.
 codesign --force --deep --sign - "$app"
-rm -rf build/dmg "dist/PinDown-$version-mac.dmg"
+rm -rf build/dmg "$dmg"
 mkdir -p build/dmg
 cp -R "$app" build/dmg/
 ln -s /Applications build/dmg/Applications
-hdiutil create -quiet -volname PinDown -srcfolder build/dmg -format UDZO "dist/PinDown-$version-mac.dmg"
+hdiutil create -quiet -volname PinDown -srcfolder build/dmg -format UDZO "$dmg"
 ls -l dist

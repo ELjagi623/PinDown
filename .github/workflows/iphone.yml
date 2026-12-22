@@ -50,4 +50,8 @@ jobs:
           cd build/ipa && zip -qr ../../../PinDown-ios-unsigned.ipa Payload && ls -l ../../../*.ipa
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: iphone, path: "pictures\nPinDown-ios-unsigned.ipa" }
+        with:
+          name: iphone
+          path: |
+            pictures
+            PinDown-ios-unsigned.ipa

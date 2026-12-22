@@ -1,0 +1,66 @@
+# Builds and tests PinDown for the Mac on GitHub's Macs.
+name: Mac
+on:
+  push:
+    branches: [devices, main]
+    paths: ["app/**", "tests/**", "build_mac.sh", "pindown.py", "requirements.txt", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: macos-15-intel          # the others are often not available for a long time
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -q -r requirements.txt pillow
+      - run: python -u tests/all.py
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mac: macos-15-intel, chip: intel }
+          - { mac: macos-15, chip: apple-silicon }
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -q -r requirements.txt pillow
+      - name: Window
+        run: |
+          python tests/look_mac.py pictures
+          python tests/look_mac.py pictures --background
+      - name: Build
+        if: always()
+        run: ./build_mac.sh ${{ matrix.chip }}
+      - name: The built app starts, with and without a window
+        if: always()
+        run: |
+          mkdir -p pictures "$RUNNER_TEMP/home"; export HOME="$RUNNER_TEMP/home"
+          for how in "" --background; do
+            dist/PinDown.app/Contents/MacOS/PinDown $how > "$RUNNER_TEMP/out.txt" 2>&1 & pid=$!
+            sleep 12
+            screencapture -x "pictures/built$how.png"
+            kill -0 $pid || { cat "$RUNNER_TEMP/out.txt"; exit 1; }
+            kill -9 $pid; wait $pid || true
+          done
+          cat "$RUNNER_TEMP/out.txt"
+          plutil -p "$HOME/Library/LaunchAgents/app.pindown.plist"
+          codesign --verify --deep --strict dist/PinDown.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-${{ matrix.chip }}
+          path: |
+            pictures
+            dist/*.dmg

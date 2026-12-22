@@ -29,10 +29,12 @@ def run(test):
     began = time.time()
     try:
         r = subprocess.run([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), name], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=240)
+                           encoding="utf-8", errors="replace", timeout=150)
+        print(f"{'ok ' if not r.returncode else 'BAD'} {time.time() - began:5.0f} s  {file} {name}", flush=True)
         return test, r.returncode == 0, r.stdout + r.stderr, time.time() - began
     except subprocess.TimeoutExpired:
-        return test, False, "no end after four minutes", time.time() - began
+        print(f"BAD no end  {file} {name}", flush=True)
+        return test, False, "no end after 150 seconds", time.time() - began
 
 
 def main():
