@@ -36,7 +36,7 @@
 - **流媒体视频**：将 HLS 和 DASH 视频保存为单个 MP4 文件，可选择清晰度。
 - **Hugging Face**：下载完整的模型、数据集或指定文件。Hugging Face 和 GitHub Release 文件会按官方校验值进行校验。
 - **常用功能**：剪贴板链接识别、按类型分类保存、ZIP 自动解压、悬浮球显示速度，以及全部完成后睡眠或关机。
-- **自动更新**：Windows 程序、安卓 App 和浏览器扩展均可自动更新。
+- **自动更新**：Windows 程序、安卓 App 和浏览器扩展均可自动更新。在 Mac 上，PinDown 会打开下载页面。
 - **中英文界面**。
 
 ## 安装
@@ -47,12 +47,13 @@
 | --- | --- |
 | `PinDown-x.y.z-setup.exe` | Windows 安装包，无需管理员权限 |
 | `PinDown-x.y.z-portable.zip` | 便携版，解压后运行 `PinDown.exe` |
+| `PinDown-x.y.z-mac-apple-silicon.dmg` | 适用于搭载 Apple 芯片的 Mac，需 macOS 12 或更高版本。将 PinDown 拖入“应用程序”即可 |
 | `PinDown-x.y.z-android.apk` | 安卓 App，可选；也可由 PinDown 通过 USB 安装 |
 
 复制下载链接后，PinDown 会提示下载。
 
 > [!IMPORTANT]
-> 安装包没有商业代码签名。如果 Windows 提示“已保护你的电脑”，请选择**更多信息** > **仍要运行**。Windows 10 可能还需要安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+> 程序没有商业代码签名。如果 Windows 提示“已保护你的电脑”，请选择**更多信息** > **仍要运行**。如果 macOS 阻止打开 PinDown，请前往**系统设置 > 隐私与安全性**，选择**仍要打开**。Windows 10 可能还需要安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 
 ## 添加设备
 
@@ -89,7 +90,7 @@
 > [!TIP]
 > 学校和酒店的网络通常会隔离设备。如果 iPhone 无法打开页面，请使用 USB 数据线。
 
-`ios` 目录中另有 iPhone App，支持所有无需登录的网站，并可在后台保持在线。该 App 尚未上架 App Store，需使用 Xcode 构建并签名。安装后，在 PinDown 中选择 **iPhone, iPad > 使用 PinDown App** 并扫描二维码。
+`ios` 目录包含 iPhone App 的源代码。由于分发需要 Apple 开发者账号，该 App 不提供安装包，目前也不再继续开发。
 
 ## 浏览器扩展
 
@@ -124,8 +125,8 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 | iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
 | iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
 | 多台电脑 | 已在同一网络的多个 PinDown 之间测试 |
-| macOS（仅限 Apple 芯片） | 已在 macOS 15 上通过自动测试，尚未在实体 Mac 上使用 |
-| iPhone App | 已在 iOS 模拟器中通过自动测试，尚未在真机上测试 |
+| macOS（仅限 Apple 芯片） | 已在 macOS 15 和 27 上通过自动测试，尚未经过日常使用 |
+| iPhone App | 仅提供源代码，已在 iOS 模拟器中测试 |
 | Linux | 可从源码运行，尚未测试 |
 
 不支持 BT 种子、磁力链接和网盘页面。如果服务器不支持分段下载，则仅使用电脑下载。

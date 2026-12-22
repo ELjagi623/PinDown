@@ -36,7 +36,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
 - **Everyday tools**: clipboard detection, sorting by file type, ZIP extraction, a floating speed indicator, and sleep or shutdown when all downloads are complete.
-- **Automatic updates** for the Windows program, the Android app and the browser extension.
+- **Automatic updates** for the Windows program, the Android app and the browser extension. On a Mac, PinDown opens the download page.
 - **English and Chinese** interface.
 
 ## Installation
@@ -47,12 +47,13 @@ Download the latest version from the [Releases page](https://github.com/ELjagi62
 | --- | --- |
 | `PinDown-x.y.z-setup.exe` | Installer for Windows. No administrator rights required |
 | `PinDown-x.y.z-portable.zip` | Portable version. Extract it and run `PinDown.exe` |
+| `PinDown-x.y.z-mac-apple-silicon.dmg` | macOS 12 or later on a Mac with Apple silicon. Drag PinDown to Applications |
 | `PinDown-x.y.z-android.apk` | Android app, optional. PinDown can also install it over USB |
 
 Copy a download link, and PinDown offers to download it.
 
 > [!IMPORTANT]
-> The installer is not code-signed. If Windows SmartScreen appears, select **More info** > **Run anyway**. Windows 10 may also need the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+> The programs are not code-signed. If Windows SmartScreen appears, select **More info** > **Run anyway**. If macOS blocks PinDown, open **System Settings > Privacy & Security** and select **Open Anyway**. Windows 10 may also need the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 ## Adding devices
 
@@ -89,7 +90,7 @@ No app is required. There are two ways to connect without one:
 > [!TIP]
 > School and hotel networks often isolate devices. If the page does not open on the iPhone, use the USB cable.
 
-There is also an app in `ios`, which supports all sites that do not require sign-in and stays available in the background. It is not in the App Store, so it has to be built and signed with Xcode. In PinDown, select **iPhone, iPad > Use the PinDown app** and scan the QR code.
+The folder `ios` contains the source code of an iPhone app. It is not distributed, because this requires an Apple developer account, and it is not developed further at present.
 
 ## Browser extension
 
@@ -124,8 +125,8 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
-| macOS, Apple silicon only | Tested automatically on macOS 15, not yet used on a physical Mac |
-| iPhone app | Tested automatically in the iOS Simulator, not yet on a physical device |
+| macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
+| iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |
 
 Torrents, magnet links and cloud drive pages are not supported. If a server does not support partial downloads, only the computer is used.
