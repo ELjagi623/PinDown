@@ -1,10 +1,7 @@
 # Builds and tests PinDown for Macs with Apple silicon on GitHub's Macs. If no Mac is free within 15 minutes, GitHub cancels it: run it again.
 name: Mac
 on:
-  push:
-    branches: [devices, main]
-    paths: ["app/**", "tests/**", "build_mac.sh", "pindown.py", "requirements.txt", ".github/workflows/mac.yml"]
-  workflow_dispatch:
+  workflow_dispatch:                 # only by hand
 permissions:
   contents: read
 concurrency:

@@ -152,7 +152,7 @@ python pindown.py        # 运行
 
 在搭载 Apple 芯片的 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
 
-`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。Mac 版本由 GitHub Actions 构建并测试。
+`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。
 
 ## 致谢
 

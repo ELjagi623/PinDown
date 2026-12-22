@@ -152,7 +152,7 @@ python pindown.py        # run
 
 On a Mac with Apple silicon, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
 
-`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them. The Mac version is built and tested on GitHub Actions.
+`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them.
 
 ## Acknowledgements
 
