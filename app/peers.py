@@ -30,7 +30,7 @@ import time
 import urllib.parse
 
 from . import core, qr, update, web
-from .wireless import Fetch, _cipher, _hang_up, _mac
+from .wireless import Fetch, _cipher, _hang_up, _mac, _until_there
 
 PORTS = range(47360, 47364)
 SILENCE, PING = 16, 5           # seconds without a word until a line counts as dead, and between words
@@ -92,6 +92,7 @@ def _exactly(sock, n):
     data, got = bytearray(n), 0
     view = memoryview(data)
     while got < n:
+        _until_there(sock)
         k = sock.recv_into(view[got:])
         if not k:
             raise OSError("closed")

@@ -19,6 +19,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import socket
 import struct
 import sys
@@ -128,6 +129,7 @@ class Line:
         data, got = bytearray(n), 0
         view = memoryview(data)
         while got < n:
+            _until_there(self.sock)
             k = self.sock.recv_into(view[got:])
             if not k:
                 raise OSError("closed")
@@ -223,6 +225,22 @@ class Channel(io.RawIOBase):
 def _connect(address, seconds):
     host, _, port = address.partition(":")
     return socket.create_connection((host, int(port or PORT)), seconds)
+
+
+def _until_there(sock):
+    """Wait until there is something to read. A Mac does not wake a thread that waits with a time limit when another one
+    closes the connection: it would only notice at the end of that time. So look up twice a second."""
+    if sys.platform != "darwin" or not sock.gettimeout():
+        return
+    end = time.monotonic() + sock.gettimeout()
+    while time.monotonic() < end:
+        number, p = sock.fileno(), select.poll()
+        if number < 0:
+            raise OSError("closed")
+        p.register(number, select.POLLIN)
+        if p.poll(500):
+            return
+    raise TimeoutError("timed out")
 
 
 def _hang_up(sock):

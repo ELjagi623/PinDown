@@ -162,6 +162,26 @@ class PeersTests(unittest.TestCase):
         time.sleep(1)                                       # both have called at the same time: one line is enough
         until(lambda: len(a.contacts) == len(again.contacts) == 1)
 
+    def test_a_closed_line_is_noticed_at_once(self):
+        for how in (P._hang_up, socket.socket.close):           # on a Mac nothing wakes the thread that reads
+            here, there = socket.socketpair()
+            here.settimeout(10)
+            ended = []
+
+            def read():
+                try:
+                    P._exactly(here, 5)
+                except (OSError, ValueError):
+                    ended.append(time.time())
+            t = threading.Thread(target=read)
+            t.start()
+            time.sleep(0.3)
+            began = time.time()
+            how(here) if how is P._hang_up or sys.platform == "darwin" else P._hang_up(here)
+            t.join(12)
+            there.close()
+            self.assertLess(ended[0] - began, 2)
+
     def test_no_on_either_side(self):
         for yes in ((False, True), (True, False)):
             a, b = self.make("A" + str(yes[0])), self.make("B" + str(yes[0]))
