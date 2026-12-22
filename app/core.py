@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -159,6 +160,11 @@ def status_error(code, hf):
 
 _BAD = re.compile(r'[<>:"|?*\x00-\x1f]')
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+
+
+def same_name(path):
+    """Equal for two paths that are one file to Windows or a Mac, which both ignore capitals."""
+    return unicodedata.normalize("NFC", os.path.normcase(path)).casefold()
 
 
 def safe_path(name):

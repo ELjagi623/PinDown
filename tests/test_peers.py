@@ -121,6 +121,7 @@ class PeersTests(unittest.TestCase):
             for c in list(a.contacts):
                 c.line.close()
             until(lambda: a.contact(b.id) and not a.contact(b.id).line.dialed)
+            self.ready(a, b)
             self.ready(b, a)
             self.assertGreater(self.download(a).bytes.get("lan:" + b.id, 0), 0)
             self.assertGreater(self.download(b, "back").bytes.get("lan:" + a.id, 0), 0)

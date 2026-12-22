@@ -60,10 +60,10 @@ def unpack(archive, stopped=lambda: False, mark=lambda path: None):
                 path = os.path.join(work, core.safe_path(_name(i)))
                 stem, ext = os.path.splitext(path)
                 k = 1
-                while os.path.normcase(path) in seen:       # two names that are the same to Windows
+                while core.same_name(path) in seen:       # two names that are one file to the disk
                     k += 1
                     path = f"{stem} ({k}){ext}"
-                seen.add(os.path.normcase(path))
+                seen.add(core.same_name(path))
                 os.makedirs(_long(os.path.dirname(path)), exist_ok=True)
                 with z.open(i) as source, open(_long(path), "xb") as f:
                     while data := source.read(1024 * 1024):

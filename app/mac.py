@@ -3,6 +3,7 @@
 Everything that touches windows runs on the main thread through `AppHelper.callAfter`."""
 import os
 import re
+import socket
 import subprocess
 import threading
 
@@ -14,6 +15,10 @@ from PyObjCTools import AppHelper
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUIT_REASON = int.from_bytes(b"why?", "big")        # macOS sets this when the user logs out or shuts down
 GAP = 16
+
+# Python's web servers ask the network for the name of this computer before they start. That can take half a minute here,
+# and the window, which gets its page from such a server, stayed white.
+socket.getfqdn = lambda name="": name or "localhost"
 
 
 def in_dock(on):

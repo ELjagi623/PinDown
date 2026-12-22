@@ -182,11 +182,11 @@ class Manager:
 
     def _free_name(self, folder, name):
         """Two unfinished downloads must not write the same file."""
-        taken = {os.path.normcase(os.path.join(t["folder"], t["renamed"] or t["names"][0]))
+        taken = {core.same_name(os.path.join(t["folder"], t["renamed"] or t["names"][0]))
                  for t in self.tasks if t["status"] != "finished"}
         stem, ext = os.path.splitext(name)
         n, k = name, 1
-        while os.path.normcase(os.path.join(folder, n)) in taken:
+        while core.same_name(os.path.join(folder, n)) in taken:
             k += 1
             n = f"{stem} ({k}){ext}"
         return n
