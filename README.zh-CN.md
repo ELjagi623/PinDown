@@ -1,0 +1,136 @@
+<div align="center">
+  <img src="app/ui/icon.png" width="104" alt="PinDown 图标">
+
+  # PinDown
+
+  **让电脑、手机和平板协同下载同一个文件的下载工具**
+
+  [![Release](https://img.shields.io/github/v/release/ELjagi623/PinDown?style=flat-square&color=0071e3&label=%E7%89%88%E6%9C%AC)](https://github.com/ELjagi623/PinDown/releases/latest)
+  ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
+  ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
+  [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
+
+  [English](README.md) | 简体中文
+
+  [功能](#功能) • [安装](#安装) • [添加设备](#添加设备) • [浏览器扩展](#浏览器扩展) • [命令行](#命令行) • [隐私](#隐私)
+
+  <img src="docs/window-zh.png" width="780" alt="PinDown 主窗口：电脑、两台安卓手机和一台 iPhone 正在协同下载">
+</div>
+
+校园、宿舍和办公网络通常会限制每台设备的速度。PinDown 将文件分段，由每台设备通过各自的 Wi-Fi 连接下载其中一部分；手机将数据直接传给电脑，由电脑合并并校验文件。
+
+在每台设备限速约 4 MB/s 的网络中，下载 228 MB 仅用电脑需 64 秒，加入一台安卓手机后为 38 秒。
+
+> [!NOTE]
+> 协同下载适用于按设备限速的网络。如果所有设备共用同一带宽上限（多数家庭宽带如此），则不会有速度提升。PinDown 也可以单独作为日常下载工具使用。
+
+## 功能
+
+- **多设备协同下载**：多台安卓手机、iPhone 和 iPad 可参与同一个下载任务。预计耗时较长时自动加入，并持续至下载完成。
+- **仅使用 Wi-Fi**：手机下载从不使用移动数据，也不提供相关选项。
+- **稳定下载**：动态分段、自动重试，暂停、重启或意外退出后均可断点续传。
+- **浏览器扩展**：接管 Chrome 和 Edge 的下载，在视频上显示下载按钮，并列出网页中的全部文件。
+- **流媒体视频**：将 HLS 和 DASH 视频保存为单个 MP4 文件，可选择清晰度。
+- **Hugging Face**：下载完整的模型、数据集或指定文件。Hugging Face 和 GitHub Release 文件会按官方校验值进行校验。
+- **常用功能**：剪贴板链接识别、按类型分类保存、ZIP 自动解压、悬浮球显示速度，以及全部完成后睡眠或关机。
+- **自动更新**：Windows 程序、安卓 App 和浏览器扩展均可自动更新。
+- **中英文界面**。
+
+## 安装
+
+从 [Releases 页面](https://github.com/ELjagi623/PinDown/releases/latest)下载最新版本：
+
+| 文件 | 说明 |
+| --- | --- |
+| `PinDown-x.y.z-setup.exe` | Windows 安装包，无需管理员权限 |
+| `PinDown-x.y.z-portable.zip` | 便携版，解压后运行 `PinDown.exe` |
+| `PinDown-x.y.z-android.apk` | 安卓 App，可选；也可由 PinDown 通过 USB 安装 |
+
+复制下载链接后，PinDown 会提示下载。
+
+> [!IMPORTANT]
+> 安装包没有商业代码签名。如果 Windows 提示“已保护你的电脑”，请选择**更多信息** > **仍要运行**。Windows 10 可能还需要安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+
+## 添加设备
+
+将电脑和手机连接至 Wi-Fi，然后在 PinDown 中打开**设置 > 设备 > 添加**。
+
+### 安卓
+
+1. 在手机上启用 [USB 调试](https://developer.android.com/studio/debug/dev-options#enable)。
+2. 使用数据线连接电脑，并在手机上选择**允许**。
+3. 选择**安装 App**。App 会在需要时唤醒手机，并在开始下载时显示通知。
+
+如果 PinDown 提示安装手机支持，将从 Google 下载 Android 平台工具。
+
+### iPhone 和 iPad
+
+无需安装 App，有两种连接方式：
+
+| | Wi-Fi | USB 数据线 |
+| --- | --- | --- |
+| **设置** | 扫描二维码，并保持页面打开 | 在“Apple 设备”中信任电脑，在 Safari 高级设置中启用“网页检查器”，然后扫描二维码 |
+| **支持的网站** | 允许跨域下载的网站，例如 Hugging Face 和 PyPI | 无需登录的 HTTPS 网站 |
+| **网络要求** | 网络须允许设备互访 | 可用于隔离设备的网络 |
+
+> [!TIP]
+> 学校和酒店的网络通常会隔离设备。如果 iPhone 无法打开页面，请使用 USB 数据线。
+
+## 浏览器扩展
+
+1. 在 PinDown 中打开**设置 > 浏览器**，在“浏览器扩展”旁选择**打开文件夹**。
+2. 打开 `chrome://extensions` 或 `edge://extensions`，启用**开发者模式**。
+3. 选择**加载已解压的扩展程序**（Edge 中为**加载解压缩的扩展**），并选择该文件夹。
+
+扩展会将下载交由 PinDown 处理，包括需要登录的文件。PinDown 未运行时，浏览器照常下载。可通过规则设置接管哪些网站和多大的文件。
+
+无法下载受 DRM 保护的视频和直播。YouTube 上不提供视频下载按钮。
+
+## 命令行
+
+命令行仅需 Python 3.10 或更高版本以及 curl，适合在脚本中使用。
+
+```bash
+python pindown.py 链接 -o 文件夹                      # 下载
+python pindown.py 链接 --list                         # 列出文件和大小
+python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
+```
+
+重新运行同一条命令即可续传。仅当全部文件下载完成时，退出码才为 `0`。
+
+## 兼容性
+
+| 平台 | 状态 |
+| --- | --- |
+| Windows 11 | 已测试 |
+| Windows 10 | 预计可用，尚未测试 |
+| 安卓（USB） | 已在 Android 12 上测试 |
+| 安卓（无线） | 实验性功能，默认关闭 |
+| iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
+| iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
+| macOS 和 Linux | 可从源码运行，尚未测试 |
+
+不支持 BT 种子、磁力链接和网盘页面。如果服务器不支持分段下载，则仅使用电脑下载。
+
+## 隐私
+
+- PinDown 没有账号、统计分析，也没有自己的服务器。
+- 浏览器扩展提供的 Cookie 仅保留在本机，只发送给所属网站，不会发送到手机。
+- 剪贴板仅用于识别下载链接，会忽略密码管理器标记为私密的内容，也可以关闭此功能。
+- Hugging Face 令牌从本机读取，仅发送给 huggingface.co。
+- 为确认 iPhone 与电脑处于同一网络且未使用移动数据，PinDown 会通过 Cloudflare 或 ipify 比较公网 IP 地址。
+- 检查更新时仅向 GitHub 请求一个公开文件，可在设置中关闭。
+
+## 从源码构建
+
+```powershell
+pip install -r requirements.txt
+python pindown.py        # 运行
+.\build.ps1              # 生成 dist\PinDown\PinDown.exe
+```
+
+`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，可单独运行，例如 `python tests/test_core.py`。
+
+## 致谢
+
+PinDown 使用了 [pywebview](https://pywebview.flowrl.com)、[Inter](https://github.com/rsms/inter) 和[思源黑体](https://github.com/adobe-fonts/source-han-sans)。
