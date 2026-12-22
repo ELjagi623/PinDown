@@ -21,6 +21,7 @@ import re
 import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 import urllib.parse
@@ -744,6 +745,9 @@ class _Ear:
         """{own address: where a question reaches everybody}"""
         if air:
             return {a.split()[0]: a.split()[1] for a in air.Addresses()}
+        if sys.platform == "darwin":            # looking up its own name takes long there
+            from . import mac
+            return {a: "255.255.255.255" for a, _ in mac.networks()}
         try:
             return {a: "255.255.255.255" for a in socket.gethostbyname_ex(socket.gethostname())[2] if not a.startswith(("127.", "169.254."))}
         except OSError:

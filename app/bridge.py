@@ -5,6 +5,7 @@ change it. Nothing outside this computer can connect."""
 import hashlib
 import http.server
 import json
+import socketserver
 import threading
 
 PORTS = (47321, 47322, 47323)
@@ -70,6 +71,10 @@ def start(answer, ports=PORTS):
     class Server(http.server.ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = False
+
+        def server_bind(self):                  # the usual one asks the network for this computer's name, which takes long on a Mac
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
 
         def handle_error(self, *a):
             pass

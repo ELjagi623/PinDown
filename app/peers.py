@@ -341,6 +341,8 @@ class _Caller:
         if self.fixed is not None:
             return self.fixed
         found = {n.address: str(n.network.broadcast_address) for n in web.networks()}
+        if sys.platform == "darwin":    # looking up its own name takes long there
+            return found
         try:                            # also two computers with a cable between them, without a router
             for a in socket.gethostbyname_ex(socket.gethostname())[2]:
                 if not a.startswith("127."):

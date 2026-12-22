@@ -18,6 +18,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import socketserver
 import sys
 import tempfile
 import threading
@@ -330,6 +331,10 @@ class Phone:
 
 class Quiet(http.server.ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):                      # the usual one asks the network for this computer's name, which takes long on a Mac
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, *a):             # the browser hangs up whenever a request is stopped
         pass

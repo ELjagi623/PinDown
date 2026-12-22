@@ -16,6 +16,16 @@ core.HOME = os.path.join(HOME, ".pindown")
 core.downloads_folder = lambda: HOME
 from app import mac, peers as P, web, window as W
 
+# Only within this Mac: for the real network macOS asks the user first.
+Real = P.Peers
+
+
+class Peers(Real):
+    def __init__(self, path=None, ports=P.PORTS):
+        super().__init__(path, places={"127.0.0.1": "127.0.0.1"}, ports=ports)
+
+
+P.Peers = Peers
 W.SETTINGS = os.path.join(core.HOME, "settings.json")
 bad = []
 
@@ -112,7 +122,9 @@ W.Api = Api
 
 
 def body():
-    api = until(lambda: ref and ref[0]._corner and ref[0])
+    began = time.time()
+    api = until(lambda: ref and ref[0]._corner and ref[0], 60)
+    print(f"started after {time.time() - began:.1f} s", flush=True)
     try:
         drive(api, "--background" in sys.argv)
     except Exception:
