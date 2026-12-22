@@ -40,10 +40,8 @@ jobs:
         run: |
           python tests/look_mac.py pictures && python tests/look_mac.py pictures --background
       - name: Build
-        if: always()
         run: ./build_mac.sh ${{ matrix.chip }}
       - name: The built app starts, with and without a window
-        if: always()
         run: |
           mkdir -p pictures "$RUNNER_TEMP/home"; export HOME="$RUNNER_TEMP/home"
           for how in "" --background; do

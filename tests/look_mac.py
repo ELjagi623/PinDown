@@ -27,6 +27,21 @@ class Peers(Real):
 
 
 P.Peers = Peers
+
+
+def loud(f, *a):
+    """macOS swallows what goes wrong on the main thread."""
+    def run():
+        try:
+            f(*a)
+        except Exception:
+            traceback.print_exc()
+            bad.append("error on the main thread")
+            raise
+    later(run)
+
+
+later, mac.AppHelper.callAfter = mac.AppHelper.callAfter, loud
 W.SETTINGS = os.path.join(core.HOME, "settings.json")
 bad = []
 
@@ -129,7 +144,7 @@ def body():
     if not api:                             # say as much as possible about what it waits for
         import webview
         for w in webview.windows:
-            print("window", w.title, w.real_url, {e: getattr(w.events, e).is_set() for e in ("before_show", "shown", "before_load", "loaded")})
+            print("window", w.title, w.real_url, {e: getattr(w.events, e).is_set() for e in ("before_show", "shown", "before_load", "loaded")}, w.native)
         sys.stdout.flush()
         faulthandler.dump_traceback(all_threads=True)
         shot("stuck")
