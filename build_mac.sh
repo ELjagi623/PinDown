@@ -32,5 +32,9 @@ rm -rf build/dmg "$dmg"
 mkdir -p build/dmg
 cp -R "$app" build/dmg/
 ln -s /Applications build/dmg/Applications
-hdiutil create -quiet -volname PinDown -srcfolder build/dmg -format UDZO "$dmg"
+# In two steps, because this way no disk appears on the desktop meanwhile.
+rm -f build/raw.dmg
+hdiutil makehybrid -quiet -hfs -hfs-volume-name PinDown -o build/raw.dmg build/dmg
+hdiutil convert -quiet build/raw.dmg -format UDZO -o "$dmg"
+hdiutil verify -quiet "$dmg"
 ls -l dist
