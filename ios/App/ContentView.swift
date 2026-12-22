@@ -29,8 +29,8 @@ struct ContentView: View {
                 Button("ok") { model.rename(name) }
             }
         #if DEBUG
-            .onChange(of: model.invitation) { i in
-                if let i, ProcessInfo.processInfo.arguments.contains("--agree") { model.invitation = nil; pair(i) }     // nobody is there to tap
+            .task(id: model.invitation) {
+                if let i = model.invitation, ProcessInfo.processInfo.arguments.contains("--agree") { model.invitation = nil; pair(i) }     // nobody is there to tap
             }
         #endif
     }

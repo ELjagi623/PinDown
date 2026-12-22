@@ -127,7 +127,14 @@ class PeersTests(unittest.TestCase):
                     if c.line.dialed:                           # one that was on its way when the firewall came
                         c.line.close()
                 return all((c := x.contact(y.id)) and c not in old and c.line.dialed == (x is b) for x, y in ((a, b), (b, a)))
-            until(turned)
+            try:
+                until(turned)
+            except AssertionError:
+                now = time.time()
+                print("STATE", [(n, c in old, c.line.dialed, c.dialer == a.run, c.line.sock.fileno()) for n, x in (("a", a), ("b", b)) for c in x.contacts],
+                      a.run < b.run, a.dialing, b.dialing, a.lost, b.lost, {n: x.next.get(y.id, 0) - now for n, x, y in (("a", a, b), ("b", b, a))},
+                      a.peers[b.id]["at"], b.peers[a.id]["at"], a.port, b.port, flush=True)
+                raise
             self.ready(a, b)
             self.ready(b, a)
             self.assertGreater(self.download(a).bytes.get("lan:" + b.id, 0), 0)

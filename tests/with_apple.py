@@ -82,6 +82,8 @@ def main():
         phone.start("--fresh", "--link", link)          # it asks first
         phone.shot("ask")
         phone.start("--local", "--link", link, "--agree")
+        phone.shot("agreed", 20)
+        print("invitation still good:", a.invite and a.invite in link, a.peers and list(a.names), flush=True)
     try:
         device = until(lambda: next(iter(a.look()[0]), None) or (job and job.poll() and "over"), 240, f"nobody paired; peers {a.peers and list(a.names)}, {a.look()}")
         if device == "over":
