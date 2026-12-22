@@ -69,6 +69,7 @@ def start(answer, ports=PORTS):
                 self._reply(500, {"take": False})
 
     class Server(http.server.ThreadingHTTPServer):
+        request_queue_size = 64                     # a Mac turns away connections that do not fit in the queue
         daemon_threads = True
         allow_reuse_address = False
 

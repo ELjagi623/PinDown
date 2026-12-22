@@ -100,6 +100,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 
 class Quiet(http.server.ThreadingHTTPServer):
+    request_queue_size = 64                     # a Mac turns away connections that do not fit in the queue
     daemon_threads = True
 
     def server_bind(self):                      # the usual one asks the network for this computer's name, which takes long on a Mac

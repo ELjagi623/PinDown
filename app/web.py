@@ -558,6 +558,7 @@ class _Link:
 # ---------------------------------------------------------------- the server
 
 class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    request_queue_size = 64
     daemon_threads = True
     allow_reuse_address = not core.WINDOWS      # on Windows this would let others take the port as well
 

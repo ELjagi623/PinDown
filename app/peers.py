@@ -578,7 +578,7 @@ class Peers:
         extra = []
         with self.lock:
             p = self.peers.get(peer)
-            if not p:
+            if not p or self.closed:                # closed: this line was on its way when the program ended
                 return
             for old in [o for o in self.contacts if o.peer == peer and o.run == c.run]:
                 if old.dialer != c.dialer and old.dialer < c.dialer:        # both have called: both keep the same one
@@ -664,7 +664,7 @@ class Peers:
 
     def _listen(self):
         """TCP for connections and UDP for questions, on the same port."""
-        if self.server or self.guest:
+        if self.server or self.guest or self.closed:
             return
         for port in dict.fromkeys([self.usual or self.ports[0], *self.ports]):
             server = ear = None
@@ -692,6 +692,9 @@ class Peers:
                     return
                 time.sleep(0.2)
                 continue
+            if self.closed or self.server is not server:        # a Mac may hand out one more
+                sock.close()
+                return
             if not self.strangers.acquire(blocking=False):
                 sock.close()
                 continue
@@ -1046,9 +1049,10 @@ class Peers:
             c.line.close()
 
     def close(self):
-        self.closed = True
+        with self.lock:
+            self.closed, contacts = True, list(self.contacts)
         self.choice.set()
-        for c in list(self.contacts):
+        for c in contacts:
             c.line.close()
         for _, part in list(self.expected.values()):
             part.stop()
