@@ -36,6 +36,7 @@ def run(test):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     files = [os.path.splitext(os.path.basename(f))[0] for f in sys.argv[1:] or sorted(glob.glob(os.path.join(HERE, "test_*.py")))]
     began, bad, shaky = time.time(), [], []
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:

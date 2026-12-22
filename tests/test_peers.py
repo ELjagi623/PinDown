@@ -144,8 +144,8 @@ class PeersTests(unittest.TestCase):
             self.assertNotEqual(again.port, b.port)
         finally:
             blocker.close()
-        with a.lock:
-            self.assertEqual(len([c for c in a.contacts if c.run == again.run]), 1)
+        time.sleep(1)                                       # both have called at the same time: one line is enough
+        until(lambda: len(a.contacts) == len(again.contacts) == 1)
 
     def test_no_on_either_side(self):
         for yes in ((False, True), (True, False)):
