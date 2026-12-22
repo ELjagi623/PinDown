@@ -1,0 +1,56 @@
+# The Xcode project is made from this file: brew install xcodegen && xcodegen
+name: PinDown
+options:
+  bundleIdPrefix: app.pindown
+  deploymentTarget: { iOS: "16.0" }
+  developmentLanguage: en
+packages:
+  PinDownKit: { path: . }
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "10200"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  PinDown:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: PinDownKit
+        product: PinDownKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pindown.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: PinDown
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [en, zh-Hans]
+        CFBundleURLTypes: [{ CFBundleURLName: app.pindown.pair, CFBundleURLSchemes: [pindown] }]
+        NSLocalNetworkUsageDescription: PinDown connects to your paired computers to download files together.
+        NSCameraUsageDescription: Used to scan the QR code shown on your computer.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
+        UIBackgroundModes: [audio]
+        UILaunchScreen: { UIColorName: "" }
+        UIUserInterfaceStyle: Light
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false
+  PinDownUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: PinDown }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.pindown.ios.uitests
+schemes:
+  PinDown:
+    build: { targets: { PinDown: all, PinDownUITests: [test] } }
+    test: { targets: [PinDownUITests] }

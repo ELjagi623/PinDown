@@ -12,6 +12,9 @@ import webview
 
 from . import __version__, after, bridge, core, manager, startup, update
 
+if sys.platform == "darwin":
+    from . import mac
+
 HERE = getattr(sys, "_MEIPASS", None)
 HERE = os.path.join(HERE, "app") if HERE else os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(core.HOME, "settings.json")
@@ -539,7 +542,7 @@ class Api:
             threading.Thread(target=self._corner.evaluate_js, args=("window.wake && wake()",), daemon=True).start()
             time.sleep(0.12)                # so that it does not appear with the words of the last card
             if self._card.get("serial") == mine:
-                (self._desktop.card_in if self._desktop else _place_in_corner)(self._corner)
+                (self._desktop.card_in if self._desktop and not MAC else _place_in_corner)(self._corner)
         threading.Thread(target=show, daemon=True).start()
         return True
 
@@ -565,7 +568,7 @@ class Api:
             self._answer(False)             # closed without an answer: the browser goes on
         self._card = {}
         if self._corner:
-            (self._desktop.card_out if self._desktop else _hide)(self._corner)
+            (self._desktop.card_out if self._desktop and not MAC else _hide)(self._corner)
 
     def card_press(self, button):
         c, first = self._card, button == "first"
@@ -889,7 +892,7 @@ class Api:
 
     def _show(self):
         if MAC:
-            _in_dock(True)
+            mac.in_dock(True)
         self._main.show()
         self._main.restore()
         if WINDOWS:
@@ -912,7 +915,7 @@ class Api:
     def _to_background(self):
         self._main.hide()
         if MAC:
-            _in_dock(False)
+            mac.in_dock(False)
         if self._settings["told"] != "on":
             self.set("told", "on")
             self._pop("background", FAILED)
@@ -969,6 +972,8 @@ def _handle(window):
 
 
 def _in_front(window):
+    if MAC and window:
+        return mac.in_front(window)
     if not WINDOWS or not window:
         return False
     front = ctypes.windll.user32.GetForegroundWindow
@@ -986,6 +991,8 @@ def _full_screen():
 
 
 def _place_in_corner(window):
+    if MAC:
+        return mac.card_in(window)
     if not WINDOWS:
         window.show()
         return
@@ -999,7 +1006,9 @@ def _place_in_corner(window):
 
 
 def _hide(window):
-    if WINDOWS:
+    if MAC:
+        mac.card_out(window)
+    elif WINDOWS:
         ctypes.windll.user32.ShowWindow(_handle(window), 0)
     else:
         window.hide()
@@ -1014,9 +1023,7 @@ def _open(path):
 
 def _to_recycle_bin(paths):
     if MAC:
-        from Foundation import NSURL, NSFileManager
-        move = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_
-        return all([move(NSURL.fileURLWithPath_(p), None, None)[0] for p in paths])
+        return mac.trash(paths)
     if not WINDOWS:
         return False
 
@@ -1031,17 +1038,21 @@ def _to_recycle_bin(paths):
 
 def _clipboard_mark():
     """Changes whenever something new is copied. On Windows this does not read the clipboard."""
-    return ctypes.windll.user32.GetClipboardSequenceNumber() if WINDOWS else hash(_clipboard())
+    return ctypes.windll.user32.GetClipboardSequenceNumber() if WINDOWS else mac.clipboard_mark() if MAC else hash(_clipboard())
 
 
 def _clipboard_private():
     """Password managers mark what they copy, asking other programs not to look."""
+    if MAC:
+        return mac.clipboard_private()
     u = ctypes.windll.user32 if WINDOWS else None
     return bool(u and u.IsClipboardFormatAvailable(
         u.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")))
 
 
 def _clipboard():
+    if MAC:
+        return mac.clipboard()
     if WINDOWS:
         u, k = ctypes.windll.user32, ctypes.windll.kernel32
         u.GetClipboardData.restype = k.GlobalLock.restype = ctypes.c_void_p
@@ -1059,7 +1070,7 @@ def _clipboard():
                 k.GlobalUnlock(h)
         finally:
             u.CloseClipboard()
-    for cmd in (["pbpaste"], ["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"]):
+    for cmd in (["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"]):
         try:
             return subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
@@ -1104,70 +1115,6 @@ def _entry(api, key):
         others = api._serving()
         return (api._t("serving").format(name=others[0]["name"]) if others else api._t(key).format(n=n)), False, False
     return api._t(key), True, key == "share" and api._settings["share"] == "on"
-
-
-def _in_dock(on):
-    """macOS: a program without a window needs no place in the Dock; its icon in the menu bar stays."""
-    try:
-        from AppKit import NSApplication
-        from PyObjCTools import AppHelper
-        AppHelper.callAfter(lambda: (NSApplication.sharedApplication().setActivationPolicy_(0 if on else 1),
-                                     on and NSApplication.sharedApplication().activateIgnoringOtherApps_(True)))
-    except ImportError:
-        pass
-
-
-def _mac_tray(api):
-    """The icon in the menu bar of macOS. Call it on the main thread."""
-    import objc
-    from AppKit import NSImage, NSMenu, NSMenuItem, NSStatusBar
-    from Foundation import NSMakeSize, NSObject
-    from PyObjCTools import AppHelper
-
-    class PinDownMenu(NSObject):
-        def menuNeedsUpdate_(self, menu):
-            for key, item in self.items:
-                words, enabled, ticked = _entry(api, key)
-                item.setTitle_(words)
-                item.setEnabled_(enabled)
-                item.setState_(1 if ticked else 0)
-
-        @objc.IBAction
-        def press_(self, item):
-            threading.Thread(target=self.acts[item.tag()], daemon=True).start()
-
-    class Tray:
-        def __init__(self):
-            self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(-1)
-            picture = NSImage.alloc().initWithContentsOfFile_(os.path.join(HERE, "ui", "menubar.png"))
-            picture.setSize_(NSMakeSize(18, 18))
-            picture.setTemplate_(True)          # macOS colours it to suit the bar
-            self.item.button().setImage_(picture)
-            self.menu, self.owner = NSMenu.alloc().init(), PinDownMenu.alloc().init()
-            self.menu.setAutoenablesItems_(False)
-            self.owner.items, self.owner.acts = [], []
-            for key, f in _entries(api):
-                if not key:
-                    self.menu.addItem_(NSMenuItem.separatorItem())
-                    continue
-                entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(api._t(key), "press:" if f else None, "")
-                entry.setTarget_(self.owner)
-                entry.setTag_(len(self.owner.acts))
-                self.owner.acts.append(f)
-                self.owner.items.append((key, entry))
-                self.menu.addItem_(entry)
-            self.menu.setDelegate_(self.owner)
-            self.item.setMenu_(self.menu)
-            self.text = ""
-
-        def tip(self, text):
-            if text != self.text:
-                self.text = text
-                AppHelper.callAfter(self.item.button().setToolTip_, text)
-
-        def remove(self):
-            AppHelper.callAfter(NSStatusBar.systemStatusBar().removeStatusItem_, self.item)
-    return Tray()
 
 
 class _Tray:
@@ -1247,7 +1194,7 @@ def main():
                                                     min_size=(760, 560), background_color="#FFFFFF", hidden=hidden)
     card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1], x=-12000, y=0,
                                  min_size=CARD, resizable=False, frameless=True, easy_drag=False, focus=False,
-                                 on_top=True, background_color="#FFFFFF")
+                                 on_top=True, background_color="#FFFFFF", hidden=MAC)
     main_window.events.closing += api._closing
     if startup.possible() and api._settings["startup"] == "on":     # again each time: the program may have been moved
         startup.switch(True)
@@ -1266,16 +1213,14 @@ def main():
             return
         _dress(main_window)
         if MAC:
-            from PyObjCTools import AppHelper
-
             def menu_bar():
                 try:
-                    api._tray = _mac_tray(api)
-                except Exception:
+                    api._tray = mac.Tray(_entries(api), lambda key: _entry(api, key))
+                except Exception:               # without the icon, closing the window simply quits
                     api._tray = None
-            AppHelper.callAfter(menu_bar)
+            mac.AppHelper.callAfter(menu_bar)
             if hidden:
-                _in_dock(False)
+                mac.in_dock(False)
         if WINDOWS:
             from System import Action
 
@@ -1293,6 +1238,12 @@ def main():
     threading.Thread(target=api._watch, daemon=True).start()
     threading.Thread(target=api._float, daemon=True).start()
     bridge.start(api._from_browser)
+    if MAC:
+        def ready(now):
+            if now and not api._leaving:        # the Mac shuts down
+                api._list.close()
+            return now or api._leaving
+        mac.listen(api._show, api._ask_to_quit, ready)
     webview.start()
     api._over.set()
     return 0

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Builds dist/PinDown.app and dist/PinDown-<version>-mac.dmg. Run on a Mac from this folder; needs Python 3.10 or newer.
+set -e
+cd "$(dirname "$0")"
+[ -d .venv ] || python3 -m venv .venv
+.venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt pyinstaller==6.22.3 pillow
+version=$(sed -n 's/.*"\([0-9.]*\)".*/\1/p' app/__init__.py)
+mkdir -p build/icon.iconset
+for s in 16 32 128 256; do
+  sips -z $s $s app/ui/icon.png --out build/icon.iconset/icon_${s}x${s}.png > /dev/null
+  sips -z $((s * 2)) $((s * 2)) app/ui/icon.png --out build/icon.iconset/icon_${s}x${s}@2x.png > /dev/null
+done
+iconutil -c icns build/icon.iconset -o build/icon.icns
+.venv/bin/python -m PyInstaller --noconfirm --clean --windowed --log-level ERROR --name PinDown --icon build/icon.icns \
+  --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "extension:app/extension" \
+  --exclude-module PIL --exclude-module tkinter pindown.py
+app=dist/PinDown.app
+plist="$app/Contents/Info.plist"
+put() { /usr/libexec/PlistBuddy -c "Delete :$1" "$plist" 2> /dev/null || true; /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$plist"; }
+put CFBundleShortVersionString string "$version"
+put CFBundleVersion string "$version"
+put LSMinimumSystemVersion string 12.0
+put NSHumanReadableCopyright string "MIT License"
+put NSLocalNetworkUsageDescription string "PinDown connects to your paired devices to download files together."
+for l in en zh-Hans; do mkdir -p "$app/Contents/Resources/$l.lproj"; done
+echo 'NSLocalNetworkUsageDescription = "PinDown 需要连接已配对的设备，以便协同下载文件。";' > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+# Signed for this computer only: Apple's own signature needs a paid developer account.
+codesign --force --deep --sign - "$app"
+rm -rf build/dmg "dist/PinDown-$version-mac.dmg"
+mkdir -p build/dmg
+cp -R "$app" build/dmg/
+ln -s /Applications build/dmg/Applications
+hdiutil create -quiet -volname PinDown -srcfolder build/dmg -format UDZO "dist/PinDown-$version-mac.dmg"
+ls -l dist

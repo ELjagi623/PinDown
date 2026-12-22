@@ -114,6 +114,11 @@ def networks(phones=None):
     """The networks a phone can be in together with this computer, the likeliest first. Real adapters with a router only:
     no VPN, no virtual machines, no network that this computer has opened itself, no phone that shares its mobile data.
     `phones`: a list that gets the addresses on phones that do that."""
+    if sys.platform == "darwin":
+        from . import mac
+        found = [Network(*n) for n in mac.networks() if ipaddress.ip_address(n[0]) not in IPHONE]
+        if found:
+            return found
     if not core.WINDOWS:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:

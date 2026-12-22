@@ -15,3 +15,9 @@ android/out/
 *.p12.txt
 *.keystore
 *.jks
+ios/build/
+ios/.build/
+ios/*.xcodeproj
+ios/App/Info.plist
+*.ipa
+pictures/

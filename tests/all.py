@@ -47,8 +47,8 @@ def main():
             (shaky if good else bad).append((test, again if not good else words))
     for (file, name), words in bad:
         print(f"FAILED {file} {name}\n{words[-3000:]}\n")
-    for (file, name), _ in shaky:
-        print(f"passed only when it ran alone: {file} {name}")
+    for (file, name), words in shaky:
+        print(f"passed only when it ran alone: {file} {name}\n    " + "\n    ".join(words.strip().splitlines()[-14:]))
     print(f"{len(tests)} tests, {len(bad)} failed, {len(shaky)} repeated, {time.time() - began:.0f} s")
     return bool(bad)
 
