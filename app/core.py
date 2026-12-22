@@ -506,7 +506,7 @@ def about(device):
 
 
 # A device that was never set up is no trouble worth telling: the sheet "Add a device" has these words.
-QUIET = ("web_none", "ios_none", "ios_open_app", "ios_trust", "ios_inspector", "ios_page", "ios_again")
+QUIET = ("peer_away", "web_none", "ios_none", "ios_open_app", "ios_trust", "ios_inspector", "ios_page", "ios_again")
 
 
 def find_devices(want=False):
@@ -1594,23 +1594,22 @@ def _lock(path):
         raise UserError("already_running")
 
 
-_awake = None
+_awake = threading.local()
 
 
 def _keep_awake(on):
-    """Stop the computer from going to sleep while a download is running."""
-    global _awake
+    """Stop the computer from going to sleep while the calling thread works."""
     try:
-        if WINDOWS:             # applies to the calling thread only
+        if WINDOWS:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
         elif on:
             cmd = ["caffeinate", "-i"] if sys.platform == "darwin" else \
                 ["systemd-inhibit", "--what=idle:sleep", "--who=PinDown", "--why=Downloading", "sleep", "infinity"]
-            _awake = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        elif _awake:
-            _kill(_awake)
-            _awake.wait()
-            _awake = None
+            _awake.job = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif getattr(_awake, "job", None):
+            _kill(_awake.job)
+            _awake.job.wait()
+            _awake.job = None
     except OSError:
         pass
 

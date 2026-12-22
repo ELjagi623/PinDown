@@ -124,6 +124,7 @@
       <label class="line"><span data-text="popups"></span><input type="checkbox" role="switch" data-setting="popups"></label>
       <label class="line" id="ball-line"><span data-text="ball"></span><input type="checkbox" role="switch" data-setting="ball"></label>
       <label class="line" id="background-line"><span data-text="background"></span><input type="checkbox" role="switch" data-setting="background"></label>
+      <label class="line" id="startup-line"><div class="grow"><span data-text="startup"></span><small data-text="startup_note"></small></div><input type="checkbox" role="switch" data-setting="startup"></label>
       <label class="line"><span data-text="update_auto"></span><input type="checkbox" role="switch" data-setting="updates"></label>
       <div class="line"><div class="grow"><span data-text="update"></span><small id="update-note" role="status"></small></div>
         <button class="text" id="update-do"></button></div>
@@ -155,6 +156,7 @@
       <div class="line"><div class="grow"><span data-text="my_devices"></span><small id="known-note"></small></div>
         <button class="text" id="add-device" data-text="add"></button></div>
       <ul class="known" id="known"></ul>
+      <label class="line"><div class="grow"><span data-text="share"></span><small data-text="share_note"></small></div><input type="checkbox" role="switch" data-setting="share"></label>
       <label class="line" id="air-line"><span class="grow"><span data-text="air"></span><small data-text="air_note"></small></span><input type="checkbox" role="switch" id="air-switch"></label>
     </section>
     <section data-page="browser">
@@ -168,14 +170,34 @@
 <dialog id="pair">
   <div class="head"><h2 data-text="add_device"></h2><button class="text" data-close data-text="done"></button></div>
   <div class="segment wide" role="tablist">
-    <label><input type="radio" name="system" value="web" checked><span lang="en">iPhone, iPad</span></label>
+    <label><input type="radio" name="system" value="computer" checked><span data-text="computer"></span></label>
+    <label><input type="radio" name="system" value="web"><span lang="en">iPhone, iPad</span></label>
     <label><input type="radio" name="system" value="android"><span lang="en">Android</span></label>
   </div>
   <div class="pages">
+    <section data-page="computer">
+      <div id="finding">
+        <p class="part" data-text="peer_nearby"></p>
+        <ul class="known" id="nearby"></ul>
+        <p class="hint" id="nearby-note" role="status"></p>
+        <form id="address-form"><input id="address" type="text" autocomplete="off" spellcheck="false" data-hint="peer_address"><button data-text="peer_connect"></button></form>
+        <p class="hint" id="my-name"></p>
+      </div>
+      <div id="comparing" hidden>
+        <div class="way"><b id="pair-name"></b><p id="digits"></p><small id="pair-note" role="status"></small></div>
+        <div class="row"><button class="quiet" id="pair-no" data-text="cancel"></button><button id="pair-yes" data-text="pair_match"></button></div>
+      </div>
+    </section>
+    <section data-page="app">
+      <button class="text" id="use-page"><svg><use href="#i-back"/></svg><span data-text="ios_page_back"></span></button>
+      <div class="qr" id="app-qr"></div>
+      <p id="app-note" data-text="ios_app_scan"></p>
+    </section>
     <section data-page="web">
       <div id="qr"></div>
       <p id="qr-note" role="status"></p>
       <button class="text" id="qr-next" data-text="other_network" hidden></button>
+      <button class="line go" id="use-app"><b data-text="ios_app"></b><svg><use href="#i-next"/></svg></button>
       <button class="line go" id="use-cable" hidden><b data-text="ios_cable"></b><svg><use href="#i-next"/></svg></button>
     </section>
     <section data-page="cable">

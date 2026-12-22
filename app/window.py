@@ -10,12 +10,12 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, manager, update
+from . import __version__, after, bridge, core, manager, startup, update
 
 HERE = getattr(sys, "_MEIPASS", None)
 HERE = os.path.join(HERE, "app") if HERE else os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(core.HOME, "settings.json")
-WINDOWS = core.WINDOWS
+WINDOWS, MAC = core.WINDOWS, sys.platform == "darwin"
 EXTENSION = os.path.join(HERE, "extension") if hasattr(sys, "_MEIPASS") else os.path.join(os.path.dirname(HERE), "extension")
 CARD = (372, 136)
 ASK, REPLY = 12, 14                         # seconds: browsers wait 15 and then download by themselves
@@ -38,6 +38,8 @@ def _optional(name):
             from . import wireless as part
         elif name == "web":
             from . import web as part
+        elif name == "peers":
+            from . import peers as part
         else:
             from . import ios as part
         return part
@@ -64,7 +66,7 @@ def _load():
     s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": ""}
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on"}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -103,11 +105,11 @@ class Api:
         self._find_helpers()
 
     def _find_helpers(self):
-        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable.
+        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns.
 
         The app helps over the cable; without one only when the user has switched that on (`set_air`)."""
         core.helpers.clear()
-        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios")):
+        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan")):
             try:
                 self._ways[prefix] = _helper(_optional(name))
                 core.helpers.append(self._ways[prefix])
@@ -116,6 +118,9 @@ class Api:
         self._tell_iphone()
         if hasattr(self._ways.get("air"), "on_link"):
             self._ways["air"].on_link(self._from_phone)
+        if "lan" in self._ways:
+            self._ways["lan"].share = self._settings["share"] == "on"
+            self._ways["lan"].start()
 
     def _tell_iphone(self):
         """The words for the page on an iPhone at the cable, in the user's language."""
@@ -181,8 +186,14 @@ class Api:
         return told[1] if told and (told[2] or self._around) and self._settings["helpers"] != "off" else self._note
 
     def _summary(self):
-        running = self._list.running()
-        return f"PinDown  {sum(r['speed'] for r in running) / 1e6:.1f} MB/s" if running else "PinDown"
+        running, others = self._list.running(), self._serving()
+        if running or not others:
+            return f"PinDown  {sum(r['speed'] for r in running) / 1e6:.1f} MB/s" if running else "PinDown"
+        return f"PinDown  {self._t('serving').format(name=others[0]['name'])[:36]}  {sum(o['speed'] for o in others) / 1e6:.1f} MB/s"
+
+    def _serving(self):
+        """The devices that download through this computer right now."""
+        return self._ways["lan"].helping() if "lan" in self._ways else []
 
     def _check(self, link):
         """A download link was copied: find out what it is and offer it."""
@@ -603,7 +614,8 @@ class Api:
     # ---- called from the main window
 
     def boot(self):
-        return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS}
+        return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS,
+                "system": "windows" if WINDOWS else "mac" if MAC else "linux", "startup": startup.possible()}
 
     def state(self, rev):
         s, test = self._list.state(rev), self._test_state()
@@ -611,7 +623,7 @@ class Api:
         if test and test["stage"] == "testing":
             for d in devices:
                 d["state"] = "helping" if d["id"] == "pc" or test["step"] == "together" else "standby"
-        s.update(devices=devices, note=self._why(), offer=self._offer, test=test, then=self._then,
+        s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
                  update=self._update_state())
         return s
@@ -629,6 +641,10 @@ class Api:
                 self._ball_off = False
             elif key == "language":
                 self._tell_iphone()
+            elif key == "share" and "lan" in self._ways:
+                self._ways["lan"].share = value == "on"
+            elif key == "startup" and startup.possible():
+                startup.switch(value == "on")
 
     def paste(self):
         text = _clipboard()
@@ -757,10 +773,14 @@ class Api:
         for prefix, way in self._ways.items():      # the ones that are remembered can also be forgotten
             for i, d in list((getattr(way, "names", None) or getattr(way, "known", None) or {}).items()):
                 known[f"{prefix}:{i}"] = d["name"] if isinstance(d, dict) else d
+        lan = self._ways.get("lan")
         found = [{"id": i, "kind": i[:3], "name": n, "here": i in here, "own": True, "color": core.about(i)["color"]} for i, n in known.items()]
         by_id = {core.phone_id(s): s for s in here if s in core.plugged and core.phone_id(s)}
         for f in found:                             # a paired phone that is at the cable now
             f["here"] = f["here"] or f["id"][4:] in by_id
+            if f["kind"] == "lan" and lan:          # these can say why they don't help
+                f["note"] = lan.status(f["id"][4:])
+                f["here"] = f["note"] == "phone_ready"
         found += [{"id": i, **core.about(i), "here": True, "own": False} for i in sorted(here)
                   if i not in known and "air:" + (core.phone_id(i) or "?") not in known]
         found.sort(key=lambda f: (not f["here"], f["color"]))
@@ -768,6 +788,28 @@ class Api:
                 "cable": [{"serial": s, "name": core.phone_name(s), "note": note, "app": not air or core.phone_id(s) in air.names}
                           for s, note in core.plugged.items()],
                 "ios": self._at_cable(ios) if ios else None, "joining": web.joining() if web and self._joining else None}
+
+    # other computers, and iPhones with the app
+
+    def nearby(self):
+        """Asked every second while the sheet shows this page: which computers are there, and how does the pairing go?"""
+        return self._ways["lan"].nearby() if "lan" in self._ways else {"found": [], "note": "unavailable", "pairing": None, "name": "", "address": ""}
+
+    def nearby_end(self):
+        if "lan" in self._ways:
+            self._ways["lan"].nearby_end()
+
+    def pair_ask(self, address):
+        return "lan" in self._ways and self._ways["lan"].ask(address)
+
+    def pair_answer(self, yes):
+        """The digits are the same on both computers, or not."""
+        if "lan" in self._ways:
+            self._ways["lan"].answer(bool(yes))
+
+    def app_code(self):
+        """The QR code for the PinDown app on an iPhone."""
+        return self._ways["lan"].code() if "lan" in self._ways else ""
 
     _joining = False
 
@@ -846,6 +888,8 @@ class Api:
     # ---- windows
 
     def _show(self):
+        if MAC:
+            _in_dock(True)
         self._main.show()
         self._main.restore()
         if WINDOWS:
@@ -867,6 +911,8 @@ class Api:
 
     def _to_background(self):
         self._main.hide()
+        if MAC:
+            _in_dock(False)
         if self._settings["told"] != "on":
             self.set("told", "on")
             self._pop("background", FAILED)
@@ -967,6 +1013,10 @@ def _open(path):
 
 
 def _to_recycle_bin(paths):
+    if MAC:
+        from Foundation import NSURL, NSFileManager
+        move = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_
+        return all([move(NSURL.fileURLWithPath_(p), None, None)[0] for p in paths])
     if not WINDOWS:
         return False
 
@@ -1040,6 +1090,86 @@ def _dress(window, small=False):
         pass
 
 
+def _entries(api):
+    """The menu of the icon next to the clock: (key of the words, what it does). None: a line, or only words."""
+    return [("tray_devices", None), (None, None), ("show_window", api._show), ("pause_all", lambda: api.pause(None)),
+            ("resume_all", lambda: api.resume(None)), (None, None),
+            ("share", lambda: api.set("share", "off" if api._settings["share"] == "on" else "on")), (None, None), ("quit", api._ask_to_quit)]
+
+
+def _entry(api, key):
+    """(words, can it be chosen, is it ticked) right now."""
+    if key == "tray_devices":
+        n = sum(d["id"] != "pc" for d in api._devices())
+        others = api._serving()
+        return (api._t("serving").format(name=others[0]["name"]) if others else api._t(key).format(n=n)), False, False
+    return api._t(key), True, key == "share" and api._settings["share"] == "on"
+
+
+def _in_dock(on):
+    """macOS: a program without a window needs no place in the Dock; its icon in the menu bar stays."""
+    try:
+        from AppKit import NSApplication
+        from PyObjCTools import AppHelper
+        AppHelper.callAfter(lambda: (NSApplication.sharedApplication().setActivationPolicy_(0 if on else 1),
+                                     on and NSApplication.sharedApplication().activateIgnoringOtherApps_(True)))
+    except ImportError:
+        pass
+
+
+def _mac_tray(api):
+    """The icon in the menu bar of macOS. Call it on the main thread."""
+    import objc
+    from AppKit import NSImage, NSMenu, NSMenuItem, NSStatusBar
+    from Foundation import NSMakeSize, NSObject
+    from PyObjCTools import AppHelper
+
+    class PinDownMenu(NSObject):
+        def menuNeedsUpdate_(self, menu):
+            for key, item in self.items:
+                words, enabled, ticked = _entry(api, key)
+                item.setTitle_(words)
+                item.setEnabled_(enabled)
+                item.setState_(1 if ticked else 0)
+
+        @objc.IBAction
+        def press_(self, item):
+            threading.Thread(target=self.acts[item.tag()], daemon=True).start()
+
+    class Tray:
+        def __init__(self):
+            self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(-1)
+            picture = NSImage.alloc().initWithContentsOfFile_(os.path.join(HERE, "ui", "menubar.png"))
+            picture.setSize_(NSMakeSize(18, 18))
+            picture.setTemplate_(True)          # macOS colours it to suit the bar
+            self.item.button().setImage_(picture)
+            self.menu, self.owner = NSMenu.alloc().init(), PinDownMenu.alloc().init()
+            self.menu.setAutoenablesItems_(False)
+            self.owner.items, self.owner.acts = [], []
+            for key, f in _entries(api):
+                if not key:
+                    self.menu.addItem_(NSMenuItem.separatorItem())
+                    continue
+                entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(api._t(key), "press:" if f else None, "")
+                entry.setTarget_(self.owner)
+                entry.setTag_(len(self.owner.acts))
+                self.owner.acts.append(f)
+                self.owner.items.append((key, entry))
+                self.menu.addItem_(entry)
+            self.menu.setDelegate_(self.owner)
+            self.item.setMenu_(self.menu)
+            self.text = ""
+
+        def tip(self, text):
+            if text != self.text:
+                self.text = text
+                AppHelper.callAfter(self.item.button().setToolTip_, text)
+
+        def remove(self):
+            AppHelper.callAfter(NSStatusBar.systemStatusBar().removeStatusItem_, self.item)
+    return Tray()
+
+
 class _Tray:
     """The icon next to the clock (Windows)."""
 
@@ -1056,18 +1186,20 @@ class _Tray:
         self.icon.Text = "PinDown"
         menu = Forms.ContextMenuStrip()
         run = lambda f: lambda *a: threading.Thread(target=f, daemon=True).start()
-        entries = [("show_window", api._show), ("pause_all", lambda: api.pause(None)),
-                   ("resume_all", lambda: api.resume(None)), ("quit", api._ask_to_quit)]
         self.items = []
-        for key, f in entries:
+        for key, f in _entries(api):
+            if not key:
+                menu.Items.Add(Forms.ToolStripSeparator())
+                continue
             item = Forms.ToolStripMenuItem(api._t(key))
-            item.Click += run(f)
+            if f:
+                item.Click += run(f)
             menu.Items.Add(item)
             self.items.append((key, item))
 
         def refresh(*a):                        # words may have changed with the language
             for key, item in self.items:
-                item.Text = api._t(key)
+                item.Text, item.Enabled, item.Checked = _entry(api, key)
         menu.Opening += refresh
         self.icon.ContextMenuStrip = menu
         self.icon.MouseClick += lambda s, e: run(api._show)() if e.Button == Forms.MouseButtons.Left else None
@@ -1082,7 +1214,7 @@ class _Tray:
         self.icon.Dispose()
 
 
-def _already_open(show):
+def _already_open(show, hidden=False):
     """True if PinDown is running already (it then comes to the front). Otherwise call `show` when it is started again."""
     if not WINDOWS:
         return False
@@ -1090,8 +1222,9 @@ def _already_open(show):
     k.CreateEventW.restype = ctypes.c_void_p
     event = ctypes.c_void_p(k.CreateEventW(None, False, False, ONE_ONLY))
     if ctypes.get_last_error() == 183:
-        ctypes.windll.user32.AllowSetForegroundWindow(-1)
-        k.SetEvent(event)
+        if not hidden:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+            k.SetEvent(event)
         return True
 
     def listen():
@@ -1103,19 +1236,21 @@ def _already_open(show):
 
 
 def main():
-    ref = []
-    if _already_open(lambda: ref and ref[0]._main and ref[0]._show()):
+    ref, hidden = [], startup.HIDDEN in sys.argv
+    if _already_open(lambda: ref and ref[0]._main and ref[0]._show(), hidden):
         return 0
     _say_running()
     api = Api()
     ref.append(api)
     page = lambda name: os.path.join(HERE, "ui", name)
     main_window = api._main = webview.create_window("PinDown", page("index.html"), js_api=api, width=1000, height=720,
-                                                    min_size=(760, 560), background_color="#FFFFFF")
+                                                    min_size=(760, 560), background_color="#FFFFFF", hidden=hidden)
     card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1], x=-12000, y=0,
                                  min_size=CARD, resizable=False, frameless=True, easy_drag=False, focus=False,
                                  on_top=True, background_color="#FFFFFF")
     main_window.events.closing += api._closing
+    if startup.possible() and api._settings["startup"] == "on":     # again each time: the program may have been moved
+        startup.switch(True)
 
     def dress_card():
         _dress(card, small=True)
@@ -1124,8 +1259,23 @@ def main():
         threading.Timer(2, api._greet).start()
         api._update.start()
 
+    dressed = threading.Lock()
+
     def dress_main():
+        if not dressed.acquire(blocking=False):
+            return
         _dress(main_window)
+        if MAC:
+            from PyObjCTools import AppHelper
+
+            def menu_bar():
+                try:
+                    api._tray = _mac_tray(api)
+                except Exception:
+                    api._tray = None
+            AppHelper.callAfter(menu_bar)
+            if hidden:
+                _in_dock(False)
         if WINDOWS:
             from System import Action
 
@@ -1136,6 +1286,8 @@ def main():
                     api._tray = None
             main_window.native.Invoke(Action(tray))
     main_window.events.shown += dress_main
+    if hidden:                                  # the first "shown" does not come everywhere for a window that isn't
+        main_window.events.loaded += dress_main
     card.events.loaded += dress_card
     card.events.closing += lambda: api._leaving
     threading.Thread(target=api._watch, daemon=True).start()

@@ -23,15 +23,15 @@ def message(e):
 def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected "
-                                "Android phone when it takes long. Run the same command again to resume.")
+    p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected Android "
+                                "phone and paired computers when it takes long. Run the same command again to resume.")
     p.add_argument("link", help="direct file link, or a Hugging Face model, folder or file page")
     p.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
     p.add_argument("-i", "--include", action="append", metavar="PATTERN",
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
     p.add_argument("-l", "--list", action="store_true", help="list the files and sizes, download nothing")
     who = p.add_mutually_exclusive_group()
-    who.add_argument("--phone", action="store_true", help="use the phone from the start (default: when it is worth it)")
+    who.add_argument("--phone", action="store_true", help="use the other devices from the start (default: when it is worth it)")
     who.add_argument("--no-phone", action="store_true", help="use this computer only")
     a = p.parse_args()
     try:
@@ -53,10 +53,25 @@ def main():
         return 1
 
 
+def _others():
+    """The computers that were paired in the window of PinDown help here as well. It may be running or not."""
+    try:
+        from .peers import Peers
+        others = Peers(guest=True)
+    except Exception:                           # only an extra
+        return None
+    if not others.peers:
+        return None
+    core.helpers.append(others)
+    others.want()
+    return others
+
+
 def run(files, folder, mode):
     kind = core.Download
     if getattr(files[0], "stream", False):
         from .stream import StreamDownload as kind
+    others = _others() if mode != "off" else None
     job, meter = kind(files, folder, mode), core.Meter()
     began, shown = time.time(), 0.0
     job.start()
@@ -69,14 +84,18 @@ def run(files, folder, mode):
                 shown = time.time()
                 pct = f"{100 * s['done'] / s['total']:.1f}%" if s["total"] else size(s["done"])
                 eta = (f", {left / 60:.0f} min left" if left >= 90 else f", {left:.0f} s left") if left else ""
-                who = "" if mode == "off" else f", phone {phone / 1e6:.1f}" if s["phones"] else \
-                    ", phone: " + TEXT.get(s["note"], "").lower()
+                who = "" if mode == "off" else f", other devices {phone / 1e6:.1f}" if s["phones"] else \
+                    ", other devices: " + TEXT.get(s["note"], "").lower()
                 print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
     except KeyboardInterrupt:
         job.stop()
         job.thread.join()
+        if others:
+            others.close()
         print("Paused. Run the same command to resume.", file=sys.stderr)
         return 130
+    if others:
+        others.close()
     if job.stage != "finished":
         print("Error:", message(job.error) if job.error else "stopped", file=sys.stderr)
         print("Progress is saved. Run the same command to resume.", file=sys.stderr)

@@ -110,9 +110,10 @@ class Network:
 IPHONE = ipaddress.ip_network("172.20.10.0/28")         # what a computer gets from an iPhone's hotspot
 
 
-def networks():
+def networks(phones=None):
     """The networks a phone can be in together with this computer, the likeliest first. Real adapters with a router only:
-    no VPN, no virtual machines, no network that this computer has opened itself, no phone that shares its mobile data."""
+    no VPN, no virtual machines, no network that this computer has opened itself, no phone that shares its mobile data.
+    `phones`: a list that gets the addresses on phones that do that."""
     if not core.WINDOWS:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -142,7 +143,11 @@ def networks():
         real = row.raw[1152] & 1
         words = row.raw[542:1056].decode("utf-16-le", "replace").split("\0")[0]
         # Hyper-V and network bridges put the address of a real adapter on a virtual one.
-        if not (real or re.search("Hyper-V|Bridge", words)) or re.search("NDIS|Apple Mobile", words):
+        if re.search("NDIS|Apple Mobile", words):
+            if phones is not None:
+                phones.append(d.addresses.address.decode())
+            continue
+        if not (real or re.search("Hyper-V|Bridge", words)):
             continue
         gateway, at = d.gateways.address.decode(), d.addresses
         while True:

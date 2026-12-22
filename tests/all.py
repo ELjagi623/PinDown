@@ -1,0 +1,57 @@
+"""Runs every test, a few at a time, each in a process of its own. What fails under load is run once more alone, and said so.
+Run: python tests/all.py [name of a file ...]"""
+import concurrent.futures
+import glob
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AT_ONCE = max(2, min(5, (os.cpu_count() or 4) // 3))
+
+
+def names(file):
+    """Without loading the file here: some start servers."""
+    code = "import sys,unittest,importlib;sys.path.insert(0,sys.argv[1]);" \
+           "f=lambda s:[t for x in s for t in (f(x) if isinstance(x,unittest.TestSuite) else [x])];" \
+           "m=importlib.import_module(sys.argv[2]);print('\\n'.join(t.id().split('.',1)[1] for t in " \
+           "f(unittest.defaultTestLoader.loadTestsFromModule(m)) if type(t).__module__==sys.argv[2]))"
+    r = subprocess.run([sys.executable, "-W", "ignore", "-c", code, HERE, file], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"{file} cannot be loaded\n{r.stderr[-2000:]}")
+    return r.stdout.split()
+
+
+def run(test):
+    file, name = test
+    began = time.time()
+    try:
+        r = subprocess.run([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), name], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=240)
+        return test, r.returncode == 0, r.stdout + r.stderr, time.time() - began
+    except subprocess.TimeoutExpired:
+        return test, False, "no end after four minutes", time.time() - began
+
+
+def main():
+    files = [os.path.splitext(os.path.basename(f))[0] for f in sys.argv[1:] or sorted(glob.glob(os.path.join(HERE, "test_*.py")))]
+    began, bad, shaky = time.time(), [], []
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        tests = [(f, n) for f, all in zip(files, pool.map(names, files)) for n in all]
+        results = list(pool.map(run, tests))
+    for test, good, words, _ in results:
+        if not good:
+            test, good, again, _ = run(test)
+            (shaky if good else bad).append((test, again if not good else words))
+    for (file, name), words in bad:
+        print(f"FAILED {file} {name}\n{words[-3000:]}\n")
+    for (file, name), _ in shaky:
+        print(f"passed only when it ran alone: {file} {name}")
+    print(f"{len(tests)} tests, {len(bad)} failed, {len(shaky)} repeated, {time.time() - began:.0f} s")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

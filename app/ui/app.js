@@ -93,11 +93,13 @@ function drawSpeed() {
     if (running && others && ["no_gain", "no_ranges", "needs_login"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     if (!others && settings.helpers !== "off") {
-      const short = /^(phone_|adb_|searching)/.test(now.note);      // the others are whole sentences
-      lines.push(["none", -1, t("phone"), t(short ? now.note : "phone_none")]);
+      const short = /^(phone_|peer_a|peer_off|adb_|searching)/.test(now.note);      // the others are whole sentences
+      lines.push(["none", -1, t("other_devices"), t(short ? now.note : "phone_none")]);
       if (!short && running) status = t(now.note);
     }
   }
+  const helped = now.serving?.[0];                          // another computer downloads through this one
+  if (helped && !running && !status) status = t("serving", { name: helped.name }) + "  " + rate(now.serving.reduce((n, d) => n + d.speed, 0));
   put($("#status"), status);
   drawDevices(lines);
   $("#test").hidden = s?.stage !== "testing" && (!others || running);
@@ -503,7 +505,8 @@ function translate() {
   drawList(); drawSpeed(); drawOffer();
 }
 $("#open-settings").onclick = async () => {
-  settings.browser_seen = (await api.boot()).settings.browser_seen;
+  Object.assign(settings, (await api.boot()).settings);
+  for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
   translate();
   drawKnown(await api.pairing());
   $("#settings").showModal();
@@ -512,7 +515,7 @@ $("#open-settings").onclick = async () => {
 for (const r of $$("[name=page], [name=system]")) r.onchange = () => showPage(r);
 function showPage(r) {
   const d = r.closest("dialog");
-  byCable = false;
+  inside = "";
   turnTo(d, r.value);
   if (d.id === "pair") startPairing();
 }
@@ -549,7 +552,7 @@ function drawKnown(p) {
   $("#air-line").hidden = p.air === null;
   $("#air-switch").checked = !!p.air;
   $("#known").replaceChildren(...p.known.map((d) => {
-    const li = deviceLine({ ...d, color: d.here ? d.color : -1 }, t(d.here ? "phone_ready" : "away"));
+    const li = deviceLine({ ...d, color: d.here ? d.color : -1 }, t(d.note || (d.here ? "phone_ready" : "away")));
     if (!d.own) return li;
     const b = document.createElement("button");
     b.className = "icon"; b.innerHTML = icon("close"); b.title = t("remove_device"); b.setAttribute("aria-label", b.title);
@@ -559,7 +562,7 @@ function drawKnown(p) {
   }));
 }
 $("#air-switch").onchange = (e) => api.set_air(e.target.checked);
-let pairing = 0, cable = null, before = null, way = 0, byCable = false;      // byCable: an iPhone without the code
+let pairing = 0, cable = null, before = null, way = 0, inside = "";      // inside: a page behind the one for iPhone, "cable" or "app"
 $("#devices").onclick = (e) => { if (e.target.closest("[data-id=none]")) $("#add-device").click(); };
 $("#add-device").onclick = () => {
   before = null; way = 0;
@@ -567,13 +570,14 @@ $("#add-device").onclick = () => {
   showPage($("[name=system]:checked"));
 };
 $("#qr-next").onclick = () => { way++; startPairing(); };
-const system = () => byCable ? "cable" : $("[name=system]:checked").value;
-$("#use-cable").onclick = $("#use-code").onclick = (e) => {
-  byCable = e.currentTarget.id === "use-cable";
-  turnTo($("#pair"), system());
-  $(byCable ? "#use-code" : "#use-cable").focus({ focusVisible: false });
-  startPairing();
-};
+const shownWay = () => inside || $("[name=system]:checked").value;
+for (const [button, page, back] of [["use-cable", "cable", "use-code"], ["use-code", "", "use-cable"], ["use-app", "app", "use-page"], ["use-page", "", "use-app"]])
+  $("#" + button).onclick = () => {
+    inside = page;
+    turnTo($("#pair"), shownWay());
+    $("#" + back).focus({ focusVisible: false });
+    startPairing();
+  };
 /* Ticks what is done and lights up what comes next. */
 function tick(all, finished) {
   const next = all.find((s) => !finished.includes(s));
@@ -589,21 +593,62 @@ function drawSteps(p) {
 }
 async function startPairing() {
   clearTimeout(pairing);
-  if (system() === "web") {
+  if (!["computer", "app"].includes(shownWay())) api.nearby_end();
+  if (shownWay() === "web") {
     const j = await api.join(way);
-    if (system() !== "web" || !$("#pair").open) { api.join_end(); return; }
+    if (shownWay() !== "web" || !$("#pair").open) { api.join_end(); return; }
     $("#qr").innerHTML = j.svg || "";
     $("#qr").hidden = !j.svg;
     $("#qr-next").hidden = !(j.ways > 1);
     put($("#qr-note"), j.svg ? t("scan") : t(j.note || "unavailable"));
   } else await api.join_end();
-  if (byCable && !$("#cable-qr svg")) $("#cable-qr").innerHTML = await api.cable_code();
+  if (inside === "cable" && !$("#cable-qr svg")) $("#cable-qr").innerHTML = await api.cable_code();
   followPairing();
 }
+/* Other computers: whoever is there, then the digits that both show. */
+let asked = null, codeOf = "";
+async function followComputers() {
+  const n = await api.nearby(), p = n.pairing, busy = !!p && ["busy", "code", "wait"].includes(p.state);
+  if (shownWay() === "app") {
+    const svg = await api.app_code();
+    if (svg !== codeOf) { codeOf = svg; $("#app-qr").innerHTML = svg; }
+    put($("#app-note"), t(svg ? "ios_app_scan" : n.note || "searching"));
+    return;
+  }
+  const page = $("#pair [data-page=computer]"), dialog = $("#pair"), old = dialog.offsetHeight;
+  $("#finding").hidden = busy;
+  $("#comparing").hidden = !busy;
+  if (busy) {
+    put($("#pair-name"), p.name || t("pair_busy"));
+    put($("#digits"), p.code ? p.code.slice(0, 3) + " " + p.code.slice(3) : "");
+    put($("#pair-note"), p.state === "code" ? t("pair_compare", { name: p.name }) : p.state === "wait" ? t("pair_wait", { name: p.name }) : "");
+    $("#pair-yes").disabled = p.state !== "code";
+  } else {
+    if (asked && p?.state === "failed" && p.note) toast(t(p.note));
+    $("#nearby").replaceChildren(...n.found.map((c) => {
+      const li = document.createElement("li"), name = document.createElement("span"), b = document.createElement("button");
+      name.textContent = c.name; b.textContent = t("pair_do");
+      b.onclick = () => askComputer(c.address);
+      li.append(name, b);
+      return li;
+    }));
+    put($("#nearby-note"), n.note ? t(n.note) : n.found.length ? "" : t("peer_open"));
+    put($("#my-name"), n.name ? t("peer_name", { name: n.name }) + (n.address ? comma() + n.address : "") : "");
+  }
+  asked = busy ? p : null;
+  if (page.classList.contains("on") && old !== dialog.offsetHeight && !calm.matches)
+    dialog.animate([{ height: old + "px" }, { height: dialog.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
+}
+async function askComputer(address) { if (await api.pair_ask(address)) followPairing(); }
+$("#address-form").onsubmit = (e) => { e.preventDefault(); const a = $("#address").value.trim(); if (a) askComputer(a); };
+$("#pair-yes").onclick = async () => { await api.pair_answer(true); followPairing(); };
+$("#pair-no").onclick = async () => { await api.pair_answer(false); followPairing(); };
+
 async function followPairing() {
   clearTimeout(pairing);
   if (!$("#pair").open) return;
-  const p = await api.pairing(system()), ids = p.known.filter((d) => d.own).map((d) => d.id);
+  if (["computer", "app"].includes(shownWay())) await followComputers();
+  const p = await api.pairing(shownWay()), ids = p.known.filter((d) => d.own).map((d) => d.id);
   settings.adb = p.adb;
   if (p.joining?.note && $("#qr svg")) put($("#qr-note"), text[lang][p.joining.note] ? t(p.joining.note) : t("scan"));
   $("#air").hidden = !p.code;
@@ -621,9 +666,10 @@ async function followPairing() {
   if (before && ids.some((i) => !before.includes(i))) toast(t("connected"));
   before = ids;
   drawKnown(p);
-  pairing = setTimeout(followPairing, 1200);
+  clearTimeout(pairing);
+  pairing = setTimeout(followPairing, asked ? 400 : 1200);
 }
-function endPairing() { clearTimeout(pairing); api.join_end(); }
+function endPairing() { clearTimeout(pairing); api.join_end(); api.nearby_end(); }
 $("#cable-do").onclick = async (e) => {
   const b = e.target;
   b.disabled = true;
@@ -683,6 +729,7 @@ whenReady(async () => {
   api = window.pywebview.api;
   const b = await api.boot();
   text = b.text;
+  system = b.system;
   settings = { ...b.settings, adb: b.adb, windows: b.windows };
   lang = settings.language;
   $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
@@ -692,7 +739,9 @@ whenReady(async () => {
   $(`[name=helpers][value=${settings.helpers}]`).checked = true;
   for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
   for (const r of $$("[name=page]:checked, [name=system]:checked")) for (const p of $$("[data-page]", r.closest("dialog"))) p.classList.toggle("on", p.dataset.page === r.value);
-  $("#background-line").hidden = $("#ball-line").hidden = !b.windows;
+  $("#ball-line").hidden = !b.windows;
+  $("#background-line").hidden = b.system === "linux";
+  $("#startup-line").hidden = !b.startup;
   $(".track").setAttribute("d", TRACK);
   drawScale(); drawDial(); translate(); poll();
 });

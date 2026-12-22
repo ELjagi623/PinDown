@@ -93,7 +93,7 @@ $("#close").onclick = () => api.card_close().then(tick);
 $("#first").onclick = () => api.card_press("first").then(tick);
 $("#second").onclick = () => api.card_press("second").then(tick);
 
-whenReady(async () => { api = window.pywebview.api; text = (await api.boot()).text; tick(); });
+whenReady(async () => { api = window.pywebview.api; const b = await api.boot(); text = b.text; system = b.system; tick(); });
 
 /* The warning before the computer sleeps or shuts down, and links that were sent from a phone. */
 SIGN.sleep = "M19.2 14.4A7.8 7.8 0 1 1 9.6 4.8a6.2 6.2 0 0 0 9.6 9.6z";

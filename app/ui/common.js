@@ -2,9 +2,10 @@
 /* Shared by the main window and the small card. */
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
-let api, text, lang = "en";
+let api, text, lang = "en", system = "windows";
 
-const t = (key, values = {}) => (text[lang][key] || key).replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
+/* Some words are different on a Mac: "trash_mac" instead of "trash". */
+const t = (key, values = {}) => (text[lang][`${key}_${system}`] || text[lang][key] || key).replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
 const size = (n) => n < 0 ? "" : n >= 999.5e6 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? Math.round(n / 1e6) + " MB" : n ? Math.max(1, Math.round(n / 1e3)) + " KB" : "0 MB";
 const rate = (n) => (n / 1e6).toFixed(n >= 99.95e6 ? 0 : 1) + " MB/s";
 const about = (n, stream) => stream && n > 0 ? t("about", { n: size(n) }) : size(n);      // the size of a video in parts is an estimate

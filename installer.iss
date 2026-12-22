@@ -44,6 +44,10 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 Name: "{autoprograms}\PinDown"; Filename: "{app}\PinDown.exe"; Check: not Portable
 Name: "{autodesktop}\PinDown"; Filename: "{app}\PinDown.exe"; Tasks: desktopicon
 
+; PinDown writes this itself when it is to start with Windows. It leaves together with the program.
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "PinDown"; Flags: uninsdeletevalue dontcreatekey; Check: not Portable
+
 [Run]
 Filename: "{app}\PinDown.exe"; Description: "{cm:LaunchProgram,PinDown}"; Flags: nowait postinstall
 
