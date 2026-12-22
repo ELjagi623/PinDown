@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PinDown",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "__MSG_description__",
   "default_locale": "en",
   "minimum_chrome_version": "116",
@@ -20,6 +20,7 @@
     "service_worker": "background.js"
   },
   "permissions": [
+    "alarms",
     "downloads",
     "cookies",
     "contextMenus",

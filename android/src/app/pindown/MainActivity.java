@@ -19,7 +19,7 @@ import java.util.*;
 public class MainActivity extends Activity {
     private Look look;
     private WaterView water;
-    private TextView title, sub;
+    private TextView title, sub, version;
     private LinearLayout needs, pairing, paired;
     private EditText code;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -69,6 +69,10 @@ public class MainActivity extends Activity {
 
         paired = look.box();
         page.addView(paired, look.gap(look.wide(), 16));
+        version = look.words("", 13, Look.SOFT, look.text);
+        version.setGravity(Gravity.CENTER);
+        page.addView(version, look.gap(look.wide(), 18));
+        version.setText(getString(R.string.version, Update.version(this)));
 
         ScrollView s = new ScrollView(this);
         s.setBackgroundColor(Look.BG);
@@ -86,7 +90,14 @@ public class MainActivity extends Activity {
         passed = HelpService.passed; at = SystemClock.elapsedRealtime();
         asked = listed = "";
         poll.run();
+        Update.look(this, 3600000);
+        if ("update".equals(getIntent().getAction()) || Store.all(this).getBoolean("update_wanted", false) && getPackageManager().canRequestPackageInstalls()) {
+            setIntent(new Intent());
+            Update.install(this);
+        } else Store.all(this).edit().remove("update_wanted").apply();
     }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); }
 
     @Override protected void onPause() { super.onPause(); main.removeCallbacks(poll); }
 
@@ -109,10 +120,13 @@ public class MainActivity extends Activity {
         pairing.setVisibility(any && !adding ? View.GONE : View.VISIBLE);
 
         List<String> open = any && yes ? missing() : new ArrayList<>();
+        org.json.JSONObject news = Update.news(this);
+        if (news != null) open.add(0, "update" + news.optString("version") + Update.state);
         if (!asked.equals(open.toString())) {
             asked = open.toString();
             needs.removeAllViews();
             for (String n : open) {
+                if (n.startsWith("update")) { needs.addView(offer(news.optString("version"))); continue; }
                 LinearLayout r = look.row(getString(n.equals("rights") ? R.string.need_rights : n.equals("bluetooth") ? R.string.need_bluetooth : R.string.need_background), null);
                 TextView b = look.button(getString(n.equals("bluetooth") ? R.string.turn_on : R.string.allow), false);
                 b.setOnClickListener(v -> fix(n));
@@ -126,6 +140,17 @@ public class MainActivity extends Activity {
         for (Keys k : known) now_.append(k.code).append(k.name);
         if (!listed.contentEquals(now_)) { listed = now_.toString(); list(known, yes); }
         paired.setVisibility(any ? View.VISIBLE : View.GONE);
+    }
+
+    private View offer(String v) {
+        boolean loading = Update.state.equals("loading");
+        LinearLayout r = look.row(loading ? getString(R.string.update_loading) : Update.state.equals("failed") ? getString(R.string.update_failed) : getString(R.string.update_new, v), null);
+        if (!loading) {
+            TextView b = look.button(getString(R.string.update), true);
+            b.setOnClickListener(x -> { Update.install(this); draw(); });
+            r.addView(b, new LinearLayout.LayoutParams(-2, look.dp(36)));
+        }
+        return r;
     }
 
     private void list(List<Keys> known, boolean yes) {

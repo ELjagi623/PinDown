@@ -71,7 +71,7 @@ public class HelpService extends Service {
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
-        if (i != null && "rescan".equals(i.getAction())) listen();
+        if (i != null && "rescan".equals(i.getAction())) { listen(); Update.look(this, 0); }
         return START_STICKY;
     }
 
@@ -112,6 +112,7 @@ public class HelpService extends Service {
         crew.execute(this::answerCalls);
         listen();
         post.update(!Store.links(this).isEmpty());
+        main.postDelayed(() -> Update.look(this, 0), 20000);
     }
 
     @Override public void onDestroy() {
@@ -318,7 +319,7 @@ public class HelpService extends Service {
 
     private JSONObject about(Keys k) throws Exception {
         String no = Store.on(this) ? refusal() : "off";
-        return new JSONObject().put("id", Store.id(this)).put("name", Store.name(this)).put("version", 1).put("sdk", Build.VERSION.SDK_INT)
+        return new JSONObject().put("id", Store.id(this)).put("name", Store.name(this)).put("version", 1).put("app", Update.code(this)).put("sdk", Build.VERSION.SDK_INT)
                 .put("no", no == null ? "" : no).put("links", Store.links(this, k).size());
     }
 

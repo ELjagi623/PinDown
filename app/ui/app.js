@@ -224,6 +224,7 @@ async function poll() {
   }
   now = s;
   drawEnding(s.ending);
+  drawUpdate(s.update);
   if (document.activeElement !== $("#when-done")) $("#when-done").value = s.then;
   if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
   drawSpeed();
@@ -528,6 +529,18 @@ for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.
 $("#when-done").onchange = (e) => api.when_done(e.target.value);
 for (const c of $$("[data-setting]")) c.onchange = () => api.set(c.dataset.setting, c.checked ? "on" : "off");
 $("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };
+
+/* ---------- new versions ---------- */
+let news = { state: "" };
+function drawUpdate(u) {
+  news = u;
+  const s = u.state, v = { v: u.state === "available" || s === "ready" ? u.version : u.now };
+  put($("#update-note"), s === "loading" ? t("update_loading") + "  " + Math.floor(u.fraction * 100) + "%" : t(`update_${s || "now"}`, v));
+  put($("#update-do"), t({ available: "update_get", ready: "update_install" }[s] || "update_check"));
+  $("#update-do").disabled = s === "checking" || s === "loading";
+  $("#open-settings").toggleAttribute("data-news", s === "available" || s === "ready");
+}
+$("#update-do").onclick = () => ({ available: api.update_get, ready: api.update_install }[news.state] || api.update_check)();
 
 /* ---------- devices ---------- */
 function drawKnown(p) {

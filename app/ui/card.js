@@ -54,7 +54,8 @@ function draw() {
   while (row.children.length > dots.length) row.lastChild.remove();
   while (row.children.length < dots.length) row.append(document.createElement("b"));
   dots.forEach((c, i) => { row.children[i].style.background = c; });
-  put($("#first"), t(look.first));
+  $("#first").hidden = !look.first;
+  if (look.first) put($("#first"), t(look.first));
   $("#second").hidden = !look.second;
   if (look.second) put($("#second"), t(look.second));
   $("#first").disabled = card.mode === "wait";
@@ -98,5 +99,15 @@ whenReady(async () => { api = window.pywebview.api; text = (await api.boot()).te
 SIGN.sleep = "M19.2 14.4A7.8 7.8 0 1 1 9.6 4.8a6.2 6.2 0 0 0 9.6 9.6z";
 SIGN.off = "M12 3.8v7.4M7.4 6.9a7.2 7.2 0 1 0 9.2 0";
 LOOK.ending = () => ({ sign: card.what, title: t(`ending_${card.what}`), left: t("ending_note", { n: card.left }), first: "cancel", second: "" });
+SIGN.update = "M12 18V6.600M7 11.400l5-5 5 5";
+LOOK.update = () => {
+  const u = card.update, v = { v: u.version }, busy = u.state === "loading";
+  if (u.state === "failed") return { sign: "bad", tone: "red", title: t("update"), left: t("update_failed"), first: "ok", second: "" };
+  if (busy) return { full: .1 + .8 * u.fraction, title: t("update_loading"), left: Math.floor(u.fraction * 100) + "%", first: "", second: "" };
+  return { sign: "update", title: t(u.state === "ready" ? "update_ready" : "update_available", v),
+    left: u.state === "ready" ? t(u.busy ? "update_note_busy" : "update_note") : t("update_now", { v: u.now }),
+    first: u.state === "ready" ? "update_install" : "update_get", second: "later" };
+};
+LOOK.updated = () => ({ sign: "done", tone: "green", title: t("update_done", { v: card.update.now }), left: "", first: "ok", second: "" });
 const plain = LOOK.progress;
 LOOK.progress = () => ({ ...plain(), ...(card.source && { right: t("from_device", { name: card.source }) }) });

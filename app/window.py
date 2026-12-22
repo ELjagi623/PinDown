@@ -10,7 +10,7 @@ import time
 
 import webview
 
-from . import after, bridge, core, manager
+from . import __version__, after, bridge, core, manager, update
 
 HERE = getattr(sys, "_MEIPASS", None)
 HERE = os.path.join(HERE, "app") if HERE else os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +19,7 @@ WINDOWS = core.WINDOWS
 EXTENSION = os.path.join(HERE, "extension") if hasattr(sys, "_MEIPASS") else os.path.join(os.path.dirname(HERE), "extension")
 CARD = (372, 136)
 ASK, REPLY = 12, 14                         # seconds: browsers wait 15 and then download by themselves
-PROGRESS, FINISHED, OFFER, FAILED = 4, 4, 8, 10      # seconds a card stays
+PROGRESS, FINISHED, OFFER, FAILED, OFFER_UPDATE = 4, 4, 8, 10, 15     # seconds a card stays
 GRACE = 60                                  # seconds to change one's mind before the computer sleeps or shuts down
 REST = 8                                    # seconds the ball stays, in grey, when everything was paused
 QUICK = 10                                  # seconds: a file that was faster is not worth a card while others follow
@@ -63,7 +63,8 @@ def _error(e):
 def _load():
     s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
-         "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off"}
+         "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
+         "updates": "on", "update_told": "", "version_seen": ""}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -97,6 +98,8 @@ class Api:
         with open(os.path.join(HERE, "strings.json"), encoding="utf-8") as f:
             self._text = json.load(f)
         self._list = manager.Manager(self._settings, self._ended)
+        self._update = update.Updater(self._updated, lambda: self._settings["updates"] == "on")
+        self._extension = _extension_version()
         self._find_helpers()
 
     def _find_helpers(self):
@@ -216,6 +219,50 @@ class Api:
             self._quiet = []
             card = lambda: self._pop("failed", FAILED, id=task["id"], title=task["title"], error=task["error"])
         threading.Timer(wait, card).start() if wait else card()
+
+    # ---- new versions of PinDown
+
+    def _updated(self, state):
+        """The updater has something to say. A new version is offered once a day, not at every start."""
+        if state == "available":
+            told = f"{self._update.version} {time.strftime('%Y-%m-%d')}"
+            if self._settings["update_told"] == told or self._settings["popups"] != "on":
+                return
+            if self._pop("update", OFFER_UPDATE):
+                self.set("update_told", told)
+        elif state == "ready":
+            self._pop("update", 0)
+        elif state == "failed" and self._card.get("mode") == "update":
+            self._pop("update", FAILED)
+
+    def update_check(self):
+        threading.Thread(target=self._update.check, daemon=True).start()
+
+    def update_get(self):
+        """Download the new version, or show its page where PinDown cannot replace itself."""
+        if update.place():
+            threading.Thread(target=self._update.download, daemon=True).start()
+        else:
+            _open(update.PAGE + "/latest")
+
+    def update_install(self):
+        """Close PinDown, install the new version and open it again. Downloads carry on afterwards."""
+        if self._update.install(self._settings["language"]):
+            threading.Thread(target=self.quit, daemon=True).start()
+        else:
+            _open(update.PAGE + "/latest")
+
+    def _update_state(self):
+        u = self._update
+        return {"state": u.state, "version": u.version, "now": __version__, "fraction": u.fraction, "busy": self._list.busy()}
+
+    def _greet(self):
+        """After an update: say that it worked."""
+        seen = self._settings["version_seen"]
+        if seen != __version__:
+            self.set("version_seen", __version__)
+            if seen and update.number(seen) and update.number(seen) < update.number(__version__):
+                self._pop("updated", FAILED)
 
     # ---- the floating ball
 
@@ -341,7 +388,7 @@ class Api:
         id = data.get("id") if isinstance(data.get("id"), str) else None
         if action == "ping":
             running = [{k: r[k] for k in ("id", "title", "fraction", "speed", "left")} for r in self._list.running()]
-            return {"app": "PinDown", "helpers": self._settings["helpers"], "note": self._why(), "running": running,
+            return {"app": "PinDown", "extension": self._extension, "helpers": self._settings["helpers"], "note": self._why(), "running": running,
                     "devices": [{"name": d["name"] or self._t("computer" if d["kind"] == "pc" else "phone"), "kind": d["kind"],
                                  "state": d["state"]} for d in self._devices()],
                     "speed": sum(r["speed"] for r in running), "take": False}
@@ -467,6 +514,8 @@ class Api:
         if not self._corner or mode in ("offer", "finished", "failed") and (
                 self._settings["popups"] != "on" or _in_front(self._main) or _full_screen()):
             return
+        if not self._corner or mode in ("update", "updated") and _full_screen():
+            return
         if mode != "browser" and self._card.get("mode") == "browser" and not self._question["done"].is_set():
             return                          # a question waits for its answer
         if self._ending and mode not in ("ending", "browser"):
@@ -481,9 +530,12 @@ class Api:
             if self._card.get("serial") == mine:
                 (self._desktop.card_in if self._desktop else _place_in_corner)(self._corner)
         threading.Thread(target=show, daemon=True).start()
+        return True
 
     def card(self):
         c = dict(self._card)
+        if c.get("mode") in ("update", "updated"):
+            c["update"] = self._update_state()
         if c.get("mode") == "progress":
             c["live"] = self._list.state()["live"].get(c["id"])
             c["devices"] = [d for d in self._devices() if d["state"] == "helping"]
@@ -526,6 +578,17 @@ class Api:
             self.pause(c["id"])
         elif mode == "ending":
             self.when_done("nothing")
+        elif mode == "update":
+            state = self._update.state
+            if first and state == "available" and update.place():
+                self.update_get()           # the card stays and shows the progress
+                self._card = {**c, "seconds": 0, "serial": self._serial + 1}
+                self._serial += 1
+                return
+            if first and state in ("available", "ready"):
+                (self.update_get if state == "available" else self.update_install)()
+        elif mode == "updated":
+            pass
         elif mode == "finished":
             self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
         elif mode == "background":
@@ -549,7 +612,8 @@ class Api:
             for d in devices:
                 d["state"] = "helping" if d["id"] == "pc" or test["step"] == "together" else "standby"
         s.update(devices=devices, note=self._why(), offer=self._offer, test=test, then=self._then,
-                 ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))})
+                 ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
+                 update=self._update_state())
         return s
 
     def set(self, key, value):
@@ -820,6 +884,7 @@ class Api:
         self._leaving = True
         self._over.set()
         self.stop_test()
+        self._update.close()
         self._main.hide()                   # looks instant; saving may take a moment
         self.card_close()
         self._list.close()
@@ -836,6 +901,22 @@ class Api:
 
 
 # ---------------------------------------------------------------- system
+
+def _extension_version():
+    """Of the extension that came with this program. One that is older loads itself again."""
+    try:
+        with open(os.path.join(EXTENSION, "manifest.json"), encoding="utf-8") as f:
+            return json.load(f)["version"]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def _say_running():
+    """Lets the installer know that PinDown is open. The handle lives as long as the program."""
+    if WINDOWS:
+        k = ctypes.windll.kernel32
+        k.CreateMutexW.restype = ctypes.c_void_p
+        return k.CreateMutexW(None, False, update.RUNNING)
 
 def _handle(window):
     return ctypes.c_void_p(window.native.Handle.ToInt64())
@@ -1025,6 +1106,7 @@ def main():
     ref = []
     if _already_open(lambda: ref and ref[0]._main and ref[0]._show()):
         return 0
+    _say_running()
     api = Api()
     ref.append(api)
     page = lambda name: os.path.join(HERE, "ui", name)
@@ -1039,6 +1121,8 @@ def main():
         _dress(card, small=True)
         _hide(card)
         api._corner = card
+        threading.Timer(2, api._greet).start()
+        api._update.start()
 
     def dress_main():
         _dress(main_window)

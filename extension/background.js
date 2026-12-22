@@ -61,7 +61,19 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["common.js", "media.js"] }).catch(() => {});
   }
 });
-chrome.runtime.onStartup.addListener(() => { ask("ping", {}, 3); });
+chrome.runtime.onStartup.addListener(renew);
+
+// PinDown brings a newer extension along when it is updated. The files are in place then and only have to be loaded again.
+async function renew() {
+  const now = chrome.runtime.getManifest().version, newest = (await ask("ping", {}, 3))?.extension;
+  if (!/^\d+(\.\d+){1,3}$/.test(newest || "") || newest.localeCompare(now, "en", { numeric: true }) <= 0) return;
+  const { renewed } = await chrome.storage.local.get("renewed");
+  if (renewed === newest) return;                     // tried already: this extension was loaded from another folder
+  await chrome.storage.local.set({ renewed: newest });
+  chrome.runtime.reload();
+}
+chrome.alarms.create("renew", { delayInMinutes: 1, periodInMinutes: 30 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;

@@ -39,4 +39,12 @@
     <string name="no_wifi">Waiting for Wi-Fi</string>
     <string name="channel_start">Download notifications</string>
     <string name="started">Download started</string>
+    <string name="channel_update">Updates</string>
+    <string name="update">Update</string>
+    <string name="update_new">Version %s available</string>
+    <string name="update_tap">Tap to update</string>
+    <string name="update_loading">Downloading update</string>
+    <string name="update_failed">Unable to update</string>
+    <string name="update_done">Updated to PinDown %s</string>
+    <string name="version">Version %s</string>
 </resources>

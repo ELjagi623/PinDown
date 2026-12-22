@@ -23,6 +23,7 @@ SolidCompression=yes
 ; Closing the window only hides PinDown, so a running one is ended. Downloads continue at the next start.
 CloseApplications=force
 RestartApplications=no
+Uninstallable=not Portable
 OutputDir={#Out}
 OutputBaseFilename=PinDown-{#Version}-setup
 
@@ -31,7 +32,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Check: not Updating
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
@@ -40,8 +41,60 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\PinDown"; Filename: "{app}\PinDown.exe"
+Name: "{autoprograms}\PinDown"; Filename: "{app}\PinDown.exe"; Check: not Updating
 Name: "{autodesktop}\PinDown"; Filename: "{app}\PinDown.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PinDown.exe"; Description: "{cm:LaunchProgram,PinDown}"; Flags: nowait postinstall
+
+; PinDown starts this installer by itself with /UPDATE=1, and with /PORTABLE=1 when it was only unpacked, not installed.
+[Code]
+var Installed: Boolean;
+
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function Portable: Boolean;
+begin
+  Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;
+
+{ PinDown saves its downloads while it closes. Give it time for that. }
+procedure WaitUntilClosed;
+var I: Integer;
+begin
+  for I := 1 to 150 do
+    if CheckForMutexes('PinDown.Running') then Sleep(200) else Break;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  if Updating then WaitUntilClosed;
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then Installed := True;
+end;
+
+{ An update that did not work must not leave the user without PinDown. }
+procedure DeinitializeSetup;
+var Code: Integer; Old: String;
+begin
+  Old := ExpandConstant('{param:DIR|}') + '\PinDown.exe';
+  if Updating and not Installed and FileExists(Old) then
+    Exec(Old, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+function InitializeUninstall: Boolean;
+var Code: Integer;
+begin
+  if CheckForMutexes('PinDown.Running') then begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM PinDown.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(1500);
+  end;
+  Result := True;
+end;

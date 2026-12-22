@@ -39,4 +39,12 @@
     <string name="no_wifi">等待 Wi-Fi 连接</string>
     <string name="channel_start">下载通知</string>
     <string name="started">已开始下载</string>
+    <string name="channel_update">软件更新</string>
+    <string name="update">更新</string>
+    <string name="update_new">新版本 %s</string>
+    <string name="update_tap">点按以更新</string>
+    <string name="update_loading">正在下载更新</string>
+    <string name="update_failed">更新失败</string>
+    <string name="update_done">已更新至 PinDown %s</string>
+    <string name="version">版本 %s</string>
 </resources>

@@ -16,4 +16,10 @@ Copy-Item app\native\PinDown.apk "$folder\PinDown-$version-android.apk" -Force
 Remove-Item "$folder\PinDown-$version-portable.zip" -ErrorAction SilentlyContinue
 tar -a -c -f "$folder\PinDown-$version-portable.zip" -C build\package PinDown; if ($LASTEXITCODE) { throw "zip" }
 git archive --format=zip "--prefix=PinDown-$version/" -o "$folder\PinDown-$version-source.zip" HEAD; if ($LASTEXITCODE) { throw "source" }
+# What running copies of PinDown read to learn about this version, see app\update.py.
+$entry = { param($name) $f = Get-Item "$folder\$name"; [ordered]@{ name = $f.Name; size = $f.Length; sha256 = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() } }
+$v = [version]$version
+$feed = [ordered]@{ version = $version; code = $v.Major * 10000 + $v.Minor * 100 + $v.Build
+                    setup = & $entry "PinDown-$version-setup.exe"; android = & $entry "PinDown-$version-android.apk" }
+[IO.File]::WriteAllText("$folder\update.json", ($feed | ConvertTo-Json))
 Get-ChildItem $folder | ForEach-Object { "{0,10:N1} MB  {1}" -f ($_.Length / 1MB), $_.Name }

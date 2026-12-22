@@ -39,6 +39,8 @@ button.quiet { background: var(--fill); color: var(--ink); }
 button.text { height: 32px; padding: 0 6px; background: none; color: var(--link); flex: none; }
 button.icon { flex: none; width: 34px; height: 34px; padding: 8px; border-radius: 50%; background: none; color: var(--soft); }
 button.icon:hover { background: var(--fill); color: var(--ink); filter: none; }
+button.icon[data-news] { position: relative; }
+button.icon[data-news]::after { content: ""; position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 2px #fff; }
 button svg { display: block; width: 18px; height: 18px; }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 45%, transparent); outline-offset: 2px; }
 input, select { font: inherit; color: inherit; }

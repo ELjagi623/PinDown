@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.parse
 
-from . import core
+from . import core, update
 
 PORT = 47330
 APP = "app.pindown"
@@ -280,6 +280,7 @@ class Wireless:
         self.here = {}                      # phone id -> {"address", "seen", "asked", "no"}
         self.cables = {}                    # phone id -> {"serial", "address", "no"} for phones on the cable
         self.asked_cable = {}               # serial -> (phone id or "", when)
+        self.renewed = set()                # serials that were given a newer app, or refused it
         self.on, self.quiet = False, 0.0    # may phones be called without a cable? Not before this time.
         self.got, self.first = 0, None      # what came without a cable since when, to see if it is worth it
         self.told = {}                      # phone id -> (what it signalled, when)
@@ -686,10 +687,20 @@ class Wireless:
                 self.told.pop(id, None)
             if p != before:
                 self._save()
+            old_app = cable if cable and cable["address"] == address and _number(info.get("app")) < update.code() else None
+        if old_app and old_app["serial"] not in self.renewed and not core.together:
+            self.renewed.add(old_app["serial"])
+            threading.Thread(target=self._renew, args=(old_app["serial"],), daemon=True).start()
         if info.get("links") and self.callback:
             self._links(line)
 
     # ---- putting the app on a phone that is connected by cable
+
+    def _renew(self, serial):
+        """The app on a paired phone is older than the one that came with this program. It starts again by itself."""
+        apk = os.path.join(HERE, "PinDown.apk")
+        if os.path.exists(apk):
+            core.adb("-s", serial, "install", "-r", "-g", apk, timeout=120)
 
     def install(self, serial):
         apk = os.path.join(HERE, "PinDown.apk")
@@ -711,6 +722,10 @@ class Wireless:
             self.phones[m.group(1)] = {"name": next((n.strip()[:40] for n in name if n.strip() not in ("", "null")), "Android"), "code": code}
             self.asked_cable.pop(serial, None)
         self._save()
+
+
+def _number(v):
+    return v if isinstance(v, int) else 0
 
 
 def _region(air):
