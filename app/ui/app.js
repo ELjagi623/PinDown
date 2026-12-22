@@ -246,10 +246,12 @@ $("#ending-stop").onclick = () => { api.when_done("nothing"); closeSheet($("#end
 
 let toastTimer = 0;
 function toast(message) {
-  put($("#toast"), message);
-  $("#toast").classList.add("on");
+  const e = $("#toast");
+  put(e, message);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $("#toast").classList.remove("on"), 4000);
+  if (e.showPopover) { try { e.hidePopover(); } catch {} e.showPopover(); e.offsetHeight; }        // again, so that it is above an open sheet
+  e.classList.add("on");
+  toastTimer = setTimeout(() => { e.classList.remove("on"); toastTimer = setTimeout(() => e.hidePopover?.(), 400); }, 4000);
 }
 async function act(promise) {
   const r = await promise;
@@ -561,6 +563,12 @@ function drawKnown(p) {
     return li;
   }));
 }
+let knownAs = "";
+setInterval(async () => {                               // devices come and go while the settings are open
+  if (!$("#settings").open || $("#pair").open) return;
+  const p = await api.pairing(), now = JSON.stringify([p.known, p.air, p.adb, lang]);
+  if (now !== knownAs) { knownAs = now; drawKnown(p); }
+}, 2000);
 $("#air-switch").onchange = (e) => api.set_air(e.target.checked);
 let pairing = 0, cable = null, before = null, way = 0, inside = "";      // inside: a page behind the one for iPhone, "cable" or "app"
 $("#devices").onclick = (e) => { if (e.target.closest("[data-id=none]")) $("#add-device").click(); };

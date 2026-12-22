@@ -73,7 +73,7 @@
 </main>
 
 <div id="menu" role="menu" hidden></div>
-<p id="toast" role="alert"></p>
+<p id="toast" role="alert" popover="manual"></p>
 
 <dialog id="new">
   <h2 id="new-title"></h2>
@@ -97,14 +97,14 @@
   <div class="row"><button class="quiet" data-close data-text="cancel"></button><button id="take"></button></div>
 </dialog>
 
-<dialog id="details">
+<dialog id="details" tabindex="-1" autofocus>
   <h2></h2>
   <dl class="facts"></dl>
   <div id="shares"><div class="shares"></div><ul></ul></div>
   <div class="row"><button class="quiet" data-close data-text="done"></button></div>
 </dialog>
 
-<dialog id="settings">
+<dialog id="settings" tabindex="-1" autofocus>
   <div class="head"><h2 data-text="settings"></h2><button class="text" data-close data-text="done"></button></div>
   <div class="segment wide" role="tablist">
     <label><input type="radio" name="page" value="general" checked><span data-text="general"></span></label>
@@ -167,7 +167,7 @@
   </div>
 </dialog>
 
-<dialog id="pair">
+<dialog id="pair" tabindex="-1" autofocus>
   <div class="head"><h2 data-text="add_device"></h2><button class="text" data-close data-text="done"></button></div>
   <div class="segment wide" role="tablist">
     <label><input type="radio" name="system" value="computer" checked><span data-text="computer"></span></label>
