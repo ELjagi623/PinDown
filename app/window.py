@@ -1192,7 +1192,8 @@ def main():
     page = lambda name: os.path.join(HERE, "ui", name)
     main_window = api._main = webview.create_window("PinDown", page("index.html"), js_api=api, width=1000, height=720,
                                                     min_size=(760, 560), background_color="#FFFFFF", hidden=hidden)
-    card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1], x=-12000, y=0,
+    card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1],
+                                 x=None if MAC else -12000, y=None if MAC else 0,      # pywebview fails on a Mac if it is on no screen
                                  min_size=CARD, resizable=False, frameless=True, easy_drag=False, focus=False,
                                  on_top=True, background_color="#FFFFFF", hidden=MAC)
     main_window.events.closing += api._closing
