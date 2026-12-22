@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PinDown</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Drawn for PinDown, in one manner: 24 units, thin round lines, filled where a shape is small. -->
+<svg hidden>
+  <symbol id="i-all" viewBox="0 0 24 24"><circle cx="4.4" cy="6.4" r="1.25" fill="currentColor" stroke="none"/><circle cx="4.4" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="4.4" cy="17.6" r="1.25" fill="currentColor" stroke="none"/><path d="M8.9 6.4h11.3M8.9 12h11.3M8.9 17.6h11.3"/></symbol>
+  <symbol id="i-active" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.9"/><path d="M12 7.6v8.3M8.5 12.6l3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="i-finished" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.9"/><path d="M8.1 12.4l2.7 2.8 5.1-6"/></symbol>
+  <symbol id="i-models" viewBox="0 0 24 24"><path d="M11 3.5a2 2 0 0 1 2 0l5.9 3.3a2 2 0 0 1 1 1.7v7a2 2 0 0 1-1 1.7L13 20.5a2 2 0 0 1-2 0l-5.9-3.3a2 2 0 0 1-1-1.7v-7a2 2 0 0 1 1-1.7z"/><path d="M4.5 7.6L12 11.9l7.5-4.3M12 11.9v8.7"/></symbol>
+  <symbol id="i-programs" viewBox="0 0 24 24"><rect x="2.9" y="4.3" width="18.2" height="15.4" rx="3.2"/><path d="M3.1 9.1h17.8"/><circle cx="6.1" cy="6.75" r="0.85" fill="currentColor" stroke="none"/><circle cx="8.8" cy="6.75" r="0.85" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-documents" viewBox="0 0 24 24"><path d="M7.4 3.2h5.7c.6 0 1.1.2 1.5.6l3.8 3.9c.4.4.6.9.6 1.5v8.9c0 1.6-1.1 2.7-2.7 2.7H7.4c-1.6 0-2.7-1.1-2.7-2.7V5.9c0-1.6 1.1-2.7 2.7-2.7z"/><path d="M13.2 3.4v3.9c0 .9.6 1.5 1.5 1.5h4"/><path d="M8.3 12.8h7.4M8.3 16.4h5.2"/></symbol>
+  <symbol id="i-compressed" viewBox="0 0 24 24"><rect x="2.9" y="4.2" width="18.2" height="4.7" rx="1.5"/><path d="M4.5 9v7.9c0 1.7 1.1 2.8 2.8 2.8h9.4c1.7 0 2.8-1.1 2.8-2.8V9M9.7 12.7h4.6"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.9" y="4.9" width="18.2" height="14.2" rx="3.2"/><path fill="currentColor" stroke="none" d="M10 9.3v5.4c0 .6.6.9 1.1.6l4.4-2.7c.5-.3.5-.9 0-1.2l-4.4-2.7c-.5-.3-1.1 0-1.1.6z"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9.5 17.3V7c0-.7.4-1.2 1.1-1.3l7.3-1.5c.7-.1 1.2.3 1.2 1v10M9.5 9.7l9.6-2"/><ellipse cx="7.2" cy="17.4" rx="2.3" ry="1.95" fill="currentColor"/><ellipse cx="16.8" cy="15.3" rx="2.3" ry="1.95" fill="currentColor"/></symbol>
+  <symbol id="i-other" viewBox="0 0 24 24"><path d="M7.4 3.2h5.7c.6 0 1.1.2 1.5.6l3.8 3.9c.4.4.6.9.6 1.5v8.9c0 1.6-1.1 2.7-2.7 2.7H7.4c-1.6 0-2.7-1.1-2.7-2.7V5.9c0-1.6 1.1-2.7 2.7-2.7z"/><path d="M13.2 3.4v3.9c0 .9.6 1.5 1.5 1.5h4"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.3" y="5" width="4" height="14" rx="1.3" fill="currentColor" stroke="none"/><rect x="13.7" y="5" width="4" height="14" rx="1.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7.3 6v12c0 1.1 1.1 1.7 2 1.2l9.8-6c.9-.5.9-1.9 0-2.4l-9.8-6c-.9-.5-2 .1-2 1.2z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.9 7.2v9.7c0 1.7 1.1 2.8 2.8 2.8h12.6c1.7 0 2.8-1.1 2.8-2.8V9.6c0-1.7-1.1-2.8-2.8-2.8h-5.5c-.5 0-1-.2-1.4-.5l-1.3-1.2c-.4-.4-.9-.6-1.4-.6h-3c-1.7 0-2.8 1.1-2.8 2.7z"/><path d="M3.1 10.3h17.8"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.3" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.7" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.6 6.6l10.8 10.8M17.4 6.6L6.6 17.4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.2v13.6M5.2 12h13.6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.3 5.7l6.3 6.3-6.3 6.3"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.7 5.7L8.4 12l6.3 6.3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M6.2 12.6l3.9 4 7.7-9.2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.7" cy="10.7" r="6.7"/><path d="M15.7 15.7l4.7 4.7"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.22 4.87L10.62 2.75A9.35 9.35 0 0 1 13.38 2.75L13.78 4.87A7.35 7.35 0 0 1 15.79 5.7L15.79 5.7L17.56 4.48A9.35 9.35 0 0 1 19.52 6.44L18.3 8.21A7.35 7.35 0 0 1 19.13 10.22L19.13 10.22L21.25 10.62A9.35 9.35 0 0 1 21.25 13.38L19.13 13.78A7.35 7.35 0 0 1 18.3 15.79L18.3 15.79L19.52 17.56A9.35 9.35 0 0 1 17.56 19.52L15.79 18.3A7.35 7.35 0 0 1 13.78 19.13L13.78 19.13L13.38 21.25A9.35 9.35 0 0 1 10.62 21.25L10.22 19.13A7.35 7.35 0 0 1 8.21 18.3L8.21 18.3L6.44 19.52A9.35 9.35 0 0 1 4.48 17.56L5.7 15.79A7.35 7.35 0 0 1 4.87 13.78L4.87 13.78L2.75 13.38A9.35 9.35 0 0 1 2.75 10.62L4.87 10.22A7.35 7.35 0 0 1 5.7 8.21L5.7 8.21L4.48 6.44A9.35 9.35 0 0 1 6.44 4.48L8.21 5.7A7.35 7.35 0 0 1 10.22 4.87Z"/><circle cx="12" cy="12" r="3.1"/></symbol>
+</svg>
+
+<aside>
+  <h1>PinDown</h1>
+  <nav></nav>
+  <section class="speed">
+    <svg id="dial" viewBox="-8 4 316 250" role="img" aria-labelledby="speed unit">
+      <path class="track"/><g id="arcs"></g>
+      <g id="scale"></g>
+      <path id="needle" d="M148.7 47.5a1.3 1.3 0 0 1 2.6 0l2 21a3.3 3.3 0 0 1-6.6 0z"/>
+      <text id="speed" x="150" y="162">0.0</text>
+      <text id="unit" x="150" y="192">MB/s</text>
+    </svg>
+    <p id="status" role="status"></p>
+    <dl id="devices"></dl>
+    <button class="text" id="test"></button>
+  </section>
+</aside>
+
+<main>
+  <header>
+    <h2 id="heading"></h2>
+    <button class="text" id="clear" data-text="clear_list"></button>
+    <button class="text" id="all-toggle"></button>
+    <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" spellcheck="false" data-hint="search"></label>
+    <button id="add"><svg><use href="#i-plus"/></svg><span data-text="new_download"></span></button>
+    <button class="icon" id="open-settings" data-label="settings"><svg><use href="#i-settings"/></svg></button>
+  </header>
+
+  <div id="offer"><div>
+    <i class="mark"></i><p><span></span><small></small></p>
+    <button class="text" id="offer-options" data-text="options"></button>
+    <button id="offer-take" data-text="download"></button>
+    <button class="icon" id="offer-close" data-label="dismiss"><svg><use href="#i-close"/></svg></button>
+  </div></div>
+
+  <div class="list"><ul id="list"></ul>
+    <div id="empty"><p></p></div>
+  </div>
+</main>
+
+<div id="menu" role="menu" hidden></div>
+<p id="toast" role="alert"></p>
+
+<dialog id="new">
+  <h2 id="new-title"></h2>
+  <form id="link-form">
+    <input id="link" type="text" autocomplete="off" spellcheck="false" data-hint="paste_link">
+    <button type="button" id="paste" data-text="paste"></button>
+  </form>
+  <div id="verdict" role="status"><p><i class="mark"></i><span></span><small></small></p></div>
+  <div id="choices"><div>
+    <div id="picker">
+      <div class="head"><b id="picked"></b><button class="text" id="toggle-all"></button></div>
+      <ul></ul>
+    </div>
+    <label class="line" id="name-line"><span data-text="name"></span><input id="name" type="text" spellcheck="false" autocomplete="off"></label>
+    <label class="line" id="quality-line"><span data-text="quality"></span><select id="quality"></select></label>
+    <label class="line" id="sound-line"><span data-text="sound_language"></span><select id="sound"></select></label>
+    <label class="line"><span data-text="type"></span><select id="category"></select></label>
+    <div class="line"><div class="grow"><span data-text="save_to"></span><small id="new-folder"></small></div>
+      <button class="text" id="new-change" data-text="change"></button></div>
+  </div></div>
+  <div class="row"><button class="quiet" data-close data-text="cancel"></button><button id="take"></button></div>
+</dialog>
+
+<dialog id="details">
+  <h2></h2>
+  <dl class="facts"></dl>
+  <div id="shares"><div class="shares"></div><ul></ul></div>
+  <div class="row"><button class="quiet" data-close data-text="done"></button></div>
+</dialog>
+
+<dialog id="settings">
+  <div class="head"><h2 data-text="settings"></h2><button class="text" data-close data-text="done"></button></div>
+  <div class="segment wide" role="tablist">
+    <label><input type="radio" name="page" value="general" checked><span data-text="general"></span></label>
+    <label><input type="radio" name="page" value="downloads"><span data-text="downloads"></span></label>
+    <label><input type="radio" name="page" value="devices"><span data-text="devices"></span></label>
+    <label><input type="radio" name="page" value="browser"><span data-text="browser"></span></label>
+  </div>
+  <div class="pages">
+    <section data-page="general">
+      <div class="line"><span data-text="language"></span>
+        <div class="segment" role="radiogroup">
+          <label><input type="radio" name="language" value="en"><span lang="en">English</span></label>
+          <label><input type="radio" name="language" value="zh"><span lang="zh">中文</span></label>
+        </div>
+      </div>
+      <label class="line"><span data-text="clipboard"></span><input type="checkbox" role="switch" data-setting="clipboard"></label>
+      <label class="line"><span data-text="popups"></span><input type="checkbox" role="switch" data-setting="popups"></label>
+      <label class="line" id="ball-line"><span data-text="ball"></span><input type="checkbox" role="switch" data-setting="ball"></label>
+      <label class="line" id="background-line"><span data-text="background"></span><input type="checkbox" role="switch" data-setting="background"></label>
+    </section>
+    <section data-page="downloads">
+      <div class="line"><div class="grow"><span data-text="save_to"></span><small id="folder"></small></div>
+        <button class="text" id="change-folder" data-text="change"></button></div>
+      <label class="line"><span data-text="sort"></span><input type="checkbox" role="switch" data-setting="sort"></label>
+      <div class="line"><span data-text="at_once"></span>
+        <div class="segment" role="radiogroup">
+          <label><input type="radio" name="at_once" value="1"><span>1</span></label>
+          <label><input type="radio" name="at_once" value="3"><span>3</span></label>
+          <label><input type="radio" name="at_once" value="5"><span>5</span></label>
+        </div>
+      </div>
+      <label class="line"><div class="grow"><span data-text="unpack"></span><small data-text="unpack_note"></small></div><input type="checkbox" role="switch" data-setting="unpack"></label>
+      <label class="line"><span data-text="when_done"></span><select id="when-done">
+        <option value="nothing" data-text="nothing"></option><option value="sleep" data-text="sleep"></option><option value="off" data-text="shut_down"></option>
+      </select></label>
+    </section>
+    <section data-page="devices">
+      <div class="line"><div class="grow"><span data-text="helpers"></span><small id="helpers-note"></small></div>
+        <div class="segment" role="radiogroup">
+          <label><input type="radio" name="helpers" value="auto"><span data-text="auto"></span></label>
+          <label><input type="radio" name="helpers" value="always"><span data-text="always"></span></label>
+          <label><input type="radio" name="helpers" value="off"><span data-text="off"></span></label>
+        </div>
+      </div>
+      <div class="line"><div class="grow"><span data-text="my_devices"></span><small id="known-note"></small></div>
+        <button class="text" id="add-device" data-text="add"></button></div>
+      <ul class="known" id="known"></ul>
+      <label class="line" id="air-line"><span class="grow"><span data-text="air"></span><small data-text="air_note"></small></span><input type="checkbox" role="switch" id="air-switch"></label>
+    </section>
+    <section data-page="browser">
+      <label class="line"><span data-text="ask_browser"></span><input type="checkbox" role="switch" data-setting="ask_browser"></label>
+      <div class="line"><div class="grow"><span data-text="extension"></span><small id="extension-note"></small></div>
+        <button class="text" id="show-extension" data-text="show_folder"></button></div>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="pair">
+  <div class="head"><h2 data-text="add_device"></h2><button class="text" data-close data-text="done"></button></div>
+  <div class="segment wide" role="tablist">
+    <label><input type="radio" name="system" value="web" checked><span lang="en">iPhone, iPad</span></label>
+    <label><input type="radio" name="system" value="android"><span lang="en">Android</span></label>
+  </div>
+  <div class="pages">
+    <section data-page="web">
+      <div id="qr"></div>
+      <p id="qr-note" role="status"></p>
+      <button class="text" id="qr-next" data-text="other_network" hidden></button>
+      <button class="line go" id="use-cable" hidden><b data-text="ios_cable"></b><svg><use href="#i-next"/></svg></button>
+    </section>
+    <section data-page="cable">
+      <div class="line"><button class="text" id="use-code"><svg><use href="#i-back"/></svg><span data-text="without_cable"></span></button>
+        <p id="ios-note" role="status"></p></div>
+      <p class="part" data-text="ios_cable_note"></p>
+      <ol class="steps">
+        <li data-step="app"><i></i><span data-text="ios_step_app"></span></li>
+        <li data-step="trust"><i></i><span data-text="ios_step_trust"></span></li>
+        <li data-step="inspector"><i></i><span data-text="ios_step_inspector"></span></li>
+      </ol>
+      <p class="part" data-text="every_time"></p>
+      <div class="split">
+        <ol class="steps">
+          <li data-step="wifi"><i></i><span data-text="ios_step_wifi"></span></li>
+          <li data-step="page"><i></i><span data-text="ios_step_page"></span></li>
+        </ol>
+        <div id="cable-qr"></div>
+      </div>
+    </section>
+    <section data-page="android">
+      <div class="way" id="air"><b data-text="without_cable"></b><p id="code"></p><small data-text="code_note"></small></div>
+      <div class="line"><div class="grow"><b data-text="with_cable"></b><small id="cable-note" role="status"></small></div>
+        <button class="quiet" id="cable-do"></button></div>
+      <ol class="steps" id="usb-steps">
+        <li data-step="debug"><i></i><span data-text="usb_step_debug"></span></li>
+        <li data-step="allow"><i></i><span data-text="usb_step_allow"></span></li>
+        <li data-step="net"><i></i><span data-text="usb_step_net"></span></li>
+      </ol>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="ending">
+  <h2></h2>
+  <p></p>
+  <div class="row"><button data-text="cancel" id="ending-stop"></button></div>
+</dialog>
+
+<dialog id="quit">
+  <h2 data-text="quit_title"></h2>
+  <p data-text="quit_text"></p>
+  <div class="row"><button class="quiet" id="quit-now" data-text="quit"></button><button data-close autofocus data-text="keep"></button></div>
+</dialog>
+
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

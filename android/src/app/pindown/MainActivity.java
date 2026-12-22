@@ -1,0 +1,221 @@
+package app.pindown;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import java.util.*;
+
+/** The only screen: is the phone waiting or helping, and what is still missing for it to work. */
+public class MainActivity extends Activity {
+    private Look look;
+    private WaterView water;
+    private TextView title, sub;
+    private LinearLayout needs, pairing, paired;
+    private EditText code;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private long passed, at;
+    private String asked = "", listed = "";
+    private boolean adding;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        look = new Look(this);
+        Window w = getWindow();
+        w.setStatusBarColor(Look.BG); w.setNavigationBarColor(Look.BG);
+        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        LinearLayout page = look.column();
+        page.setPadding(look.dp(20), look.dp(18), look.dp(20), look.dp(24));
+        page.setGravity(Gravity.CENTER_HORIZONTAL);
+        page.addView(look.words("PinDown", 22, Look.INK, look.bold), look.wide());
+        water = new WaterView(this, look.bold);
+        page.addView(water, look.gap(new LinearLayout.LayoutParams(look.dp(264), look.dp(264)), 8));
+        title = look.words("", 24, Look.INK, look.bold);
+        title.setGravity(Gravity.CENTER);
+        page.addView(title, look.gap(look.wide(), 2));
+        sub = look.words("", 15, Look.SOFT, look.text);
+        sub.setGravity(Gravity.CENTER);
+        page.addView(sub, look.gap(look.wide(), 4));
+
+        needs = look.box();
+        page.addView(needs, look.gap(look.wide(), 24));
+
+        pairing = look.column();
+        code = new EditText(this);
+        code.setHint("XXXX-XXXX-XXXX-XXXX");
+        code.setTextSize(18); code.setTextColor(Look.INK); code.setHintTextColor(Look.SOFT); code.setTypeface(look.face);
+        code.setGravity(Gravity.CENTER);
+        code.setSingleLine();
+        code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        code.setFilters(new InputFilter[]{new InputFilter.AllCaps(), new InputFilter.LengthFilter(22)});
+        code.setBackground(look.round(Look.FILL, 12));
+        code.setPadding(look.dp(12), look.dp(13), look.dp(12), look.dp(13));
+        code.setOnEditorActionListener((v, a, e) -> { pair(); return true; });
+        pairing.addView(code, look.gap(look.wide(), 12));
+        TextView go = look.button(getString(R.string.pair), true);
+        go.setOnClickListener(v -> pair());
+        pairing.addView(go, look.gap(new LinearLayout.LayoutParams(-1, look.dp(48)), 10));
+        page.addView(pairing, look.gap(look.wide(), 24));
+
+        paired = look.box();
+        page.addView(paired, look.gap(look.wide(), 16));
+
+        ScrollView s = new ScrollView(this);
+        s.setBackgroundColor(Look.BG);
+        s.setFillViewport(true);
+        s.setVerticalScrollBarEnabled(false);
+        s.addView(page);
+        s.setOnApplyWindowInsetsListener((v, i) -> { v.setPadding(0, i.getSystemWindowInsetTop(), 0, i.getSystemWindowInsetBottom()); return i.consumeSystemWindowInsets(); });
+        if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false);
+        setContentView(s);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (HelpService.self == null) HelpService.start(this);
+        passed = HelpService.passed; at = SystemClock.elapsedRealtime();
+        asked = listed = "";
+        poll.run();
+    }
+
+    @Override protected void onPause() { super.onPause(); main.removeCallbacks(poll); }
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() { draw(); main.postDelayed(this, 700); }
+    };
+
+    private void draw() {
+        long now = SystemClock.elapsedRealtime(), sum = HelpService.passed;
+        double speed = now - at < 100 ? 0 : Math.max(sum - passed, 0) * 1000.0 / (now - at);
+        if (now - at > 1200) { passed += (sum - passed) / 2; at += (now - at) / 2; }     // over the last second or so
+        List<Keys> known = Store.keys(this);
+        boolean any = !known.isEmpty(), yes = Store.on(this), busy = speed > 20000 && HelpService.open.get() > 0;
+        HelpService s = HelpService.self;
+        String no = any && yes && !busy && s != null ? s.refusal() : null;
+        water.show(busy ? speed : 0, any && yes && no == null);
+        title.setText(!any ? R.string.not_paired : !yes ? R.string.off : busy ? R.string.helping : no != null ? R.string.resting : R.string.waiting);
+        sub.setText(!any ? R.string.not_paired_note : !yes ? R.string.off_note : busy ? R.string.helping_note : no == null ? R.string.waiting_note
+                : no.equals("low") ? R.string.no_battery : no.equals("metered") ? R.string.no_metered : R.string.no_wifi);
+        pairing.setVisibility(any && !adding ? View.GONE : View.VISIBLE);
+
+        List<String> open = any && yes ? missing() : new ArrayList<>();
+        if (!asked.equals(open.toString())) {
+            asked = open.toString();
+            needs.removeAllViews();
+            for (String n : open) {
+                LinearLayout r = look.row(getString(n.equals("rights") ? R.string.need_rights : n.equals("bluetooth") ? R.string.need_bluetooth : R.string.need_background), null);
+                TextView b = look.button(getString(n.equals("bluetooth") ? R.string.turn_on : R.string.allow), false);
+                b.setOnClickListener(v -> fix(n));
+                r.addView(b, new LinearLayout.LayoutParams(-2, look.dp(36)));
+                needs.addView(r);
+            }
+        }
+        needs.setVisibility(open.isEmpty() ? View.GONE : View.VISIBLE);
+
+        StringBuilder now_ = new StringBuilder().append(adding).append(Store.links(this).size()).append(Store.total(this) / 10000000);
+        for (Keys k : known) now_.append(k.code).append(k.name);
+        if (!listed.contentEquals(now_)) { listed = now_.toString(); list(known, yes); }
+        paired.setVisibility(any ? View.VISIBLE : View.GONE);
+    }
+
+    private void list(List<Keys> known, boolean yes) {
+        paired.removeAllViews();
+        LinearLayout first = look.row(getString(R.string.help), new Toggle(this, yes, getString(R.string.help), now -> {
+            Store.all(this).edit().putBoolean("on", now).apply();
+            HelpService.restart(this);
+        }));
+        paired.addView(first);
+        for (Keys k : known) {
+            String name = k.name.isEmpty() ? getString(R.string.computer) : k.name;
+            LinearLayout r = look.row(name, look.words(getString(R.string.paired), 15, Look.SOFT, look.text));
+            r.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(getString(R.string.unpair_title, name))
+                    .setPositiveButton(R.string.unpair, (d, i) -> { Store.unpair(this, k); HelpService.restart(this); draw(); })
+                    .setNegativeButton(R.string.cancel, null).show());
+            paired.addView(r);
+        }
+        int n = Store.links(this).size();
+        if (n > 0) paired.addView(look.row(getString(R.string.links_waiting), look.words(String.valueOf(n), 15, Look.SOFT, look.text)));
+        long t = Store.total(this);
+        if (t >= 10000000) paired.addView(look.row(getString(R.string.total), look.words(t < 1e9 ? String.format(Locale.ROOT, "%.0f MB", t / 1e6) : String.format(Locale.ROOT, "%.1f GB", t / 1e9), 15, Look.SOFT, look.text)));
+        if (!adding) {
+            LinearLayout more = look.row("", null);
+            ((TextView) more.getChildAt(0)).setText(R.string.add_computer);
+            ((TextView) more.getChildAt(0)).setTextColor(Look.BLUE);
+            more.setOnClickListener(v -> { adding = true; draw(); code.requestFocus(); });
+            paired.addView(more);
+        }
+    }
+
+    // ---- what the phone has to allow
+
+    private String[] rights() {
+        List<String> r = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 31) { r.add(Manifest.permission.BLUETOOTH_SCAN); r.add(Manifest.permission.BLUETOOTH_CONNECT); r.add(Manifest.permission.BLUETOOTH_ADVERTISE); }
+        if (Build.VERSION.SDK_INT >= 33) { r.add(Manifest.permission.NEARBY_WIFI_DEVICES); r.add(Manifest.permission.POST_NOTIFICATIONS); }
+        else { r.add(Manifest.permission.ACCESS_FINE_LOCATION); r.add(Manifest.permission.ACCESS_COARSE_LOCATION); }
+        r.removeIf(x -> checkSelfPermission(x) == PackageManager.PERMISSION_GRANTED);
+        return r.toArray(new String[0]);
+    }
+
+    /** Android 10 to 12: only with the location "always" may an app join the computer's network in the background. */
+    private boolean always() {
+        return Build.VERSION.SDK_INT < 29 || Build.VERSION.SDK_INT > 32 || checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private List<String> missing() {
+        List<String> m = new ArrayList<>();
+        String[] r = rights();
+        if (r.length > (Arrays.asList(r).contains(Manifest.permission.POST_NOTIFICATIONS) ? 1 : 0)) m.add("rights");
+        else {
+            if ("bluetooth".equals(HelpService.problem)) m.add("bluetooth");
+            if (!always()) m.add("always");
+        }
+        if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) m.add("background");
+        if (m.contains("always")) m.remove("background");       // one after the other, under the same name
+        return m;
+    }
+
+    private void fix(String what) {
+        try {
+            if (what.equals("rights")) requestPermissions(rights(), 1);
+            else if (what.equals("always")) requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, 3);
+            else if (what.equals("bluetooth") && Pair.bluetoothOn(this)) main.postDelayed(this::draw, 1500);
+            else if (what.equals("bluetooth")) startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2);
+            else startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException e) {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int n, String[] names, int[] results) {
+        for (int i = 0; i < names.length; i++)          // refused for good: only the system settings can change it
+            if (results[i] != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(names[i]) && !names[i].equals(Manifest.permission.POST_NOTIFICATIONS)) {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                break;
+            }
+        HelpService.restart(this);
+    }
+
+    private void pair() {
+        String c = Keys.clean(code.getText().toString());
+        if (c == null) { Toast.makeText(this, R.string.bad_code, Toast.LENGTH_SHORT).show(); return; }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(), 0);
+        code.setText("");
+        adding = false;
+        Store.pair(this, c);
+        HelpService.restart(this);
+        main.postDelayed(() -> { HelpService h = HelpService.self; if (h != null) h.post.tell(Store.keys(this).get(0), Post.PAIRED); }, 1200);
+        if (rights().length > 0) fix("rights");
+        draw();
+    }
+}

@@ -1,0 +1,90 @@
+"""Command line. Needs nothing but Python; meant for scripts and AI agents as much as for people."""
+import argparse
+import fnmatch
+import json
+import os
+import sys
+import time
+
+from . import core
+
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
+    TEXT = json.load(_f)["en"]
+
+
+def size(n):
+    return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{max(n, 0) / 1e3:.1f} KB"
+
+
+def message(e):
+    return TEXT[e.key].format(**e.values)
+
+
+def main():
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected "
+                                "Android phone when it takes long. Run the same command again to resume.")
+    p.add_argument("link", help="direct file link, or a Hugging Face model, folder or file page")
+    p.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
+    p.add_argument("-i", "--include", action="append", metavar="PATTERN",
+                   help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
+    p.add_argument("-l", "--list", action="store_true", help="list the files and sizes, download nothing")
+    who = p.add_mutually_exclusive_group()
+    who.add_argument("--phone", action="store_true", help="use the phone from the start (default: when it is worth it)")
+    who.add_argument("--no-phone", action="store_true", help="use this computer only")
+    a = p.parse_args()
+    try:
+        sub, files = core.look_up(a.link)
+        if a.include:
+            files = [f for f in files if any(fnmatch.fnmatch(f.path.replace(os.sep, "/"), i) for i in a.include)]
+            if not files:
+                print("Error: no file matches --include. Use --list to see the names.", file=sys.stderr)
+                return 1
+        if a.list:
+            for f in files:
+                print(f"{size(f.size):>10}  {f.path}")
+            print(f"{len(files)} files, {size(sum(f.size for f in files))}")
+            return 0
+        return run(files, os.path.join(os.path.abspath(a.output), sub),
+                   "off" if a.no_phone else "always" if a.phone else "auto")
+    except core.UserError as e:
+        print("Error:", message(e), file=sys.stderr)
+        return 1
+
+
+def run(files, folder, mode):
+    kind = core.Download
+    if getattr(files[0], "stream", False):
+        from .stream import StreamDownload as kind
+    job, meter = kind(files, folder, mode), core.Meter()
+    began, shown = time.time(), 0.0
+    job.start()
+    try:
+        while job.thread.is_alive():
+            job.thread.join(0.5)
+            s = job.snapshot()
+            pc, phone, left = meter.update(s)
+            if s["stage"] == "downloading" and time.time() - shown >= 10 and time.time() - began > 3:
+                shown = time.time()
+                pct = f"{100 * s['done'] / s['total']:.1f}%" if s["total"] else size(s["done"])
+                eta = (f", {left / 60:.0f} min left" if left >= 90 else f", {left:.0f} s left") if left else ""
+                who = "" if mode == "off" else f", phone {phone / 1e6:.1f}" if s["phones"] else \
+                    ", phone: " + TEXT.get(s["note"], "").lower()
+                print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
+    except KeyboardInterrupt:
+        job.stop()
+        job.thread.join()
+        print("Paused. Run the same command to resume.", file=sys.stderr)
+        return 130
+    if job.stage != "finished":
+        print("Error:", message(job.error) if job.error else "stopped", file=sys.stderr)
+        print("Progress is saved. Run the same command to resume.", file=sys.stderr)
+        return 1
+    took = max(time.time() - began, 0.1)
+    check = ("Checksums verified." if job.checked == len(files) else "The site gives no checksum."
+             if not job.checked else f"Checksums verified for {job.checked} of {len(files)} files.")
+    print(f"Finished: {size(job.total)} in {took:.0f} s. {check}")
+    for e in job.entries:
+        print(e.target)
+    return 0

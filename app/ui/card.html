@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PinDown</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="card-window">
+<div class="top">
+  <div class="orb">
+    <div class="water"><i class="far"></i><i class="near"></i></div>
+    <svg class="sign" viewBox="0 0 24 24"><path/></svg>
+    <svg class="clock" viewBox="0 0 52 52"><circle cx="26" cy="26" r="24.6" pathLength="1"/></svg>
+  </div>
+  <div class="words">
+    <p id="title"><span></span><span></span></p>
+    <p class="meta"><span id="left-text"></span><i id="dots"></i><span id="right-text"></span></p>
+  </div>
+  <button class="icon" id="close"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+<div class="row"><button class="quiet" id="second"></button><button id="first"></button></div>
+<script src="common.js"></script>
+<script src="card.js"></script>
+</body>
+</html>

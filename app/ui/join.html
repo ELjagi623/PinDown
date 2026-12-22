@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PinDown">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>PinDown</title>
+<style>
+/* Apple's devices show their own letters; everything else gets Inter, which is very close. */
+@font-face { font-family: "Inter Latin"; src: url("/inter.woff2") format("woff2"); font-weight: 100 900; unicode-range: U+20-7E, U+B7; }
+:root { color-scheme: light; --ink: #1d1d1f; --soft: #6e6e73; --fill: #f2f2f7; --blue: #0071e3; --ease: cubic-bezier(.32, .72, 0, 1); }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; background: #fff; overflow: hidden; }
+body {
+  color: var(--ink); font: 400 17px/1.42 -apple-system, "Inter Latin", "PingFang SC", "Source Han Sans CN", "Microsoft YaHei UI", system-ui, sans-serif; letter-spacing: -.012em;
+  -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; user-select: none; -webkit-user-select: none;
+}
+:lang(zh) { letter-spacing: 0; }
+main {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: calc(env(safe-area-inset-top) + 16px) calc(env(safe-area-inset-right) + 24px) calc(env(safe-area-inset-bottom) + 20px) calc(env(safe-area-inset-left) + 24px);
+}
+h1 { font-size: 17px; font-weight: 600; line-height: 22px; }
+#stage { flex: 1 1 0; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
+#ball { flex: none; position: relative; }
+#words { width: 100%; max-width: 360px; transition: opacity .25s; }
+#words.turning { opacity: 0; }
+h2 { font-size: 28px; font-weight: 700; line-height: 34px; letter-spacing: -.022em; text-wrap: balance; }
+:lang(zh) h2 { letter-spacing: 0; }
+#note.live { font-variant-numeric: tabular-nums; }
+#note { margin-top: 8px; color: var(--soft); min-height: 24px; text-wrap: balance; }
+ol { list-style: none; padding: 0; margin: 22px auto 0; text-align: left; display: inline-block; }
+li { display: flex; align-items: center; gap: 14px; padding: 7px 0; font-weight: 500; }
+li i { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: #ff9500; }
+li + li i { background: #007aff; }
+li svg { display: block; width: 68%; height: 68%; }
+#low { width: 100%; max-width: 360px; min-height: 96px; margin-top: 20px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 16px; }
+button {
+  font: inherit; font-weight: 600; letter-spacing: inherit; color: #fff; background: var(--blue); border: 0; border-radius: 14px; width: 100%; height: 50px;
+  transition: transform .25s var(--ease), opacity .2s;
+}
+button:active { transform: scale(.975); opacity: .85; }
+button.quiet { width: auto; height: 40px; padding: 0 20px; border-radius: 20px; font-size: 15px; background: var(--fill); color: var(--blue); }
+small { font-size: 13px; line-height: 18px; color: var(--soft); letter-spacing: -.006em; }
+small:empty { display: none; }
+#awake { position: fixed; left: 0; bottom: 0; width: 2px; height: 2px; opacity: .02; pointer-events: none; background: #fff; }
+[hidden] { display: none !important; }
+@media (max-height: 600px) and (orientation: portrait) { h2 { font-size: 24px; line-height: 30px; } ol { margin-top: 12px; } li { padding: 5px 0; } li i { width: 38px; height: 38px; } #low { min-height: 66px; } }
+@media (orientation: landscape) and (max-height: 520px) {
+  main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr auto; column-gap: 24px; justify-items: center; }
+  h1 { grid-column: 2; }
+  #stage { grid-column: 1; grid-row: 1 / 4; height: 100%; }
+  #words { grid-column: 2; align-self: center; }
+  #low { grid-column: 2; min-height: 0; margin-top: 10px; gap: 8px; }
+  h2 { font-size: 24px; line-height: 30px; } #note { margin-top: 4px; } ol { margin-top: 10px; } li { padding: 4px 0; } li i { width: 38px; height: 38px; }
+}
+@media (min-width: 700px) and (min-height: 700px) { main { padding-bottom: calc(env(safe-area-inset-bottom) + 48px); } h2 { font-size: 34px; line-height: 41px; } #words { max-width: 480px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>PinDown</h1>
+  <div id="stage"><canvas id="ball" aria-hidden="true"></canvas></div>
+  <div id="words" role="status">
+    <h2 id="title"></h2>
+    <p id="note"></p>
+    <ol id="steps" hidden>
+      <li><i><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="currentColor" stroke-width=".8" stroke-linejoin="round" d="M21.7 12c0-.85-.85-1.5-2-1.5h-4.5L10.1 3.7H8.6l2 6.8H6.1L4.2 8H3l.95 4L3 16h1.2l1.9-2.5h4.5l-2 6.8h1.5l5.1-6.8h4.5c1.15 0 2-.65 2-1.5z"/></svg></i><span id="step1"></span></li>
+      <li><i><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.8"><path d="M2.95 10.35a12.8 12.8 0 0 1 18.1 0"/><path d="M6.6 14a7.65 7.65 0 0 1 10.8 0"/></g><path fill="currentColor" stroke="currentColor" stroke-width=".7" stroke-linejoin="round" d="M12 19.4l-2.9-2.9a4.1 4.1 0 0 1 5.8 0z"/></svg></i><span id="step2"></span></li>
+    </ol>
+  </div>
+  <div id="low"><button id="go" hidden></button><button id="bright" class="quiet" hidden></button><small id="foot"></small></div>
+</main>
+<video id="awake" src="/awake.mp4" playsinline preload="auto" disablepictureinpicture title="PinDown"></video>
+<script src="/ball.js"></script>
+<script src="/join.js"></script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "PinDown",
+  "version": "1.1.0",
+  "description": "__MSG_description__",
+  "default_locale": "en",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqD1wdCfOvDybGw7CSxOJGBIsmtTKmzDn1uvrDmsZHDb6vc8ppe8lWiPzz1QZ1Df+6eo5jL2i4kLGoW80si/Tdy4M+a5InzIDd89IglabfVRpyWt7ipiDxjPUtci74fb/6/MP51OhiZWhImzf224HtDvIjPc0oVkBWvgQO8YSNmOo0eHgrnP2H3lqGW/AnZkGIS8Uz3LqTpSdGHiqYP5511zIeBwuouOwvoZiCpFeet29Tafh2o2/ul3jEmu8SFGgMGyZc9KxxDvAkuQgcQ5Xze3r83LyywojcHMvQrZ5zVQjJcCnMfeoTqVDr3oU4NkwWe4sGuWqGynlZDsYww4b8QIDAQAB",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "PinDown"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "downloads",
+    "cookies",
+    "contextMenus",
+    "storage",
+    "scripting",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "common.js",
+        "media.js"
+      ],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    }
+  ]
+}

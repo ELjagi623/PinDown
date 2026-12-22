@@ -1,0 +1,1637 @@
+"""PinDown core: download files with this computer and any phones and tablets together.
+
+The files are cut into pieces. Every device takes the next free piece from one shared list,
+so a faster device simply ends up doing more. A phone on the cable runs its own built-in curl through adb
+and streams the bytes straight over the cable: nothing is installed or stored on the phone.
+Other ways to reach a device (without a cable, through a web page) are plugged in as `helpers`.
+"""
+import base64
+import binascii
+import ctypes
+import errno
+import hashlib
+import http.client
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from collections import deque
+
+PIECE_MIN, PIECE_MAX = 1024 * 1024, 16 * 1024 * 1024   # small files get small pieces
+WORKERS = 8                       # connections per device
+WORKERS_MAX = 32                  # for the computer, on sites that limit each connection
+GROW_WAIT = 3                     # seconds of measuring before and after adding connections
+NET_PATIENCE = 15 * 60            # seconds without any success before giving up
+SITE_PATIENCE = 60
+PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
+STUCK = 20                        # seconds without data before another device's connection is dropped
+SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
+LINK_LIFETIME = 40 * 60           # Hugging Face links live one hour; renew earlier
+UA = "PinDown/1.0"
+HF_HOSTS = ("huggingface.co", "www.huggingface.co", "hf.co")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+HOME = os.path.join(os.path.expanduser("~"), ".pindown")       # settings and Google's phone tools
+WINDOWS = os.name == "nt"
+
+
+class UserError(Exception):
+    """A problem to show to the user. `key` names a text in strings.json."""
+
+    def __init__(self, key, **values):
+        super().__init__(key)
+        self.key, self.values = key, values
+
+
+# ---------------------------------------------------------------- web
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def hf_token():
+    """The user's Hugging Face token if they have one. It is only ever sent to huggingface.co."""
+    if os.environ.get("HF_TOKEN"):
+        return os.environ["HF_TOKEN"].strip()
+    home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+    try:
+        with open(os.path.join(home, "token"), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def is_hf(url):
+    p = urllib.parse.urlsplit(url)
+    return p.scheme == "https" and (p.hostname or "").lower() in HF_HOSTS
+
+
+class Visitor:
+    """How the user's browser would ask for a file: with its cookies, the page it came from, and its name.
+    Cookies go only where the browser would send them. They are never saved and never given to a phone."""
+
+    def __init__(self, cookies=(), referer="", agent=""):
+        clean = lambda v: v if isinstance(v, str) and len(v) < 8000 and not re.search(r"[\x00-\x1f\x7f]", v) else ""
+        self.referer = clean(referer) if re.match(r"https?://", str(referer), re.I) else ""
+        self.agent = clean(agent) or UA
+        self.cookies = []
+        for c in list(cookies)[:500]:
+            name, value, domain = clean(c.get("name")), clean(c.get("value")), clean(c.get("domain")).lower()
+            if domain and (name or value) and ";" not in name + value:
+                self.cookies.append((name, value, domain.lstrip("."), bool(c.get("hostOnly")),
+                                     clean(c.get("path")) or "/", bool(c.get("secure"))))
+
+    def cookie(self, url):
+        p = urllib.parse.urlsplit(url)
+        host, path, found = (p.hostname or "").lower(), p.path or "/", []
+        for name, value, domain, exact, below, secure in self.cookies:
+            if (host == domain or not exact and host.endswith("." + domain)) and (p.scheme == "https" or not secure) \
+                    and (path == below or path.startswith(below.rstrip("/") + "/")):
+                found.append(f"{name}={value}" if name else value)
+        return "; ".join(found)
+
+    def headers(self, url, cookies=True):
+        cookie = self.cookie(url) if cookies else ""
+        # As browsers do: never tell a http site about a https page, and only the site name to others.
+        a, b = urllib.parse.urlsplit(self.referer), urllib.parse.urlsplit(url)
+        referer = "" if a.scheme == "https" and b.scheme != "https" else \
+            self.referer if a.netloc == b.netloc else f"{a.scheme}://{a.netloc}/" if a.netloc else ""
+        return {"User-Agent": self.agent, **({"Referer": referer} if referer else {}),
+                **({"Cookie": cookie} if cookie else {})}
+
+
+def web_open(url, headers=None):
+    """GET without following redirects. Returns the response for any status code."""
+    h = {"User-Agent": UA, "Accept-Encoding": "identity", **(headers or {})}
+    if is_hf(url) and hf_token():
+        h["Authorization"] = "Bearer " + hf_token()
+    try:
+        return _opener.open(urllib.request.Request(url, headers=h), timeout=30)
+    except urllib.error.HTTPError as e:
+        return e
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise UserError("no_connection")
+
+
+def follow(url, headers=None, visitor=None):
+    """GET and follow redirects by hand, so that the token and cookies only go where they belong."""
+    for _ in range(10):
+        r = web_open(url, {**(visitor.headers(url) if visitor else {}), **(headers or {})})
+        if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            url = urllib.parse.urljoin(url, r.headers["Location"])
+            r.close()
+            if not url.lower().startswith(("http://", "https://")):
+                raise UserError("bad_link")
+            continue
+        return url, r
+    raise UserError("bad_link")
+
+
+def status_error(code, hf):
+    if hf and code in (401, 403):
+        return UserError("hf_denied")
+    if code in (401, 403):
+        return UserError("denied")
+    if code in (404, 410):
+        return UserError("not_found")
+    if code == 429:
+        return UserError("too_many")
+    return UserError("site_error", code=code)
+
+
+# ---------------------------------------------------------------- what to download
+
+_BAD = re.compile(r'[<>:"|?*\x00-\x1f]')
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+
+
+def safe_path(name):
+    """Turn a name from the internet into a harmless relative path."""
+    parts = []
+    for s in name.replace("\\", "/").split("/"):
+        s = _BAD.sub("_", s).strip().rstrip(". ")
+        if not s:
+            continue
+        if _RESERVED.match(s):
+            s = "_" + s
+        parts.append(s[:180])
+    if not parts:
+        parts = ["download.bin"]
+    return os.path.join(*parts)
+
+
+class RemoteFile:
+    def __init__(self, page_url, path, size, sha256=None, git_sha1=None, etag=None, ranges=True,
+                 visitor=None, private=False):
+        self.visitor, self.private = visitor, private       # private: only works with the browser's cookies
+        self.page_url, self.path, self.size = page_url, path, size
+        self.sha256, self.git_sha1, self.etag, self.ranges = sha256, git_sha1, etag, ranges
+        self._link, self._when, self._lock = None, 0.0, threading.Lock()
+
+    @property
+    def identity(self):
+        return self.sha256 or self.git_sha1 or self.etag or self.page_url
+
+    def link(self, bad=None):
+        """A direct link usable without login. Pass the link that failed to get a new one."""
+        with self._lock:
+            if self._link and self._link != bad and time.time() - self._when < LINK_LIFETIME:
+                return self._link
+            url, r = follow(self.page_url, {"Range": "bytes=0-0"}, self.visitor)
+            code = r.status
+            r.close()
+            if code not in (200, 206):
+                raise status_error(code, is_hf(self.page_url))
+            self._link, self._when = url, time.time()
+            return url
+
+
+def _hf_parse(url):
+    p = urllib.parse.urlsplit(url)
+    seg = [urllib.parse.unquote(s) for s in p.path.split("/") if s]
+    kind, prefix = "models", ""
+    if seg and seg[0] in ("datasets", "spaces"):
+        kind, prefix = seg[0], seg[0] + "/"
+        seg = seg[1:]
+    if len(seg) < 2:
+        raise UserError("hf_no_model")
+    repo, rest = "/".join(seg[:2]), seg[2:]
+    rev, sub, single = "main", "", False
+    if len(rest) >= 2 and rest[0] in ("blob", "resolve", "tree"):
+        rev, sub, single = rest[1], "/".join(rest[2:]), rest[0] != "tree"
+    return kind, prefix, repo, rev, sub, single and bool(sub)
+
+
+def _hf_list(url):
+    kind, prefix, repo, rev, sub, single = _hf_parse(url)
+    q = urllib.parse.quote
+    base = os.path.dirname(sub) if single else sub
+    api = f"https://huggingface.co/api/{kind}/{q(repo)}/tree/{q(rev, safe='')}"
+    api += ("/" + q(base) if base else "") + "?recursive=true"
+    items = []
+    while api:
+        _, r = follow(api)
+        with r:
+            if r.status != 200:
+                raise status_error(r.status, True)
+            items += json.load(r)
+            m = re.search(r'<([^>]+)>;\s*rel="next"', r.headers.get("Link") or "")
+            api = m.group(1) if m else None
+        if api and not is_hf(api):
+            break
+    files = []
+    for it in items:
+        if it.get("type") != "file" or (single and it["path"] != sub):
+            continue
+        lfs = it.get("lfs") or {}
+        page = f"https://huggingface.co/{prefix}{q(repo)}/resolve/{q(rev, safe='')}/{q(it['path'])}"
+        files.append(RemoteFile(page, safe_path(os.path.basename(sub) if single else it["path"]),
+                                lfs.get("size", it["size"]), sha256=lfs.get("oid"),
+                                git_sha1=None if lfs else it["oid"],
+                                # Small text files may need the token, so only the PC fetches them.
+                                ranges=bool(lfs)))
+    if not files:
+        raise UserError("not_found")
+    return ("" if single else safe_path(repo.replace("/", "_"))), files
+
+
+_asked = threading.local()
+
+
+def _stream(url, visitor, final, kind):
+    """What `stream` makes of a link that leads to a list of video parts, or None."""
+    try:
+        from . import stream
+    except ImportError:
+        return None
+    if getattr(_asked, "now", False) or not stream.is_stream(final, kind):      # it may ask back
+        return None
+    _asked.now = True
+    try:
+        return stream.look_up(url, visitor)
+    finally:
+        _asked.now = False
+
+
+def _direct(url, visitor=None):
+    final, r = follow(url, {"Range": "bytes=0-0"}, visitor)
+    with r:
+        if r.status not in (200, 206):
+            raise status_error(r.status, False)
+        h = r.headers
+        video = _stream(url, visitor, final, h.get("Content-Type") or "")
+        if video:
+            return video
+        m = re.match(r"bytes 0-0/(\d+)$", h.get("Content-Range") or "")
+        ranges = r.status == 206 and bool(m)
+        size = int(m.group(1)) if ranges else int(h.get("Content-Length") or -1)
+        disp = h.get("Content-Disposition") or ""
+        if "text/html" in (h.get("Content-Type") or "").lower() and "attachment" not in disp.lower():
+            raise UserError("web_page")
+        name = r.headers.get_filename() if disp else None
+        star = re.search(r"filename\*\s*=\s*utf-8''([^;]+)", disp, re.I)
+        if star:
+            name = urllib.parse.unquote(star.group(1))
+        if not name:
+            for u in (final, url):
+                name = urllib.parse.unquote(urllib.parse.urlsplit(u).path.rsplit("/", 1)[-1])
+                if "." in name:
+                    break
+        f = RemoteFile(url, os.path.basename(safe_path(name or "")), size, etag=h.get("ETag"), ranges=ranges,
+                       visitor=visitor, private=bool(visitor and visitor.cookie(final) and not _open_to_all(final, visitor, size)))
+        f._link, f._when = final, time.time()
+        return "", [f]
+
+
+def _open_to_all(url, visitor, size):
+    """Does a direct link also work without the user's cookies? Then a phone may help."""
+    try:
+        r = web_open(url, {**visitor.headers(url, cookies=False), "Range": "bytes=0-0"})
+        with r:
+            return r.status == 206 and (r.headers.get("Content-Range") or "").endswith(f"/{size}")
+    except (UserError, OSError, http.client.HTTPException):
+        return False
+
+
+def look_up(url, visitor=None):
+    """Return (sub-folder name, [RemoteFile, ...]) for a link. `visitor` is set for links from the browser."""
+    url = url.strip().strip('"<>')
+    if url.lower().startswith("thunder://"):        # Xunlei wraps ordinary links like this
+        try:
+            url = base64.b64decode(url[10:].rstrip("/") + "==").decode("utf-8", "replace")
+        except (binascii.Error, ValueError):
+            raise UserError("bad_link")
+        url = url[2:-2] if url.startswith("AA") and url.endswith("ZZ") else url
+    if re.match(r"^(magnet:|ed2k:|ftp:)", url, re.I) or re.search(r"\.torrent($|\?)", url, re.I):
+        raise UserError("torrent")
+    if re.match(r"^(www\.)?(huggingface\.co|hf\.co)/", url, re.I):
+        url = "https://" + url
+    if not re.match(r"^https?://[^/\s]+", url, re.I) or re.search(r"\s", url):
+        raise UserError("bad_link")
+    if not is_hf(url):
+        return _direct(url, visitor)
+    try:
+        return _hf_list(url)
+    except UserError as e:
+        if visitor and e.key == "hf_denied":        # not logged in on this computer, but in the browser
+            return _direct(url, visitor)
+        raise
+
+
+_FILE = re.compile(r"\.(zip|7z|rar|gz|tgz|xz|bz2|zst|tar|exe|msi|msix|appx|dmg|pkg|deb|rpm|appimage|apk|xapk|iso|img|"
+                   r"vhdx?|vmdk|ova|qcow2|bin|gguf|ggml|safetensors|pth?|ckpt|onnx|h5|npz|parquet|arrow|jar|whl|"
+                   r"pdf|epub|mp4|mkv|mov|avi|webm|mp3|flac|wav|m4a|ttf|otf|csv|jsonl|sql|psd|blend)$", re.I)
+_HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login", "pricing", "tasks", "learn",
+             "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
+
+
+def find_link(text):
+    """The first link in a copied text that looks like a download, or None.
+
+    Only such links are opened without being asked: opening any copied link could trigger something,
+    like using up a one-time link."""
+    for url in re.findall(r"(?:https?://|thunder://|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", text[:5000], re.I):
+        url = url.rstrip(".,;:!)]}")
+        if url.lower().startswith("thunder://"):
+            return url
+        full = url if url.lower().startswith("http") else "https://" + url
+        try:
+            p = urllib.parse.urlsplit(full)
+        except ValueError:
+            continue
+        seg = [s for s in urllib.parse.unquote(p.path).split("/") if s]
+        if is_hf(full):
+            if len(seg) >= 2 and seg[0] not in _HF_PAGES and \
+                    (seg[0] != "datasets" or len(seg) >= 3):
+                return full
+        elif seg and p.hostname and not re.search(r"/(blob|tree)/", p.path):
+            values = [v for _, v in urllib.parse.parse_qsl(p.query)]
+            if _FILE.search(seg[-1]) or any(_FILE.search(v) for v in values) or \
+                    (p.hostname.lower() == "github.com" and len(seg) > 3 and seg[2] == "archive"):
+                return full
+    return None
+
+
+# ---------------------------------------------------------------- devices
+
+def _curl_path():
+    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    return system if WINDOWS and os.path.exists(system) else shutil.which("curl")
+
+
+def adb_path():
+    """Find Google's adb: on PATH, in the usual Android SDK folders, or the copy PinDown installed."""
+    exe = "adb.exe" if WINDOWS else "adb"
+    home = os.path.expanduser("~")
+    roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+             os.path.join(os.environ.get("LOCALAPPDATA", home), "Android", "Sdk"),
+             os.path.join(home, "Library", "Android", "sdk"), os.path.join(home, "Android", "Sdk"), HOME]
+    for p in [shutil.which("adb"), *(os.path.join(r, "platform-tools", exe) for r in roots if r)]:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def install_adb():
+    """Download Google's official platform tools into the PinDown folder."""
+    name = "windows" if WINDOWS else "darwin" if sys.platform == "darwin" else "linux"
+    os.makedirs(HOME, exist_ok=True)
+    archive = os.path.join(HOME, "platform-tools.zip")
+    try:
+        _, r = follow(f"https://dl.google.com/android/repository/platform-tools-latest-{name}.zip")
+        with r, open(archive, "wb") as f:
+            if r.status != 200:
+                raise status_error(r.status, False)
+            shutil.copyfileobj(r, f)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(HOME)
+        if not WINDOWS:
+            for n in ("adb", "fastboot"):
+                p = os.path.join(HOME, "platform-tools", n)
+                if os.path.exists(p):
+                    os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+    except (OSError, zipfile.BadZipFile, http.client.HTTPException):
+        raise UserError("no_connection")
+    finally:
+        _remove(archive)
+
+
+CURL = _curl_path()
+helpers = []                      # other ways to reach devices, filled by the program; see find_devices()
+plugged = {}                      # phones on the cable: serial -> "phone_ready" or what is wrong
+_wifi = {}                        # phone serial -> name of its Wi-Fi interface
+_names = {}                       # phone serial -> what its owner calls it
+_ids = {}                         # phone serial -> (id of the PinDown app on it or "", when we asked)
+_owner = {}                       # device -> its helper
+_room = {}                        # device -> connections it can take, if not the usual number
+_known = {"pc": {"name": "", "kind": "pc", "color": 0}}      # every device seen since the start
+_colors = {}                      # phone id or device -> number of its colour
+
+
+def adb(*args, timeout=20):
+    try:
+        return subprocess.run([adb_path() or "adb", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, creationflags=NO_WINDOW,
+                              stdin=subprocess.DEVNULL).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+
+
+def find_phones():
+    """Return ([usable serial, ...], status key)."""
+    global plugged
+    if not adb_path():
+        plugged = {}
+        return [], "adb_missing"
+    good, note, seen = [], "phone_none", {}
+    for line in adb("devices").splitlines()[1:]:
+        f = line.split()
+        if len(f) < 2 or f[0].startswith("emulator-") or ":" in f[0]:
+            continue
+        if f[1] == "unauthorized":
+            note = seen[f[0]] = "phone_unauthorized"
+        elif f[1] == "device":
+            ask = "command -v curl; ip route get 1.1.1.1 2>&1"
+            if f[0] not in _names:
+                ask += "; echo name:$(settings get global device_name); echo name:$(getprop ro.product.model)"
+            out = adb("-s", f[0], "shell", ask, timeout=8)
+            names = [n.strip() for n in re.findall(r"^name:(.*)$", out, re.M)]
+            if names:
+                _names[f[0]] = next((n[:40] for n in names if n and n != "null"), "")
+            # Only Wi-Fi counts. Mobile data must never be used.
+            m = re.search(r" dev (wlan\d+|swlan\d+)\b", out)
+            if not m:
+                note = seen[f[0]] = "phone_no_wifi"
+            elif "/curl" not in out:
+                note = seen[f[0]] = "phone_no_curl"
+            else:
+                _wifi[f[0]], seen[f[0]] = m.group(1), "phone_ready"
+                good.append(f[0])
+    plugged = seen
+    return good, "phone_ready" if good else note
+
+
+def phone_name(serial):
+    return _names.get(serial, "")
+
+
+def phone_id(serial):
+    """What we know without asking the phone."""
+    return _ids.get(serial, ("", 0))[0]
+
+
+def _phone_id(serial):
+    """The id of the PinDown app on a phone at the cable, or "" if that is not known."""
+    id, when = _ids.get(serial, ("", 0))
+    if not id and time.time() - when > 600:
+        m = re.search(r'data="id:(\w+)', adb("-s", serial, "shell", "am broadcast -n app.pindown/.Pair", timeout=8))
+        id = m.group(1) if m else ""
+        _ids[serial] = id, time.time()
+    return id
+
+
+def forget_phone(serial):
+    """The app was just put on this phone: ask for its id again."""
+    _ids.pop(serial, None)
+
+
+def _meet(device, name, kind, phone_id=""):
+    """Remember a device. It keeps its colour while the program runs, also when it moves from cable to air."""
+    color = _colors.get(phone_id or device) or _colors.get(device) or max(_colors.values(), default=0) + 1
+    _colors[device] = color
+    if phone_id:
+        _colors[phone_id] = color
+    _known[device] = {"name": name, "kind": kind, "color": color}
+
+
+def about(device):
+    """{"name", "kind", "color"} of a device that was seen."""
+    return dict(_known.get(device) or {"name": "", "kind": "usb", "color": 1})
+
+
+# A device that was never set up is no trouble worth telling: the sheet "Add a device" has these words.
+QUIET = ("web_none", "ios_none", "ios_open_app", "ios_trust", "ios_inspector", "ios_page", "ios_again")
+
+
+def find_devices(want=False):
+    """Everybody who can help now: ([device, ...], status key). With `want`, sleeping helpers are called.
+
+    A helper has want(), look(), info(device), fits(device, link, remote) and open(device, url, lo, hi, headers),
+    which returns something that behaves like a running `curl -i`."""
+    good, note = find_phones()
+    cable, ids, others = list(good), {}, []
+    paired = {i for h in helpers for i in getattr(h, "names", None) or ()}
+    if good and paired:
+        ids = {s: _phone_id(s) for s in cable}
+        for s, i in ids.items():                # it keeps its colour when the app takes over
+            if i and s in _colors:
+                _colors.setdefault(i, _colors[s])
+        # The app is better than the phone's curl: it wakes the phone and refuses hotspots. Where it is paired, it decides alone.
+        good = cable = [s for s in cable if ids[s] not in paired]
+        note = "phone_ready" if good else "phone_none"
+    for h in list(helpers):
+        try:                                # trouble with a helper must never reach the download
+            # Nobody is paired, or everybody is at the cable, which is better: leave the radio alone.
+            if want and set(getattr(h, "names", ("?",))) - set(ids.values()):
+                h.want()
+            devices, why = h.look()
+            others += [(d, h, h.info(d)) for d in devices]
+            if note in ("phone_none", "adb_missing") and why not in (None, "", "phone_none", *QUIET):
+                note = why
+        except Exception:
+            continue
+    if any(d.startswith("air:") for d, _, _ in others):
+        ids = {s: _phone_id(s) for s in cable}
+    for s in cable:
+        _meet(s, _names.get(s, ""), "usb", ids.get(s, ""))
+    taken = {i for i in ids.values() if i}
+    for d, h, info in others:
+        id = str(info.get("phone_id") or "")
+        if id and id in taken:              # the same phone, already here another way
+            continue
+        taken.add(id)
+        _owner[d], _room[d] = h, info.get("connections") or WORKERS
+        _meet(d, str(info.get("name") or ""), info.get("kind") or d[:3], id)
+        good.append(d)
+    return good, "phone_ready" if good else note
+
+
+def call_helpers():
+    """Wake up the helpers early: connecting takes a while. Without a paired phone the radio stays off."""
+    for h in list(helpers):
+        try:
+            if getattr(h, "names", True):
+                h.want()
+        except Exception:
+            pass
+
+
+together = False                    # other devices are helping: downloads that begin now use them from the start
+started = "Download started"        # in the user's language, for phones without the app
+
+
+def tell(device, title):
+    """Show on the phone that it begins to download."""
+    def run():
+        try:
+            if device in _owner:
+                if hasattr(_owner[device], "begin"):
+                    _owner[device].begin(device, title)
+            elif _phone_id(device):
+                adb("-s", device, "shell", "am broadcast -n app.pindown/.Pair --es begin " + shlex.quote(title), timeout=8)
+            else:
+                adb("-s", device, "shell", f"cmd notification post -t {shlex.quote(started)} pindown {shlex.quote(title)}", timeout=8)
+        except Exception:                   # only a message
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _fits(device, link, remote):
+    """Can this device fetch this link? A web page only can where the site allows it."""
+    if device not in _owner:
+        return True
+    try:
+        return bool(_owner[device].fits(device, link, remote))
+    except Exception:
+        return False
+
+
+_woken = {}
+
+
+def wake(serial, asleep=False):
+    """Light up the phone's screen (it stays locked). Idle phones put Wi-Fi into a deep sleep that can
+    block new connections for up to a minute; once data is flowing the screen may go off again."""
+    if serial not in _owner and (asleep or time.time() - _woken.get(serial, 0) > 600):
+        _woken[serial] = time.time()
+        adb("-s", serial, "shell", "input keyevent KEYCODE_WAKEUP", timeout=8)
+
+
+def range_command(device, url, lo, hi, headers=None):
+    headers = headers or {}
+    args = ["-s", "-N", "-g", "-i", "-A", headers.get("User-Agent", UA), "--connect-timeout", "6",
+            "--speed-limit", "2000", "--speed-time", "15", "-r", f"{lo}-{hi}"]
+    if headers.get("Referer"):
+        args += ["-e", headers["Referer"]]
+    if device == "pc":                  # cookies come over stdin, where other programs cannot read them
+        return [CURL, *args, *(["-K", "-"] if headers.get("Cookie") else []), url]
+    # Bound to the Wi-Fi address: if Wi-Fi drops, the transfer fails instead of moving to mobile data.
+    args = ["curl", *args, "--interface", _wifi.get(device, "wlan0"), "--no-styled-output", "-o", "-", url]
+    # "| cat": without it curl thinks it is writing to a screen and refuses to send binary data.
+    return [adb_path() or "adb", "-s", device, "exec-out", " ".join(shlex.quote(a) for a in args) + " | cat"]
+
+
+# ---------------------------------------------------------------- the download
+
+def open_range(device, remote, link, lo, hi):
+    """Start curl for a part of a file. Its output is the reply with headers."""
+    extra = remote.visitor.headers(link, cookies=device == "pc" and remote.private) if remote.visitor else None
+    if device in _owner:
+        try:
+            return _owner[device].open(device, link, lo, hi, extra or {"User-Agent": UA})
+        except Exception:
+            raise UserError("no_connection")
+    command = range_command(device, link, lo, hi, extra) if extra else range_command(device, link, lo, hi)
+    cookie = extra and extra.get("Cookie")
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.PIPE if cookie else subprocess.DEVNULL, creationflags=NO_WINDOW)
+    if cookie:
+        try:
+            quoted = cookie.replace("\\", "\\\\").replace('"', '\\"')
+            p.stdin.write(f'header = "Cookie: {quoted}"\n'.encode("utf-8"))
+            p.stdin.close()
+        except OSError:
+            pass
+    return p
+
+
+class _Entry:
+    """One file on disk plus the list of pieces that are finished."""
+
+    def __init__(self, remote, folder):
+        self.remote = remote
+        self.target = os.path.join(folder, remote.path)
+        self.part = self.target + ".part"
+        self.state = self.target + ".part.json"
+        self.done, self.finished = set(), False
+        self.by = {}                      # device -> bytes it brought, also before a restart
+        self.digest, self.asking = None, None       # a checksum the site publishes elsewhere
+        self.spread = True                # may write anywhere in the file without delay
+        self.have = {}                    # unfinished piece -> bytes already on disk from its start
+        self.piece = min(max(remote.size // 256, PIECE_MIN), PIECE_MAX)
+        self.count = max(1, (remote.size + self.piece - 1) // self.piece)
+
+    def bounds(self, n):
+        return n * self.piece, min((n + 1) * self.piece, self.remote.size) - 1
+
+    def prepare(self):
+        """Pick the final name and load earlier progress."""
+        os.makedirs(os.path.dirname(self.target), exist_ok=True)
+        r = self.remote
+        if os.path.exists(self.target):
+            if r.size >= 0 and os.path.getsize(self.target) == r.size and (r.sha256 or r.git_sha1):
+                self.finished = True      # checked again at the end
+                self.done = set(range(self.count))
+                return
+            stem, ext = os.path.splitext(self.target)
+            k = 1
+            while os.path.exists(f"{stem} ({k}){ext}"):
+                k += 1
+            self.target = f"{stem} ({k}){ext}"
+            self.part, self.state = self.target + ".part", self.target + ".part.json"
+        try:
+            with open(self.state, encoding="utf-8") as f:
+                s = json.load(f)
+            if (s["size"], s["id"], s["piece"]) == (r.size, r.identity, self.piece) and r.identity \
+                    and os.path.getsize(self.part) == r.size:
+                self.done = {n for n in s["done"] if 0 <= n < self.count}
+                self.by = {str(d): int(n) for d, n in s.get("by", {}).items()}
+                for n, got in s["have"]:
+                    lo, hi = self.bounds(n)
+                    if 0 <= n < self.count and n not in self.done and 0 < got <= hi - lo + 1:
+                        if got > hi - lo:           # complete, but noted a moment before it was called done
+                            self.done.add(n)
+                        else:
+                            self.have[n] = got
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.done, self.have, self.by = set(), {}, {}
+        if not self.done and not self.have:
+            open(self.part, "wb").close()
+            self.spread = _sparse(self.part, True)
+            with open(self.part, "r+b") as f:
+                f.truncate(max(r.size, 0))
+        else:
+            self.spread = _sparse(self.part, True)
+
+    def save(self, moving=None):
+        """`moving` holds the pieces that are arriving right now, like `have`."""
+        tmp = self.state + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"size": self.remote.size, "id": self.remote.identity, "piece": self.piece,
+                       "done": sorted(self.done), "have": sorted({**self.have, **(moving or {})}.items()),
+                       "by": self.by}, f)
+        os.replace(tmp, self.state)
+
+    def bytes_done(self):
+        """Bytes in finished pieces."""
+        return sum(hi - lo + 1 for lo, hi in map(self.bounds, self.done)) if self.remote.size > 0 else 0
+
+
+class _Job:
+    """One connection's work: pieces n to last. n moves forward as pieces are finished."""
+
+    def __init__(self, id, entry, n, last, start, device="pc"):
+        self.id, self.entry, self.n, self.last, self.start, self.device = id, entry, n, last, start, device
+        self.got, self.over = 0, False
+        self.moved, self.file = time.time(), None       # when data last came; the open file
+        self.marks = deque([(time.time(), 0)], 3)       # (time, bytes) now and then, for the recent speed
+
+    def received(self, count):
+        self.got += count
+        self.moved = time.time()
+        if self.moved - self.marks[-1][0] > 1:
+            self.marks.append((self.moved, self.got))
+
+    def seconds_for(self, size):
+        """How long this connection needs for that many more bytes, going by the last few seconds."""
+        when, got = self.marks[0]
+        return size * max(time.time() - when, 0.1) / max(self.got - got, 1)
+
+
+class Advisor:
+    """Decides once whether other devices are worth calling: when the computer alone would still need long.
+    Whoever was called stays until the download is finished; nobody is sent home and called back again."""
+
+    LONG = 60                       # seconds the rest may take before help is called
+    START, ALONE = 1.5, 5           # seconds until connections run, then of measuring the computer
+    LATER = 20                      # after the first decision only a speed that stays low for so long counts
+
+    def __init__(self):
+        self.samples = deque()          # (time, bytes of everybody)
+        self.word = "alone"             # what to say while nobody helps
+        self.helping = self.decided = False
+        self.since = None               # what was before does not count for the measurement
+
+    def update(self, now, got, left, settled=True):
+        """`got`: device -> bytes received; `left`: bytes missing; `settled`: the computer has found its number of
+        connections. Returns "alone", "soon" (help will probably be called) or "help"."""
+        if self.helping:
+            return "help"
+        self.samples.append((now, sum(got.values())))
+        while now - self.samples[0][0] > self.LATER + 10:
+            self.samples.popleft()
+        if self.since is None:
+            self.since = now + self.START
+        speed = self._speed(self.LATER if self.decided else self.ALONE)
+        if speed is not None:
+            long = left > speed * self.LONG
+            if long and settled:
+                self.helping = True
+                return "help"
+            self.word, self.decided = "soon" if long else "alone", self.decided or settled
+        return self.word
+
+    def _speed(self, span):
+        """Bytes per second over the last `span` seconds, or None if it is too early to say."""
+        now, last = self.samples[-1]
+        first = next((s for s in reversed(self.samples) if now - s[0] >= span), None)
+        return (last - first[1]) / (now - first[0]) if first and first[0] >= self.since else None
+
+
+class Download:
+    """Runs in its own threads. Read `snapshot()` for progress; call `stop()` to pause.
+    `mode` says when other devices help: "auto", "always" or "off". It may be changed at any time."""
+
+    def __init__(self, files, folder, mode="always"):
+        self.mode, self.advisor, self.plan = mode, Advisor(), "alone"
+        self.entries = [_Entry(f, folder) for f in files]
+        self.total = sum(max(f.size, 0) for f in files)
+        self.lock = threading.RLock()
+        self.halt = threading.Event()       # user paused, or fatal error
+        self.arrived = threading.Event()    # nothing is left to fetch
+        self.free = {}                      # entry -> pieces nobody works on
+        self.active = {}                    # (entry, piece) -> {job id: bytes on disk from the piece start}
+        self.jobs = {}                      # job id -> _Job
+        self.procs = {}                     # job id -> process
+        self.bytes = {"pc": 0}              # bytes received per device, this session
+        self.useful = {"pc": 0}             # bytes that ended up in the file, per device
+        self.phones = []                    # the other devices that help now
+        self.phone_note = "searching" if mode == "always" else "standby"
+        self.looking = mode == "always"     # is this download looking for devices?
+        self.settled = False                # the number of connections of the computer is found
+        self.unfit = set()                  # (device, entry): it can't fetch that file
+        self.refused = False
+        self.turned_away = {}               # phone -> how often the site said no
+        self.sleepy = set()                 # phones whose connections just failed
+        self.stage, self.error = "downloading", None
+        self.fail_since, self.last_fail = None, None
+        self.base, self.next_id = 0, 0
+        self.started = time.time()
+        self.checked = 0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.halt.set()
+        with self.lock:
+            procs = list(self.procs.values())
+        for p in procs:
+            _kill(p)
+
+    def snapshot(self):
+        with self.lock:
+            now = self.base + sum(max(a.values(), default=0) for a in self.active.values())
+            now += sum(got for e in self.entries for n, got in e.have.items() if (e, n) not in self.active)
+            by = {}
+            for e in self.entries:
+                for d, n in e.by.items():
+                    by[d] = by.get(d, 0) + n
+            return {"stage": self.stage, "error": self.error, "total": self.total, "done": now,
+                    "bytes": dict(self.bytes), "useful": dict(self.useful), "by": by, "phones": list(self.phones),
+                    "looking": self.looking, "note": self.phone_note, "checked": self.checked, "last_fail": self.last_fail}
+
+    # ---- main thread
+
+    def _run(self):
+        _keep_awake(True)
+        guard = None
+        try:
+            first = self.entries[0]
+            os.makedirs(os.path.dirname(first.target), exist_ok=True)
+            guard = _lock(first.part + ".lock")
+            for e in self.entries:
+                e.prepare()
+            self.base = sum(e.bytes_done() for e in self.entries)
+            for e in self.entries:
+                if not e.finished and not e.remote.sha256 and _GITHUB_FILE.match(e.remote.page_url):
+                    e.asking = threading.Thread(target=self._ask_digest, args=(e,), daemon=True)
+                    e.asking.start()
+            folder = os.path.dirname(self.entries[0].target)
+            need = self.total - self.base - sum(sum(e.have.values()) for e in self.entries)
+            if shutil.disk_usage(folder).free < need + 200 * 1024 * 1024:
+                raise UserError("disk_full", size=f"{need / 1e9:.1f} GB")
+            for e in self.entries:
+                if not e.remote.ranges and len(e.done) < e.count and not self.halt.is_set():
+                    self._whole(e)
+            self.free = {e: {n for n in range(e.count) if n not in e.done} for e in self.entries
+                         if e.remote.ranges and e.remote.size > 0}
+            threads = []
+            if any(self.free.values()):
+                threads = [self._spawn("pc") for _ in range(WORKERS)]
+                grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
+                grower.start()
+                watcher = threading.Thread(target=self._watch, daemon=True)
+                watcher.start()
+                for t in threads:           # the list may still grow while this runs
+                    t.join()
+                self.arrived.set()
+                self.stage = "stopping" if self.halt.is_set() else self.stage
+                self._kill_all()
+                watcher.join()
+                grower.join()
+            if self.error:
+                self._save_all()
+                raise self.error
+            if self.halt.is_set():
+                self._save_all()
+                self.stage = "paused"
+                return
+            self._verify()
+            self.stage = "paused" if self.halt.is_set() else "finished"
+        except UserError as e:
+            self.error, self.stage = e, "error"
+        except OSError as e:
+            self.error, self.stage = UserError("file_error", detail=e.strerror or str(e)), "error"
+        except Exception as e:  # never leave the window waiting for a dead thread
+            self.error, self.stage = UserError("unexpected", detail=f"{type(e).__name__}: {e}"), "error"
+        finally:
+            self.halt.set()
+            self._kill_all()
+            if guard:
+                guard.close()
+                try:
+                    _remove(guard.name)
+                except OSError:
+                    pass
+            _keep_awake(False)
+
+    def _save_all(self):
+        with self.lock:
+            for e in self.entries:
+                if not e.finished and e.remote.ranges and (e.done or e.have or e.by):
+                    self._save(e)
+
+    def _save(self, entry):
+        moving = {n: max(a.values()) for (e, n), a in self.active.items() if e is entry and any(a.values())}
+        entry.save({n: max(got, entry.have.get(n, 0)) for n, got in moving.items()})
+
+    def _ask_digest(self, entry):
+        entry.digest = github_digest(entry.remote.page_url, entry.remote.size)
+
+    def _grow(self, threads):
+        """Some sites limit every single connection. Add more while that makes the computer clearly faster."""
+        def rate():
+            before = self.bytes["pc"]
+            over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
+            return 0 if over else (self.bytes["pc"] - before) / GROW_WAIT
+        self.arrived.wait(1.5)
+        speed = rate()
+        while speed and not self.refused and len(threads) < WORKERS_MAX:
+            threads.extend(self._spawn("pc", extra=True) for _ in range(WORKERS))
+            self.arrived.wait(1.5)
+            now = rate()
+            if now < speed * 1.2:
+                break
+            speed = now
+        self.settled = True
+
+    def _spawn(self, device, extra=False):
+        t = threading.Thread(target=self._worker, args=(device, extra), daemon=True)
+        t.start()
+        return t
+
+    def _kill_all(self):
+        with self.lock:
+            procs = list(self.procs.values())
+        for p in procs:
+            _kill(p)
+
+    def _finished_all(self):
+        with self.lock:
+            return not any(self.free.values()) and not self.active
+
+    def _watch(self):
+        """Decides if other devices are needed, and lets everybody help who is there."""
+        global together
+        crew, woken = {}, {}
+        asked, looked, saved, forgave = 0.0, 0.0, time.time(), time.time()
+        lonely = None                       # since when we call and nobody comes
+        private = any(e.remote.private for e in self.entries)
+        while not self.halt.is_set() and not self._finished_all():
+            now = time.time()
+            if now - saved > SAVE_EVERY:
+                saved = now
+                try:
+                    self._save_all()
+                except OSError:             # perhaps a virus scanner is looking at the file; next time
+                    pass
+            if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
+                asked, s = now, self.snapshot()
+                self.advisor.helping = self.advisor.helping or together
+                self.plan = self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
+            plan = "needs_login" if private else "help" if self.mode == "always" else \
+                self.plan if self.mode == "auto" else "alone"
+            if plan != "help":
+                self._only(set(), plan if plan == "needs_login" else "standby", False)
+                if plan == "soon" and now - looked > 4:         # connecting takes a while, so begin early
+                    looked = now
+                    call_helpers()
+                lonely = None
+            elif now - looked > 4 or not self.looking:
+                looked = now
+                # Calling a phone keeps the radio busy, so rest a while when nobody answers for a minute.
+                good, note = find_devices(want=lonely is None or (now - lonely) % 240 < 60)
+                lonely = None if good else lonely or now
+                usable = [s for s in good if not self._useless(s)]
+                if now - forgave > 60:          # a site or a page may think differently after a while
+                    forgave = now
+                    self.unfit.clear()
+                self._only(usable, note if usable or not good else "no_ranges", True)
+                if usable:                      # from now on they stay
+                    self.advisor.helping = together = True
+                with self.lock:
+                    sleepy, self.sleepy = self.sleepy, set()
+                for s in usable:
+                    if s not in woken:
+                        tell(s, self._title())
+                    if s not in woken or (s in sleepy and time.time() - woken[s] > 60):
+                        wake(s, s in woken)
+                        woken[s] = time.time()
+                    crew[s] = [t for t in crew.get(s, []) if t.is_alive()]
+                    while len(crew[s]) < _room.get(s, WORKERS) and not self._finished_all() and not self.halt.is_set():
+                        crew[s].append(self._spawn(s))
+            self._drop_stuck()
+            self.arrived.wait(0.2)          # notice the end at once
+        # A device that hangs must not hold up the end: wait a moment, then take the file away from it.
+        self._kill_all()
+        end = time.time() + 5
+        for ts in crew.values():
+            for t in ts:
+                t.join(max(0, end - time.time()))
+        with self.lock:
+            files = [j.file for j in self.jobs.values() if j.file and j.device != "pc"]
+        for f in files:
+            f.close()
+
+    def _title(self):
+        names = [os.path.basename(e.remote.path) for e in self.entries]
+        return names[0] + (f" (+{len(names) - 1})" if len(names) > 1 else "")
+
+    def _useless(self, device):
+        """The site refuses this device, or it can't fetch any of the files that are left."""
+        with self.lock:
+            left = [e for e, free in self.free.items() if free]
+            return self.turned_away.get(device, 0) >= 12 and not self.bytes.get(device) \
+                or bool(left) and all((device, e) in self.unfit for e in left)
+
+    def _only(self, stay, note, looking):
+        """From now on only these other devices work on this download."""
+        with self.lock:
+            self.phones, self.phone_note, self.looking = list(stay), note, looking
+            gone = [p for p in self.procs.values() if p.device != "pc" and p.device not in stay]
+        for p in gone:
+            _kill(p)
+
+    def _drop_stuck(self):
+        """curl gives up by itself when nothing comes any more; a helper may not notice."""
+        with self.lock:
+            stuck = [p for i, p in self.procs.items() if p.device in _owner and time.time() - self.jobs[i].moved > STUCK]
+        for p in stuck:
+            _kill(p)
+
+    # ---- one worker
+
+    # A connection is expensive to open and slow at first, so each one keeps going from piece to piece
+    # until it reaches work that is done or taken. Then it closes and takes over half of the largest gap.
+
+    def _gaps(self, device):
+        """Runs of free pieces: (entry, first, last)."""
+        for e, free in self.free.items():
+            if (device, e) in self.unfit:
+                continue
+            run = None
+            for n in sorted(free):
+                # A piece with a saved beginning starts a new run: its bytes must not be fetched again.
+                if run and n == run[1] + 1 and n not in e.have:
+                    run[1] = n
+                else:
+                    if run:
+                        yield e, run[0], run[1]
+                    run = [n, n]
+            if run:
+                yield e, run[0], run[1]
+
+    def _take(self, device):
+        """The next stretch of work, or a slow piece someone else is still working on, or None."""
+        with self.lock:
+            best, most = None, 0
+            for e, a, b in self._gaps(device):
+                coming = [self.jobs[i] for i in self.active.get((e, a - 1), ()) if self.jobs[i].last >= a]
+                if not coming or a in e.have:
+                    first, gain = a, b - a + 1                   # nobody is heading here
+                elif coming[0].seconds_for(self._rest(coming[0]) + (b - a + 1) * e.piece) < PATIENCE:
+                    continue                                     # it is done sooner than a new connection
+                elif e.spread:
+                    first = a + (b - a + 1) // 2                 # leave the first half to the one who is
+                    gain = b - first + 1
+                else:
+                    first, gain = a, 0.5
+                if gain > most:
+                    best, most = (e, first, b), gain
+            if best:
+                e, n, last = best
+                self.free[e].discard(n)
+            else:
+                single = [k for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit
+                          and all(self.jobs[i].seconds_for(self._rest(self.jobs[i])) > PATIENCE for i in a)]
+                if not single:
+                    return None
+                e, n = min(single, key=lambda k: max(self.active[k].values()))
+                last = n
+            # Start where the bytes already on disk end, also when helping with someone's slow piece.
+            start = max([e.have.get(n, 0), *self.active.get((e, n), {}).values()])
+            self.next_id += 1
+            self.active.setdefault((e, n), {})[self.next_id] = start
+            job = self.jobs[self.next_id] = _Job(self.next_id, e, n, last, start, device)
+            return job
+
+    def _rest(self, job):
+        """Bytes still missing in the piece this connection is working on."""
+        lo, hi = job.entry.bounds(job.n)
+        return hi - lo + 1 - self.active.get((job.entry, job.n), {}).get(job.id, 0)
+
+    def _complete(self, job):
+        """A piece is on disk. Returns True if this connection may go on with the next one."""
+        e, n = job.entry, job.n
+        with self.lock:
+            tries = self.active.get((e, n), {})
+            tries.pop(job.id, None)
+            if n not in e.done:
+                lo, hi = e.bounds(n)
+                e.done.add(n)
+                e.have.pop(n, None)
+                self.base += hi - lo + 1
+                for i in tries:
+                    if i in self.procs:
+                        _kill(self.procs[i])
+                self.active.pop((e, n), None)
+                self.fail_since, self.last_fail = None, None
+                self._save(e)
+            elif not tries:
+                self.active.pop((e, n), None)
+            if n + 1 > job.last or n + 1 not in self.free[e] or n + 1 in e.have or self.halt.is_set():
+                job.over = True
+                return False
+            job.n = n + 1
+            self.free[e].discard(job.n)
+            self.active[(e, job.n)] = {job.id: 0}
+            return True
+
+    def _give_back(self, job):
+        """The connection ended early: keep what arrived and free the piece."""
+        e, n = job.entry, job.n
+        with self.lock:
+            tries = self.active.get((e, n), {})
+            reached = tries.pop(job.id, 0)
+            if n not in e.done:
+                if reached > e.have.get(n, 0):
+                    e.have[n] = reached
+                if not tries:
+                    self.free[e].add(n)
+            if not tries:
+                self.active.pop((e, n), None)
+            return n in e.done
+
+    def _worker(self, device, extra=False):
+        bad = None
+        while not self.halt.is_set():
+            if device != "pc" and device not in self.phones:
+                return
+            job = self._take(device)
+            if not job:
+                if self._finished_all():
+                    return
+                self.halt.wait(0.1)
+                continue
+            link, why = None, None
+            try:
+                link = job.entry.remote.link(bad)
+                if not _fits(device, link, job.entry.remote):
+                    with self.lock:
+                        self.unfit.add((device, job.entry))
+                    self._give_back(job)
+                    continue
+                why = self._fetch(device, job, link)
+            except UserError as e:
+                why = e
+            except OSError as e:
+                why = UserError("file_error", detail=e.strerror or str(e))
+                if e.errno == errno.ENOSPC:
+                    self._fatal(UserError("disk_full_now"))
+            if not job.over and self._give_back(job):
+                why = None                  # another device finished this piece first
+            if why and not self.halt.is_set():
+                bad = link if not job.got else None
+                if job.got:                 # it worked for a while, so just connect again
+                    self._rest_a_moment(0.5)
+                    continue
+                if why.key in ("denied", "too_many", "site_error"):
+                    self.refused = True     # perhaps too many connections for this site
+                    if extra:
+                        return
+                if device != "pc":
+                    if why.key in ("denied", "not_found", "site_error", "changed"):
+                        self.turned_away[device] = self.turned_away.get(device, 0) + 1
+                        bad = None          # the link is fine for the computer
+                    if device in _owner:
+                        bad = None
+                    self.sleepy.add(device)
+                else:                       # phone trouble must never end the download
+                    with self.lock:
+                        self.fail_since = self.fail_since or time.time()
+                        self.last_fail = why
+                        lasted = time.time() - self.fail_since
+                    # Network trouble often passes, so wait longer for it than for a refusal.
+                    if lasted > (NET_PATIENCE if why.key == "no_connection" else SITE_PATIENCE):
+                        self._fatal(why)
+                self._rest_a_moment(3)
+            else:
+                bad = None
+
+    def _rest_a_moment(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end and not self.halt.wait(0.1) and not self._finished_all():
+            pass
+
+    def _fatal(self, error):
+        with self.lock:
+            self.error = self.error or error
+        self.halt.set()
+
+    def _fetch(self, device, job, link):
+        """Download pieces over one connection. Returns None when it did its work, else the UserError."""
+        entry, size = job.entry, job.entry.remote.size
+        lo, hi = entry.bounds(job.n)[0] + job.start, entry.bounds(job.last)[1]
+        p = open_range(device, entry.remote, link, lo, hi)
+        p.device = device
+        with self.lock:
+            self.procs[job.id] = p
+        try:
+            if self.halt.is_set():
+                return UserError("no_connection")
+            try:
+                code, headers = _read_head(p.stdout)
+            except (OSError, ValueError):       # a helper that vanished
+                code = 0
+            if code == 200:
+                return UserError("changed")
+            if code != 206:
+                return status_error(code, is_hf(entry.remote.page_url)) if code else UserError("no_connection")
+            if headers.get("content-range") != f"bytes {lo}-{hi}/{size}":
+                return UserError("changed")
+            tag = entry.remote.etag
+            if tag and headers.get("etag", tag) != tag:
+                return UserError("changed")
+            with open(entry.part, "r+b", buffering=0) as f:
+                job.file = f
+                f.seek(lo)
+                left = entry.bounds(job.n)[1] - lo + 1          # of the current piece
+                while True:
+                    try:
+                        data = p.stdout.read1(min(left, 262144))
+                    except (OSError, ValueError):
+                        data = b""
+                    if not data:
+                        return UserError("no_connection")
+                    with self.lock:
+                        if job.n in entry.done or f.closed:
+                            return None     # another device was faster
+                    if f.write(data) != len(data):
+                        raise OSError(errno.ENOSPC, "short write")
+                    left -= len(data)
+                    job.received(len(data))
+                    with self.lock:         # count bytes only once they are in the file
+                        self.bytes[device] = self.bytes.get(device, 0) + len(data)
+                        tries = self.active.get((entry, job.n))
+                        if tries and job.id in tries:
+                            new = tries[job.id] + len(data) - max(tries.values())
+                            tries[job.id] += len(data)
+                            new = max(0, min(new, len(data)))
+                            self.useful[device] = self.useful.get(device, 0) + new
+                            entry.by[device] = entry.by.get(device, 0) + new
+                    if not left:
+                        if not self._complete(job):
+                            return None
+                        a, b = entry.bounds(job.n)
+                        left = b - a + 1
+        finally:
+            job.file = None
+            _end(p)
+            with self.lock:
+                self.procs.pop(job.id, None)
+
+    def _whole(self, entry):
+        """Plain single download on the PC, for small files and for sites that cannot send parts."""
+        small = bool(entry.remote.git_sha1)
+        if not small:
+            self.phone_note = "no_ranges"
+        for attempt in range(4):
+            before = self.base
+            try:
+                self._whole_once(entry)
+                break
+            except (UserError, OSError, http.client.HTTPException) as e:
+                if getattr(e, "errno", None) == errno.ENOSPC:
+                    raise UserError("disk_full_now")
+                if self.halt.is_set():
+                    return
+                with self.lock:
+                    self.base = before
+                if attempt == 3 or not small:
+                    raise e if isinstance(e, UserError) else UserError("no_connection")
+                self.halt.wait(2 * (attempt + 1))
+        if not self.halt.is_set():
+            entry.done = set(range(entry.count))
+            if entry.remote.size > 0:
+                entry.save()
+
+    def _whole_once(self, entry):
+        _, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
+        got, entry.by = 0, {}
+        with r, open(entry.part, "wb") as f:
+            if r.status != 200:
+                raise status_error(r.status, is_hf(entry.remote.page_url))
+            while not self.halt.is_set():
+                data = r.read1(262144)
+                if not data:
+                    break
+                f.write(data)
+                got += len(data)
+                with self.lock:
+                    self.base += len(data)
+                    self.bytes["pc"] += len(data)
+                    self.useful["pc"] += len(data)
+                    entry.by["pc"] = got
+        if not self.halt.is_set() and entry.remote.size >= 0 and got != entry.remote.size:
+            raise UserError("no_connection")
+
+    # ---- finish
+
+    def _verify(self):
+        self.stage = "checking"
+        for e in self.entries:
+            path = e.target if e.finished else e.part
+            if e.asking:
+                e.asking.join(3)            # it had the whole download to answer
+            sha256 = e.remote.sha256 or e.digest
+            if sha256 or e.remote.git_sha1:
+                h = hashlib.sha256() if sha256 else hashlib.sha1(b"blob %d\0" % e.remote.size)
+                with open(path, "rb") as f:
+                    while data := f.read(4 * 1024 * 1024):
+                        if self.halt.is_set():
+                            return
+                        h.update(data)
+                if h.hexdigest() != (sha256 or e.remote.git_sha1):
+                    if e.finished:
+                        raise UserError("existing_differs", name=e.remote.path)
+                    _remove(e.state)
+                    raise UserError("bad_checksum", name=e.remote.path)
+                self.checked += 1
+            if not e.finished:
+                _sparse(e.part, False)
+                os.replace(e.part, e.target)
+                _remove(e.state)
+                e.finished = True
+
+
+class SpeedTest:
+    """Computer alone, then together with every device that can help, then alone again. Nothing is saved. Read
+    `snapshot()` while it runs; `result` is {"alone", "pc", "phone", "devices": {device: speed}} in bytes per second."""
+
+    SITES = ("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf",
+             "https://dl.google.com/android/repository/android-ndk-r27c-windows.zip")
+    WARM, MEASURE = 2, 4.5
+    CALL = 20                       # seconds for devices without a cable to answer
+
+    def __init__(self, remote=None):
+        self.remote = remote if remote and remote.ranges and remote.size > 50e6 else None
+        self.lock, self.halt = threading.Lock(), threading.Event()
+        self.bytes, self.procs, self.phones = {"pc": 0}, set(), []
+        self.stage, self.step, self.error, self.result = "testing", "alone", None, None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.halt.set()
+        self._kill_all()
+
+    def snapshot(self):
+        with self.lock:
+            return {"stage": self.stage, "step": self.step, "bytes": dict(self.bytes), "error": self.error,
+                    "result": self.result, "phones": list(self.phones), "done": 0, "total": 0}
+
+    def _kill_all(self):
+        with self.lock:
+            procs = list(self.procs)
+        for p in procs:
+            _kill(p)
+
+    def _run(self):
+        try:
+            end = time.time() + self.CALL
+            found, _ = find_devices(want=True)
+            while not found and any(getattr(h, "names", None) or getattr(h, "known", None) for h in helpers) and time.time() < end \
+                    and not self.halt.wait(1):
+                found, _ = find_devices(want=True)
+            if self.halt.is_set():
+                self.stage = "stopped"
+                return
+            if not found:
+                raise UserError("no_phone")
+            for s in found:
+                wake(s)
+            self._choose()
+            before = self._phase(["pc"])["pc"]
+            self.phones = [d for d in find_devices(want=True)[0] if _fits(d, self.remote.link(), self.remote)]
+            if not self.phones:
+                raise UserError("no_phone")
+            self.step = "together"
+            speeds = self._phase(["pc", *self.phones])
+            pc, phone = speeds["pc"], sum(v for d, v in speeds.items() if d != "pc")
+            self.step = "alone"
+            after = self._phase(["pc"])["pc"]
+            if self.halt.is_set():
+                self.stage = "stopped"
+                return
+            # A phone never makes the computer itself faster, so alone it can do at least this much.
+            alone = max((before + after) / 2, pc)
+            if not alone and not pc:
+                raise UserError("no_connection")
+            self.result = {"alone": alone, "pc": pc, "phone": phone, "devices": speeds}
+            self.stage = "tested"
+        except UserError as e:
+            self.error, self.stage = e, "test_failed"
+        except Exception as e:  # never leave the window waiting for a dead thread
+            self.error, self.stage = UserError("unexpected", detail=f"{type(e).__name__}: {e}"), "test_failed"
+        finally:
+            self.halt.set()
+            self._kill_all()
+
+    def _choose(self):
+        """The file the user wants, else the first well-known one that can be reached."""
+        problem = None
+        for remote in [self.remote] if self.remote else [None] * len(self.SITES):
+            try:
+                if not remote:
+                    remote = _direct(self.SITES[0] if problem is None else self.SITES[1])[1][0]
+                remote.link()
+                self.remote = remote
+                return
+            except UserError as e:
+                problem = e
+        raise problem
+
+    def _phase(self, devices):
+        """Download with these devices for a few seconds. Returns bytes per second of each."""
+        over = threading.Event()
+        threads = [threading.Thread(target=self._pull, args=(d, over), daemon=True)
+                   for d in devices for _ in range(_room.get(d, WORKERS))]
+        base = dict(self.bytes)
+        for t in threads:
+            t.start()
+        for _ in range(80):             # an idle phone may need a moment until its first bytes
+            if self.halt.wait(0.1) or all(self.bytes.get(d, 0) > base.get(d, 0) for d in devices):
+                break
+        self.halt.wait(self.WARM)
+        first, began = dict(self.bytes), time.time()
+        self.halt.wait(self.MEASURE)
+        took, last = max(time.time() - began, 0.1), dict(self.bytes)
+        over.set()
+        self._kill_all()
+        for t in threads:
+            t.join(5)
+        return {d: (last.get(d, 0) - first.get(d, 0)) / took for d in devices}
+
+    def _pull(self, device, over):
+        bad = None
+        while not over.is_set() and not self.halt.is_set():
+            p = None
+            try:
+                link = self.remote.link(bad)
+                lo = random.randrange(max(self.remote.size - 30_000_000, 1))
+                p = open_range(device, self.remote, link, lo, self.remote.size - 1)
+                with self.lock:
+                    self.procs.add(p)
+                bad = None if _read_head(p.stdout)[0] == 206 else link
+                while not bad and not over.is_set() and not self.halt.is_set():
+                    data = p.stdout.read1(262144)
+                    if not data:
+                        break
+                    with self.lock:
+                        self.bytes[device] = self.bytes.get(device, 0) + len(data)
+            except (UserError, OSError, ValueError):
+                pass
+            finally:
+                if p:
+                    _end(p)
+                    with self.lock:
+                        self.procs.discard(p)
+            over.wait(0.5)
+
+
+_GITHUB_FILE = re.compile(
+    r"https://github\.com/([\w.-]+)/([\w.-]+)/releases/(?:download/([^/?#]+)|latest/download)/([^/?#]+)", re.I)
+GITHUB_API = "https://api.github.com"
+
+
+def github_digest(url, size):
+    """The SHA-256 that GitHub publishes for a release file, or None. Asked while the file is downloading."""
+    m = _GITHUB_FILE.match(url)
+    if not m:
+        return None
+    owner, repo, tag, name = m.groups()
+    try:
+        _, r = follow(f"{GITHUB_API}/repos/{owner}/{repo}/releases/" + (f"tags/{tag}" if tag else "latest"))
+        with r:
+            assets = json.loads(r.read(8_000_000))["assets"] if r.status == 200 else []
+        for a in assets:
+            found = re.fullmatch(r"sha256:([0-9a-f]{64})", a.get("digest") or "")
+            if found and a.get("name") == urllib.parse.unquote(name) and a.get("size") == size:
+                return found.group(1)
+    except (UserError, OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+        pass
+    return None
+
+
+def discard(files, folder):
+    """Delete what an unfinished download left on disk. Finished files are never touched."""
+    for f in files:
+        e = _Entry(f, folder)
+        for path in (e.part, e.state, e.part + ".lock"):
+            try:
+                _remove(path)
+            except OSError:
+                pass
+
+
+def downloads_folder():
+    """The user's Downloads folder, also when it was moved to another drive."""
+    if WINDOWS:
+        try:
+            guid = (ctypes.c_ubyte * 16).from_buffer_copy(bytes.fromhex("90e24d373f126545916439c4925e467b"))
+            path = ctypes.c_wchar_p()
+            shell = ctypes.windll.shell32
+            if shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) == 0 and path.value:
+                return path.value
+        except OSError:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def _read_head(stream):
+    """Read HTTP headers from `curl -i` output, skipping interim 1xx replies."""
+    while True:
+        first = stream.readline(65536).decode("latin-1").split()
+        if len(first) < 2 or not first[0].startswith("HTTP/"):
+            return 0, {}
+        headers = {}
+        while True:
+            line = stream.readline(65536)
+            if not line.strip():
+                break
+            k, _, v = line.decode("latin-1").partition(":")
+            headers[k.strip().lower()] = v.strip()
+        code = int(first[1]) if first[1].isdigit() else 0
+        if code >= 200 or not code:
+            return code, headers
+
+
+def _sparse(path, on):
+    """On Windows, writing far into a new file first fills everything before it with zeros, which can take
+    minutes. Sparse files don't. Returns False on disks that can't do it (such as FAT USB sticks)."""
+    if not WINDOWS:
+        return True
+    import msvcrt
+    try:
+        with open(path, "r+b") as f:
+            got, flag = ctypes.c_ulong(), ctypes.c_ubyte(on)
+            return bool(ctypes.windll.kernel32.DeviceIoControl(
+                ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), 0x900C4, ctypes.byref(flag), 1, None, 0,
+                ctypes.byref(got), None))
+    except OSError:
+        return False
+
+
+def _kill(p):
+    try:
+        if p.poll() is None:
+            p.kill()
+    except Exception:           # helpers bring their own objects
+        pass
+
+
+def _end(p):
+    """Close a connection for good."""
+    _kill(p)
+    try:
+        p.stdout.close()
+        p.wait()
+    except Exception:
+        pass
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _lock(path):
+    """Hold a file open and locked, so two PinDowns never write the same download."""
+    f = open(path, "a+b")
+    try:
+        if WINDOWS:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        raise UserError("already_running")
+
+
+_awake = None
+
+
+def _keep_awake(on):
+    """Stop the computer from going to sleep while a download is running."""
+    global _awake
+    try:
+        if WINDOWS:             # applies to the calling thread only
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+        elif on:
+            cmd = ["caffeinate", "-i"] if sys.platform == "darwin" else \
+                ["systemd-inhibit", "--what=idle:sleep", "--who=PinDown", "--why=Downloading", "sleep", "infinity"]
+            _awake = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif _awake:
+            _kill(_awake)
+            _awake.wait()
+            _awake = None
+    except OSError:
+        pass
+
+
+class Meter:
+    """Turns snapshots into current speeds (bytes per second), averaged over a few seconds."""
+
+    def __init__(self, window=6):
+        self.window, self.samples = window, deque()
+        self.devices = {}               # device -> its speed
+
+    def update(self, snap):
+        now = time.time()
+        self.samples.append((now, snap["bytes"], snap["done"]))
+        while len(self.samples) > 2 and now - self.samples[0][0] > self.window:
+            self.samples.popleft()
+        t0, b0, d0 = self.samples[0]
+        dt = max(now - t0, 0.5)
+        self.devices = {k: (v - b0.get(k, 0)) / dt for k, v in snap["bytes"].items()}
+        pc = self.devices.get("pc", 0)
+        phone = sum(v for k, v in self.devices.items() if k != "pc")
+        rate = (snap["done"] - d0) / dt
+        left = (snap["total"] - snap["done"]) / rate if rate > 1e4 and snap["total"] > 0 else None
+        return pc, phone, left

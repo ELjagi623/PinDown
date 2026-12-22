@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+build/
+dist/
+release/
+tests/out/
+*.spec
+*.part
+*.part.json
+*.part.lock
+app/native/
+android/out/
+# signing keys
+*.p12
+*.p12.txt
+*.keystore
+*.jks

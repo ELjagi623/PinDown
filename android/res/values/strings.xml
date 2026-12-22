@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel">Status</string>
+    <string name="waiting">Standby</string>
+    <string name="waiting_note">Joins when the computer starts a multi-device download</string>
+    <string name="helping">Downloading</string>
+    <string name="helping_note">Multi-device download in progress</string>
+    <string name="off">Disabled</string>
+    <string name="off_note">Downloads on the computer only</string>
+    <string name="not_paired">Not paired</string>
+    <string name="not_paired_note">In PinDown on the computer, select “Add a device”</string>
+    <string name="pair">Pair</string>
+    <string name="paired">Paired</string>
+    <string name="bad_code">Incomplete pairing code</string>
+    <string name="help">Multi-device download</string>
+    <string name="computer">Computer</string>
+    <string name="total">Total downloaded</string>
+    <string name="unpair">Unpair</string>
+    <string name="unpair_title">Unpair from %s?</string>
+    <string name="cancel">Cancel</string>
+    <string name="need_rights">Device discovery</string>
+    <string name="need_bluetooth">Bluetooth is off</string>
+    <string name="need_background">Background activity</string>
+    <string name="allow">Allow</string>
+    <string name="turn_on">Turn on</string>
+    <string name="share">Download on computer</string>
+    <string name="share_sending">Sending to the computer</string>
+    <string name="share_sending_to">Sending to %s</string>
+    <string name="share_done">Sent to the computer</string>
+    <string name="share_later">Pending</string>
+    <string name="share_later_note">Sent automatically once the computer is connected</string>
+    <string name="share_nothing">No link found</string>
+    <string name="share_where">Select a computer</string>
+    <string name="add_computer">Add a computer</string>
+    <string name="links_waiting">Pending links</string>
+    <string name="resting">Paused</string>
+    <string name="no_battery">Battery level is low</string>
+    <string name="no_metered">Mobile hotspot detected. PinDown does not use mobile data.</string>
+    <string name="no_wifi">Waiting for Wi-Fi</string>
+    <string name="channel_start">Download notifications</string>
+    <string name="started">Download started</string>
+</resources>

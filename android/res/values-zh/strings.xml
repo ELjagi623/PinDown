@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel">运行状态</string>
+    <string name="waiting">待命</string>
+    <string name="waiting_note">电脑发起协同下载时自动加入</string>
+    <string name="helping">正在下载</string>
+    <string name="helping_note">正在与电脑协同下载</string>
+    <string name="off">已停用</string>
+    <string name="off_note">仅使用电脑下载</string>
+    <string name="not_paired">未配对</string>
+    <string name="not_paired_note">在电脑端 PinDown 中选择“添加设备”</string>
+    <string name="pair">配对</string>
+    <string name="paired">已配对</string>
+    <string name="bad_code">配对码不完整</string>
+    <string name="help">协同下载</string>
+    <string name="computer">电脑</string>
+    <string name="total">累计下载</string>
+    <string name="unpair">取消配对</string>
+    <string name="unpair_title">与 %s 取消配对？</string>
+    <string name="cancel">取消</string>
+    <string name="need_rights">设备发现权限</string>
+    <string name="need_bluetooth">蓝牙未开启</string>
+    <string name="need_background">后台运行权限</string>
+    <string name="allow">允许</string>
+    <string name="turn_on">开启</string>
+    <string name="share">使用电脑下载</string>
+    <string name="share_sending">正在发送至电脑</string>
+    <string name="share_sending_to">正在发送至 %s</string>
+    <string name="share_done">已发送至电脑</string>
+    <string name="share_later">等待发送</string>
+    <string name="share_later_note">连接电脑后自动发送</string>
+    <string name="share_nothing">未找到链接</string>
+    <string name="share_where">选择电脑</string>
+    <string name="add_computer">添加电脑</string>
+    <string name="links_waiting">待发送链接</string>
+    <string name="resting">已暂停</string>
+    <string name="no_battery">电量不足</string>
+    <string name="no_metered">当前网络为移动热点，PinDown 不使用移动数据</string>
+    <string name="no_wifi">等待 Wi-Fi 连接</string>
+    <string name="channel_start">下载通知</string>
+    <string name="started">已开始下载</string>
+</resources>

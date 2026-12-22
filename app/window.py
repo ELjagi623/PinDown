@@ -1,0 +1,1062 @@
+"""The PinDown program: main window, small card in the corner, floating ball, tray icon, clipboard watcher."""
+import concurrent.futures
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import webview
+
+from . import after, bridge, core, manager
+
+HERE = getattr(sys, "_MEIPASS", None)
+HERE = os.path.join(HERE, "app") if HERE else os.path.dirname(os.path.abspath(__file__))
+SETTINGS = os.path.join(core.HOME, "settings.json")
+WINDOWS = core.WINDOWS
+EXTENSION = os.path.join(HERE, "extension") if hasattr(sys, "_MEIPASS") else os.path.join(os.path.dirname(HERE), "extension")
+CARD = (372, 136)
+ASK, REPLY = 12, 14                         # seconds: browsers wait 15 and then download by themselves
+PROGRESS, FINISHED, OFFER, FAILED = 4, 4, 8, 10      # seconds a card stays
+GRACE = 60                                  # seconds to change one's mind before the computer sleeps or shuts down
+REST = 8                                    # seconds the ball stays, in grey, when everything was paused
+QUICK = 10                                  # seconds: a file that was faster is not worth a card while others follow
+FULL = 1.4                                  # seconds the ball needs to show that everything is done
+COLORS = ("#0071E3", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7")      # --d0 to --d5 of the pages, for the ball
+CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off")}
+ONE_ONLY = "Local\\PinDown.Show"            # signals the running PinDown when it is started again
+
+
+def _optional(name):
+    """Parts that may be missing: PinDown works without them."""
+    try:
+        if name == "desktop":
+            from . import desktop as part
+        elif name == "wireless":
+            from . import wireless as part
+        elif name == "web":
+            from . import web as part
+        else:
+            from . import ios as part
+        return part
+    except Exception:
+        return None
+
+
+def _helper(module):
+    """The class of a module that can find devices and download with them, ready to use."""
+    kind = next(c for c in vars(module).values() if isinstance(c, type) and all(hasattr(c, n) for n in ("want", "look", "open")))
+    return kind()
+
+
+def color(number):
+    """The colour of a device; the first belongs to the computer."""
+    return COLORS[number if number < len(COLORS) else 1 + (number - 1) % (len(COLORS) - 1)]
+
+
+def _error(e):
+    return {"key": e.key, "values": e.values}
+
+
+def _load():
+    s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3",
+         "clipboard": "on", "popups": "on", "background": "on", "told": "off",
+         "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off"}
+    usual = dict(s)
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s.update({k: v for k, v in json.load(f).items() if k in s and isinstance(v, str)})
+    except (OSError, ValueError, AttributeError):
+        pass
+    for key, values in CHOICES.items():
+        if s[key] not in values:
+            s[key] = usual[key]
+    return s
+
+
+class Api:
+    """Everything the pages can ask for. Names starting with _ are not visible to them."""
+
+    def __init__(self):
+        self._settings = _load()
+        self._main = self._corner = self._tray = None
+        self._note, self._around, self._looked = "searching", [], 0.0       # devices that could help
+        self._desktop, self._ways = _optional("desktop"), {}       # helpers, by the beginning of their devices' names
+        self._ball_on = self._ball_off = False      # it is on the screen; the user does not want it for now
+        self._ball_data, self._rest = {}, 0.0       # what it shows; when everything was paused
+        self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
+        self._perform = after.perform
+        self._quiet = []                            # finished without a card
+        self._test, self._meter = None, None
+        self._copied, self._own, self._offer = None, None, None
+        self._card, self._serial = {}, 0
+        self._question, self._asking = None, threading.Lock()
+        self._leaving, self._over = False, threading.Event()
+        with open(os.path.join(HERE, "strings.json"), encoding="utf-8") as f:
+            self._text = json.load(f)
+        self._list = manager.Manager(self._settings, self._ended)
+        self._find_helpers()
+
+    def _find_helpers(self):
+        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable.
+
+        The app helps over the cable; without one only when the user has switched that on (`set_air`)."""
+        core.helpers.clear()
+        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios")):
+            try:
+                self._ways[prefix] = _helper(_optional(name))
+                core.helpers.append(self._ways[prefix])
+            except Exception:                   # not there, or not working here
+                continue
+        self._tell_iphone()
+        if hasattr(self._ways.get("air"), "on_link"):
+            self._ways["air"].on_link(self._from_phone)
+
+    def _tell_iphone(self):
+        """The words for the page on an iPhone at the cable, in the user's language."""
+        core.started = self._t("started")
+        if "ios" in self._ways:
+            self._ways["ios"].words = self._t("ios_here"), self._t("ios_here_note")
+
+    def _t(self, key):
+        return self._text[self._settings["language"]][key]
+
+    def _save(self):
+        try:
+            os.makedirs(core.HOME, exist_ok=True)
+            with open(SETTINGS, "w", encoding="utf-8") as f:
+                json.dump(self._settings, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+
+    # ---- in the background
+
+    def _watch(self):
+        while not self._over.wait(1):
+            try:
+                self._look_around()
+                self._finish_up()
+            except Exception:                   # the clipboard and the tray must go on in any case
+                pass
+            if self._settings["clipboard"] == "on":
+                mark = _clipboard_mark()
+                if mark != self._copied:
+                    self._copied = mark
+                    link = None if _clipboard_private() else core.find_link(_clipboard())
+                    if link and link != self._own and not self._list.same(link):
+                        threading.Thread(target=self._check, args=(link,), daemon=True).start()
+            if self._tray:
+                self._tray.tip(self._summary())
+
+    def _look_around(self):
+        """Which devices could help? Downloads that need help look for themselves."""
+        told = self._list.helpers()
+        if told and told[2]:
+            self._around, self._note = sorted(told[0], key=lambda d: core.about(d)["color"]), told[1]
+        elif not self._test and time.time() - self._looked > 3:
+            self._around, self._note = core.find_devices()
+            self._looked = time.time()
+
+    def _devices(self, speeds=None):
+        """The computer and everybody who helps or could, for the pages and the extension."""
+        told = self._list.helpers()
+        helping = told[0] if told else set()
+        busy, speeds = bool(told), self._list.speeds() if speeds is None else speeds
+        found = [{"id": "pc", **core.about("pc"), "speed": speeds.get("pc", 0), "state": "helping" if busy else "ready"}]
+        moving = [d for d, v in speeds.items() if d != "pc" and v > 1000]
+        for d in dict.fromkeys([*self._around, *helping, *moving]) if self._settings["helpers"] != "off" else ():
+            v = speeds.get(d, 0)
+            found.append({"id": d, **core.about(d), "speed": v,
+                          "state": "helping" if d in helping or v > 1000 else "standby" if busy else "ready"})
+        return sorted(found, key=lambda d: d["color"])          # the same order in the list, the dial, the ball and the cards
+
+    def _why(self):
+        """In one key: what is the matter with the other devices?"""
+        told = self._list.helpers()
+        return told[1] if told and (told[2] or self._around) and self._settings["helpers"] != "off" else self._note
+
+    def _summary(self):
+        running = self._list.running()
+        return f"PinDown  {sum(r['speed'] for r in running) / 1e6:.1f} MB/s" if running else "PinDown"
+
+    def _check(self, link):
+        """A download link was copied: find out what it is and offer it."""
+        mine = self._offer = {"link": link, "state": "busy"}
+        r = self.look_up(link)
+        if self._offer is not mine:
+            return
+        if "error" in r:
+            # Links that lead nowhere are only worth a line in the window, never a pop-up.
+            self._offer = {"link": link, "state": "bad", "error": r["error"]}
+            return
+        self._offer = {"link": link, "state": "ok", "title": r["title"], "count": len(r["files"]),
+                       "size": sum(max(f["size"], 0) for f in r["files"]), "variants": r["variants"]}
+        self._pop("offer", OFFER, **self._offer)
+
+    def _ended(self, task):
+        self._came_to_end = True
+        done, wait = task["status"] == "finished", 0
+        more = self._list.moving()
+        if done and self._ball_on and not more and self._desktop:
+            self._ball_on, wait = False, FULL       # first the ball fills up, then the card comes
+            self._desktop.ball_finish()
+        if self._card.get("mode") == "offer":
+            return                          # the user is looking at something newer
+        if done and more and task["took"] < QUICK:
+            self._quiet.append(task)        # many small files get one card at the end, not one each
+            return
+        if done:
+            all, self._quiet = [*self._quiet, task], []
+            title = task["title"] if len(all) == 1 else self._t("files").format(n=len(all))
+            card = lambda: self._pop("finished", FINISHED, id=task["id"], title=title, size=sum(t["size"] for t in all),
+                                     count=max(len(task["names"]), len(all)))
+        else:
+            self._quiet = []
+            card = lambda: self._pop("failed", FAILED, id=task["id"], title=task["title"], error=task["error"])
+        threading.Timer(wait, card).start() if wait else card()
+
+    # ---- the floating ball
+
+    def _float(self):
+        """Keep the ball up to date. It is only there while something downloads."""
+        d = self._desktop
+        if not d:
+            return
+        try:
+            d.ball_place(self._settings["ball_place"])
+            d.ball_events(self._ball_event)
+        except Exception:
+            pass
+        while not self._over.wait(0.5):
+            try:
+                self._draw_ball(d)
+            except Exception:                   # an ornament must never disturb anything
+                pass
+        d.ball_hide()
+
+    def _draw_ball(self, d):
+        running = self._list.running()
+        # Not for a file that is there within a second.
+        show = self._settings["ball"] == "on" and not self._ball_off and self._list.moving() \
+            and (self._ball_on or any(r["took"] > 1 and r["done"] for r in running)) \
+            and not self._leaving and not _full_screen()
+        size, done, speed = (sum(max(r[k] or 0, 0) for r in running) for k in ("size", "done", "speed"))
+        fraction = min(done / size, 1) if size and all(r["size"] for r in running) else None
+        left = (size - done) / speed if fraction is not None and speed > 1e4 else None
+        if show:
+            if not running:                     # between two files
+                return
+            devices = [x for x in self._devices() if x["kind"] == "pc" or x["state"] == "helping"]
+            self._ball_data = {"speed": speed, "fraction": fraction, "left": left, "count": len(running), "title": running[0]["title"],
+                               "devices": [{"name": x["name"] or self._t("computer" if x["kind"] == "pc" else "phone"),
+                                            "color": color(x["color"]), "speed": x["speed"]} for x in devices],
+                               "language": self._settings["language"]}
+            self._ball_on, self._rest = True, 0.0
+            d.ball_update(self._ball_data)
+        elif self._ball_on:
+            self._rest = self._rest or time.time()
+            if running or not self._list.paused() or self._ball_off or time.time() - self._rest > REST:
+                self._ball_on = False
+                d.ball_hide()
+            else:                               # paused: it turns grey for a moment and then leaves
+                d.ball_update({**self._ball_data, "speed": 0, "left": None, "devices": self._ball_data["devices"][:1], "paused": True})
+        web = self._ways.get("web")
+        if running and hasattr(web, "tell"):
+            web.tell(fraction, left)
+
+    def _ball_event(self, what):
+        if what == "open":
+            self._show()
+        elif what == "pause":
+            self.pause(None)
+        elif what == "hide":
+            self._ball_off = True               # until PinDown is started again, or switched on in the settings
+        elif isinstance(what, (tuple, list)) and what[0] == "moved":
+            self.set("ball_place", f"{int(what[1])},{int(what[2])}")
+
+    # ---- when everything is finished
+
+    def _finish_up(self):
+        """Put the computer to sleep or shut it down, after a warning, if the user wanted that."""
+        if self._then == "nothing" or self._list.busy() or self._leaving:
+            if self._ending:
+                self._ending = None             # cancelled, or there is something new to download
+                if self._card.get("mode") == "ending":
+                    self.card_close()
+            self._came_to_end = self._came_to_end and self._list.busy()
+            return
+        if not self._ending:
+            if self._came_to_end:               # not when the user has only paused everything
+                self._ending = {"what": self._then, "until": time.time() + GRACE}
+                self._pop("ending", 0, what=self._then)
+        elif time.time() >= self._ending["until"]:
+            what, self._then, self._ending, self._came_to_end = self._then, "nothing", None, False
+            self.card_close()
+            if what == "off":
+                self._list.close()              # everything is on the disk before Windows ends
+            self._perform(what)
+
+    def when_done(self, what):
+        """What to do when everything is finished: "nothing", "sleep" or "off". Never remembered."""
+        if what in ("nothing", "sleep", "off"):
+            self._then = what
+            if what == "nothing" and self._ending:
+                self._ending = None
+                if self._card.get("mode") == "ending":
+                    self.card_close()
+
+    # ---- links from a phone
+
+    def _from_phone(self, link, name):
+        threading.Thread(target=self._fetch_for_phone, args=(str(link), str(name)[:40]), daemon=True).start()
+
+    def _fetch_for_phone(self, link, name):
+        """Somebody shared a link to PinDown on a phone: that is a clear order, so begin."""
+        link = core.find_link(link) or link.strip()
+        r = self.look_up(link)
+        if "error" in r:
+            self._pop("failed", FAILED, title=self._t("from_device").format(name=name), error=r["error"])
+        elif r["variants"]:
+            self._open_new(link)
+        else:
+            added = self.add(link, None, None, None, None)
+            if "id" in added:
+                self._pop("progress", PROGRESS, id=added["id"], title=r["title"], source=name)
+
+    def _open_new(self, link):
+        """Many versions behind one link: let the user choose."""
+        self._show()
+        self._main.evaluate_js(f"openNew({json.dumps(link)})")
+
+    # ---- downloads from the browser
+
+    def _from_browser(self, action, data):
+        """Answers the extension. {"take": True} means PinDown has the file and the browser may stop."""
+        if self._settings["browser_seen"] != "on":
+            self.set("browser_seen", "on")
+        if self._leaving:
+            return {"app": "PinDown", "take": False}
+        id = data.get("id") if isinstance(data.get("id"), str) else None
+        if action == "ping":
+            running = [{k: r[k] for k in ("id", "title", "fraction", "speed", "left")} for r in self._list.running()]
+            return {"app": "PinDown", "helpers": self._settings["helpers"], "note": self._why(), "running": running,
+                    "devices": [{"name": d["name"] or self._t("computer" if d["kind"] == "pc" else "phone"), "kind": d["kind"],
+                                 "state": d["state"]} for d in self._devices()],
+                    "speed": sum(r["speed"] for r in running), "take": False}
+        if action == "show":
+            threading.Thread(target=self._reveal, args=(id,), daemon=True).start()
+            return {"app": "PinDown"}
+        if action in ("pause", "resume"):
+            (self.pause if action == "pause" else self.resume)(id)
+            return {"app": "PinDown"}
+        if action == "batch":
+            return {"taken": self._take_batch(data)}
+        if action != "download":
+            return {"app": "PinDown", "take": False}
+        media, height = data.get("media") is True, data["height"] if isinstance(data.get("height"), int) else 0
+        link, final = (str(data.get(k) or "") for k in ("url", "finalUrl"))
+        name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
+        size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
+        visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+        chosen = bool(data.get("chosen")) or media      # picked by hand: no need to ask
+        began, found, ready = time.time(), {}, threading.Event()
+
+        def check():
+            """PinDown must get the very same file, or the browser keeps it."""
+            for url in dict.fromkeys(u for u in (link, final) if u):
+                try:
+                    sub, files = self._list.look_up(url, visitor, name or None, media)
+                    if sub or media or not size or files[0].size in (size, -1):
+                        found["link"] = self._list.choose_height(url, height)
+                        break
+                    found["error"] = core.UserError("other_file")
+                except core.UserError as e:
+                    found["error"] = e
+                except Exception as e:
+                    found["error"] = core.UserError("unexpected", detail=type(e).__name__)
+            ready.set()
+        threading.Thread(target=check, daemon=True).start()
+        title = name or core.urllib.parse.urlsplit(link).path.rsplit("/", 1)[-1] or link
+        if not chosen and self._settings["ask_browser"] == "on" and not self._ask(title, size, began):
+            return {"take": False}
+        in_time = ready.wait(max(0.5, REPLY - (time.time() - began))) or chosen and ready.wait(12)
+        if not in_time or "link" not in found:
+            error = found.get("error")
+            if chosen:
+                self._pop("failed", FAILED, title=title, error=_error(error or core.UserError("no_connection")))
+            else:
+                self._pop("browser_keeps", PROGRESS, title=title)
+            return {"take": False}
+        sub, files = self._list.found[found["link"]]
+        if sub and sum(f.path.lower().endswith(".gguf") for f in files) > 1:
+            self._open_new(found["link"])
+            return {"take": True}
+        task = self._list.add(found["link"], media=media)
+        if not _in_front(self._main):
+            self._pop("progress", PROGRESS, id=task["id"], title=task["title"])
+        elif self._card.get("mode") == "wait":
+            self.card_close()
+        return {"take": True}
+
+    def _reveal(self, id):
+        self._show()
+        if id:
+            self._main.evaluate_js(f"reveal({json.dumps(id)})")
+
+    def _take_batch(self, data):
+        """Many files chosen on a page. They were chosen by hand, so nothing is asked."""
+        items = [i for i in data.get("items") or () if isinstance(i, dict) and
+                 core.re.match(r"https?://[^/\s]+", str(i.get("url") or ""), core.re.I)][:500]
+        visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+
+        def read(item):
+            name = os.path.basename(str(item.get("name") or "").replace("\\", "/")) or None
+            try:
+                return str(item["url"]), self._list.look_up(str(item["url"]), visitor, name, item.get("media") is True)
+            except core.UserError as e:
+                return str(item["url"]), e
+            except Exception as e:
+                return str(item["url"]), core.UserError("unexpected", detail=type(e).__name__)
+
+        def work():
+            bad, added = [], []
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                for link, found in pool.map(read, items):       # in the order of the page
+                    if self._leaving:
+                        return
+                    if isinstance(found, core.UserError):
+                        bad.append((link, found))
+                        continue
+                    added.append(self._list.add(link, found=found))
+                    if len(added) == 1 and not _in_front(self._main):
+                        self._pop("progress", PROGRESS, id=added[0]["id"], title=added[0]["title"] if len(items) == 1
+                                  else self._t("files").format(n=len(items)))
+            if bad:
+                self._pop("failed", FAILED, title=bad[0][0].rsplit("/", 1)[-1] if len(bad) == 1 else
+                          self._t("files").format(n=len(bad)), error=_error(bad[0][1]))
+        if items:
+            threading.Thread(target=work, daemon=True).start()
+        return len(items)
+
+    def _ask(self, title, size, began):
+        """Show the question. Several downloads started together get one answer."""
+        with self._asking:
+            q = self._question
+            if q and not q["done"].is_set():
+                q["count"], q["size"] = q["count"] + 1, q["size"] + size
+            else:
+                q = self._question = {"done": threading.Event(), "take": False, "count": 1, "size": size}
+            self._pop("browser", ASK, title=title, count=q["count"], size=q["size"])
+        if not q["done"].wait(max(0, ASK + 1 - (time.time() - began))):
+            q["done"].set()
+            if self._card.get("mode") == "browser":
+                self.card_close()
+        return q["take"]
+
+    def _answer(self, take):
+        if self._question:
+            self._question["take"] = take
+            self._question["done"].set()
+
+    # ---- the card
+
+    def _pop(self, mode, seconds, **more):
+        """Show the card, unless the main window is in front, a full-screen program runs, or it is switched off."""
+        if not self._corner or mode in ("offer", "finished", "failed") and (
+                self._settings["popups"] != "on" or _in_front(self._main) or _full_screen()):
+            return
+        if mode != "browser" and self._card.get("mode") == "browser" and not self._question["done"].is_set():
+            return                          # a question waits for its answer
+        if self._ending and mode not in ("ending", "browser"):
+            return                          # the warning must stay
+        self._serial += 1
+        mine = self._serial
+        self._card = {"mode": mode, "serial": mine, "seconds": seconds, **more}
+
+        def show():
+            threading.Thread(target=self._corner.evaluate_js, args=("window.wake && wake()",), daemon=True).start()
+            time.sleep(0.12)                # so that it does not appear with the words of the last card
+            if self._card.get("serial") == mine:
+                (self._desktop.card_in if self._desktop else _place_in_corner)(self._corner)
+        threading.Thread(target=show, daemon=True).start()
+
+    def card(self):
+        c = dict(self._card)
+        if c.get("mode") == "progress":
+            c["live"] = self._list.state()["live"].get(c["id"])
+            c["devices"] = [d for d in self._devices() if d["state"] == "helping"]
+            t = self._list._task(c["id"])
+            if not t or t["status"] == "paused":
+                self.card_close()
+                return {}
+        if c.get("mode") == "ending":
+            if not self._ending:
+                return {}
+            c["left"] = max(0, round(self._ending["until"] - time.time()))
+        return {**c, "language": self._settings["language"]} if c else {}
+
+    def card_close(self):
+        if self._card.get("mode") == "browser":
+            self._answer(False)             # closed without an answer: the browser goes on
+        self._card = {}
+        if self._corner:
+            (self._desktop.card_out if self._desktop else _hide)(self._corner)
+
+    def card_press(self, button):
+        c, first = self._card, button == "first"
+        mode = c.get("mode")
+        if mode == "browser":
+            self._answer(first)
+            self._card = {**c, "mode": "wait"} if first else c
+            if first:                       # the next card follows as soon as the file was checked
+                return
+        elif mode == "offer":
+            if first and not c["variants"]:
+                self._offer = None
+                r = self.add(c["link"], None, None, None, None)
+                if "id" in r:
+                    self._pop("progress", PROGRESS, id=r["id"], title=c["title"])
+                    return
+            else:
+                self._offer = None
+                self._open_new(c["link"])
+        elif mode == "progress" and not first:
+            self.pause(c["id"])
+        elif mode == "ending":
+            self.when_done("nothing")
+        elif mode == "finished":
+            self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
+        elif mode == "background":
+            if not first:
+                self.card_close()
+                self._ask_to_quit()
+                return
+        elif mode:
+            self._show()
+        self.card_close()
+
+    # ---- called from the main window
+
+    def boot(self):
+        return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS}
+
+    def state(self, rev):
+        s, test = self._list.state(rev), self._test_state()
+        devices = self._devices(test.pop("speeds") if test and test["stage"] == "testing" else None)
+        if test and test["stage"] == "testing":
+            for d in devices:
+                d["state"] = "helping" if d["id"] == "pc" or test["step"] == "together" else "standby"
+        s.update(devices=devices, note=self._why(), offer=self._offer, test=test, then=self._then,
+                 ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))})
+        return s
+
+    def set(self, key, value):
+        if key in self._settings and isinstance(value, str):
+            if value not in CHOICES.get(key, (value,)):
+                return
+            self._settings[key] = value
+            self._save()
+            if key == "helpers":
+                self._list.set_mode(value)
+                self._looked = 0.0
+            elif key == "ball":
+                self._ball_off = False
+            elif key == "language":
+                self._tell_iphone()
+
+    def paste(self):
+        text = _clipboard()
+        return core.find_link(text) or text[:2000]
+
+    def own_copy(self, link):
+        self._own = link                    # do not offer a link that was copied from the list
+
+    def dismiss_offer(self):
+        self._offer = None
+
+    def pick_folder(self, start):
+        while start and not os.path.isdir(start):
+            start = os.path.dirname(start) if os.path.dirname(start) != start else ""
+        picked = self._main.create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
+        return os.path.normpath(picked[0] if isinstance(picked, (list, tuple)) else picked) if picked else None
+
+    def folder_for(self, category, link):
+        return os.path.normpath(os.path.join(self._list.folder_for(category), self._list.found.get(link, ("",))[0]))
+
+    def look_up(self, link):
+        try:
+            sub, files = self._list.look_up(link)
+        except core.UserError as e:
+            return {"error": _error(e)}
+        except Exception as e:
+            return {"error": {"key": "unexpected", "values": {"detail": f"{type(e).__name__}: {e}"}}}
+        names = [f.path.replace(os.sep, "/") for f in files]
+        kind = manager.category_of(files, sub)
+        return {"title": sub.replace("_", "/", 1) or names[0], "category": kind, "folder": self.folder_for(kind, link),
+                "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
+                "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
+                "size": sum(max(f.size, 0) for f in files), "variants": sum(n.lower().endswith(".gguf") for n in names) > 1}
+
+    @staticmethod
+    def _qualities(f):
+        """What can be chosen for a video."""
+        return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language}
+
+    def add(self, link, picks, name, category, folder, quality=None, language=None):
+        try:
+            if link not in self._list.found:
+                self._list.look_up(link)
+            if quality or language:
+                link = self._list.choose(link, quality, language)
+            if self._offer and self._offer["link"] == link:
+                self._offer = None
+            return {"id": self._list.add(link, picks, name, category, folder)["id"]}
+        except core.UserError as e:
+            return {"error": _error(e)}
+
+    def relink(self, id, link):
+        try:
+            self._list.relink(id, link)
+        except core.UserError as e:
+            return {"error": _error(e)}
+
+    def pause(self, id):
+        self._came_to_end = False           # stopped by hand is not finished
+        self._list.pause(id)
+
+    def resume(self, id):
+        self._list.resume(id)
+
+    def remove(self, id):
+        self._list.remove(id)
+
+    def clear_finished(self):
+        self._list.clear_finished()
+
+    def _paths(self, id):
+        t = self._list._task(id)
+        return [p for p in (t["paths"] if t else []) if os.path.exists(p)]
+
+    def open_file(self, id):
+        paths = self._paths(id)
+        if not paths:
+            return {"error": {"key": "file_gone", "values": {}}}
+        unpacked = self._list._task(id).get("unpacked")
+        try:
+            _open(unpacked if unpacked and os.path.isdir(unpacked) else paths[0])
+        except OSError:                     # no program for this type: show it instead
+            self.show_file(id)
+
+    def show_file(self, id):
+        paths = self._paths(id)
+        if not paths:
+            return {"error": {"key": "file_gone", "values": {}}}
+        t = self._list._task(id)
+        if len(t["names"]) > 1:
+            _open(t["folder"])
+        elif WINDOWS:
+            subprocess.Popen(f'explorer /select,"{paths[0]}"')
+        else:
+            subprocess.Popen(["open", "-R", paths[0]] if sys.platform == "darwin" else ["xdg-open", os.path.dirname(paths[0])])
+
+    def trash(self, id):
+        paths = self._paths(id)
+        if paths and not _to_recycle_bin(paths):
+            return {"error": {"key": "file_error", "values": {"detail": ""}}}
+        self._list.remove(id)
+
+    def show_extension(self):
+        """Open the folder that has to be loaded in the browser."""
+        _open(EXTENSION)
+
+    def install_adb(self):
+        try:
+            core.install_adb()
+            return {"ok": bool(core.adb_path())}
+        except core.UserError as e:
+            return {"error": _error(e)}
+
+    # ---- the sheet "Add a device"
+
+    def pairing(self, way=""):
+        """Asked every second while the sheet is open. `way`: the one that is shown, "android", "web" or "cable"."""
+        air, web, ios = (self._ways.get(k) for k in ("air", "web", "ios"))
+        without_cable = bool(air and getattr(air, "on", False))
+        code = air.keys.pretty() if without_cable and way == "android" else ""      # asking for the code makes the radio listen
+        if code:
+            air.want()                      # so that a phone that was just given the code is found
+        if ios and way == "cable":
+            ios.want()
+        here, known = set(self._around), {}
+        for prefix, way in self._ways.items():      # the ones that are remembered can also be forgotten
+            for i, d in list((getattr(way, "names", None) or getattr(way, "known", None) or {}).items()):
+                known[f"{prefix}:{i}"] = d["name"] if isinstance(d, dict) else d
+        found = [{"id": i, "kind": i[:3], "name": n, "here": i in here, "own": True, "color": core.about(i)["color"]} for i, n in known.items()]
+        by_id = {core.phone_id(s): s for s in here if s in core.plugged and core.phone_id(s)}
+        for f in found:                             # a paired phone that is at the cable now
+            f["here"] = f["here"] or f["id"][4:] in by_id
+        found += [{"id": i, **core.about(i), "here": True, "own": False} for i in sorted(here)
+                  if i not in known and "air:" + (core.phone_id(i) or "?") not in known]
+        found.sort(key=lambda f: (not f["here"], f["color"]))
+        return {"adb": bool(core.adb_path()), "code": code, "air": without_cable if air else None, "known": found, "ways": list(self._ways),
+                "cable": [{"serial": s, "name": core.phone_name(s), "note": note, "app": not air or core.phone_id(s) in air.names}
+                          for s, note in core.plugged.items()],
+                "ios": self._at_cable(ios) if ios else None, "joining": web.joining() if web and self._joining else None}
+
+    _joining = False
+
+    @staticmethod
+    def _at_cable(ios):
+        """{"name", "note", "done"} of an iPhone or iPad at the cable; `done`: the steps that are behind the user."""
+        try:
+            devices, note = ios.look()
+            return {"name": ios.info(devices[0])["name"] if devices else "", "note": "phone_ready" if devices else note,
+                    "done": ios.done()}
+        except Exception:
+            return {"name": "", "note": "ios_again", "done": []}
+
+    def cable_code(self):
+        """The QR code of the page that an iPhone at the cable opens."""
+        from . import qr
+        try:
+            return qr.svg(self._ways["ios"].address)
+        except Exception:
+            return ""
+
+    def join(self, way=0):
+        """The QR code for iPhone and iPad."""
+        self._joining = True
+        return self._ways["web"].join(way) if "web" in self._ways else {}
+
+    def join_end(self):
+        if self._joining and "web" in self._ways:
+            self._ways["web"].join_end()
+        self._joining = False
+
+    def set_air(self, on):
+        """The user's choice: may Android phones help without a cable? Uses Bluetooth and Wi-Fi of this computer."""
+        if "air" in self._ways:
+            self._ways["air"].switch(bool(on))
+
+    def put_app(self, serial):
+        """Install PinDown on the Android phone at the cable and pair it."""
+        try:
+            self._ways["air"].install(serial)
+            core.forget_phone(serial)
+            return {"ok": True}
+        except core.UserError as e:
+            return {"error": _error(e)}
+
+    def forget(self, device):
+        way = self._ways[device[:3]]
+        try:
+            way.forget(device)
+        except TypeError:                   # all Android phones share one code
+            way.forget()
+
+    def test(self):
+        """Measure what the other devices add."""
+        if not self._test and not self._list.busy():
+            self._meter, self._test = core.Meter(2), core.SpeedTest()
+            self._test.start()
+
+    def stop_test(self):
+        if self._test:
+            self._test.stop()
+
+    def _test_state(self):
+        if not self._test:
+            return None
+        s = self._test.snapshot()
+        pc, phone, _ = self._meter.update(s)
+        speeds = dict(self._meter.devices)
+        if s["stage"] != "testing":
+            self._test = None
+        elif self._list.busy():
+            self._test.stop()               # a download is more important
+        return {"stage": s["stage"], "step": s["step"], "pc": pc, "phone": phone, "speeds": speeds, "result": s["result"],
+                "error": _error(s["error"]) if s["error"] else None}
+
+    # ---- windows
+
+    def _show(self):
+        self._main.show()
+        self._main.restore()
+        if WINDOWS:
+            ctypes.windll.user32.SetForegroundWindow(_handle(self._main))
+
+    def _closing(self):
+        """The main window's close button."""
+        if self._leaving:
+            return True
+        if self._tray and self._settings["background"] == "on":
+            threading.Thread(target=self._to_background, daemon=True).start()
+            return False
+        if self._list.busy():
+            # Ask in the page. It must not be called from inside this event, or both sides wait for ever.
+            threading.Thread(target=self._main.evaluate_js, args=("askToQuit()",), daemon=True).start()
+            return False
+        threading.Thread(target=self.quit, daemon=True).start()
+        return False
+
+    def _to_background(self):
+        self._main.hide()
+        if self._settings["told"] != "on":
+            self.set("told", "on")
+            self._pop("background", FAILED)
+
+    def _ask_to_quit(self):
+        if self._list.busy():
+            self._show()
+            self._main.evaluate_js("askToQuit()")
+        else:
+            self.quit()
+
+    def quit(self):
+        if self._leaving:
+            return
+        self._leaving = True
+        self._over.set()
+        self.stop_test()
+        self._main.hide()                   # looks instant; saving may take a moment
+        self.card_close()
+        self._list.close()
+        for h in core.helpers:
+            try:
+                h.close()
+            except Exception:
+                pass
+        if self._tray:
+            self._tray.remove()
+        for w in (self._corner, self._main):
+            if w:
+                w.destroy()
+
+
+# ---------------------------------------------------------------- system
+
+def _handle(window):
+    return ctypes.c_void_p(window.native.Handle.ToInt64())
+
+
+def _in_front(window):
+    if not WINDOWS or not window:
+        return False
+    front = ctypes.windll.user32.GetForegroundWindow
+    front.restype = ctypes.c_void_p
+    return front() == _handle(window).value
+
+
+def _full_screen():
+    """A game, video or presentation fills the screen: do not disturb."""
+    if not WINDOWS:
+        return False
+    state = ctypes.c_int()
+    ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
+    return state.value in (2, 3, 4)
+
+
+def _place_in_corner(window):
+    if not WINDOWS:
+        window.show()
+        return
+    u, h = ctypes.windll.user32, _handle(window)
+    area, r = (ctypes.c_long * 4)(), (ctypes.c_long * 4)()
+    u.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)
+    u.GetWindowRect(h, ctypes.byref(r))
+    gap = 16 * u.GetDpiForWindow(h) // 96
+    # On top, but without taking the keyboard away from what the user is doing.
+    u.SetWindowPos(h, ctypes.c_void_p(-1), area[2] - (r[2] - r[0]) - gap, area[3] - (r[3] - r[1]) - gap, 0, 0, 0x51)
+
+
+def _hide(window):
+    if WINDOWS:
+        ctypes.windll.user32.ShowWindow(_handle(window), 0)
+    else:
+        window.hide()
+
+
+def _open(path):
+    if WINDOWS:
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+
+
+def _to_recycle_bin(paths):
+    if not WINDOWS:
+        return False
+
+    class Operation(ctypes.Structure):
+        _fields_ = [("window", ctypes.c_void_p), ("what", ctypes.c_uint), ("source", ctypes.c_wchar_p),
+                    ("target", ctypes.c_wchar_p), ("flags", ctypes.c_ushort), ("aborted", ctypes.c_int),
+                    ("names", ctypes.c_void_p), ("title", ctypes.c_wchar_p)]
+    source = ctypes.create_unicode_buffer("\0".join(paths) + "\0")
+    op = Operation(None, 3, ctypes.cast(source, ctypes.c_wchar_p), None, 0x40 | 0x10 | 0x4 | 0x400, 0, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.aborted
+
+
+def _clipboard_mark():
+    """Changes whenever something new is copied. On Windows this does not read the clipboard."""
+    return ctypes.windll.user32.GetClipboardSequenceNumber() if WINDOWS else hash(_clipboard())
+
+
+def _clipboard_private():
+    """Password managers mark what they copy, asking other programs not to look."""
+    u = ctypes.windll.user32 if WINDOWS else None
+    return bool(u and u.IsClipboardFormatAvailable(
+        u.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")))
+
+
+def _clipboard():
+    if WINDOWS:
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        u.GetClipboardData.restype = k.GlobalLock.restype = ctypes.c_void_p
+        k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        if not u.OpenClipboard(None):
+            return ""
+        try:
+            h = u.GetClipboardData(13)          # CF_UNICODETEXT
+            p = k.GlobalLock(h) if h else None
+            if not p:
+                return ""
+            try:
+                return ctypes.wstring_at(p).strip()
+            finally:
+                k.GlobalUnlock(h)
+        finally:
+            u.CloseClipboard()
+    for cmd in (["pbpaste"], ["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"]):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return ""
+
+
+def _dress(window, small=False):
+    """Windows: our icon, a title bar in the colour of the page, round corners for the card."""
+    if not WINDOWS:
+        return
+    try:
+        hwnd, user = _handle(window), ctypes.windll.user32
+        looks = [(33, 2)] if small else [(20, 0), (35, 0x00FFFFFF), (36, 0x001F1D1D)]     # light, whatever Windows is set to
+        for attribute, value in looks:
+            v = ctypes.c_int(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(v), 4)
+        if small:                               # no button on the taskbar, never takes the keyboard
+            style = user.GetWindowLongW(hwnd, -20)
+            user.SetWindowLongW(hwnd, -20, (style | 0x80 | 0x08000000) & ~0x40000)
+            return
+        user.LoadImageW.restype = ctypes.c_void_p
+        for which, px in ((0, 16), (1, 32)):
+            scale = max(user.GetDpiForWindow(hwnd), 96) / 96
+            icon = user.LoadImageW(None, os.path.join(HERE, "ui", "icon.ico"), 1, int(px * scale), int(px * scale), 0x10)
+            user.SendMessageW(hwnd, 0x80, which, ctypes.c_void_p(icon))
+    except (AttributeError, OSError):
+        pass
+
+
+class _Tray:
+    """The icon next to the clock (Windows)."""
+
+    def __init__(self, api):
+        import clr
+        clr.AddReference("System.Windows.Forms")
+        clr.AddReference("System.Drawing")
+        import System.Windows.Forms as Forms
+        from System import Action
+        from System.Drawing import Icon
+        self.api, self.act = api, Action
+        self.icon = Forms.NotifyIcon()
+        self.icon.Icon = Icon(os.path.join(HERE, "ui", "icon.ico"), Forms.SystemInformation.SmallIconSize)
+        self.icon.Text = "PinDown"
+        menu = Forms.ContextMenuStrip()
+        run = lambda f: lambda *a: threading.Thread(target=f, daemon=True).start()
+        entries = [("show_window", api._show), ("pause_all", lambda: api.pause(None)),
+                   ("resume_all", lambda: api.resume(None)), ("quit", api._ask_to_quit)]
+        self.items = []
+        for key, f in entries:
+            item = Forms.ToolStripMenuItem(api._t(key))
+            item.Click += run(f)
+            menu.Items.Add(item)
+            self.items.append((key, item))
+
+        def refresh(*a):                        # words may have changed with the language
+            for key, item in self.items:
+                item.Text = api._t(key)
+        menu.Opening += refresh
+        self.icon.ContextMenuStrip = menu
+        self.icon.MouseClick += lambda s, e: run(api._show)() if e.Button == Forms.MouseButtons.Left else None
+        self.icon.Visible = True
+
+    def tip(self, text):
+        if self.icon.Text != text:
+            self.icon.Text = text
+
+    def remove(self):
+        self.icon.Visible = False
+        self.icon.Dispose()
+
+
+def _already_open(show):
+    """True if PinDown is running already (it then comes to the front). Otherwise call `show` when it is started again."""
+    if not WINDOWS:
+        return False
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateEventW.restype = ctypes.c_void_p
+    event = ctypes.c_void_p(k.CreateEventW(None, False, False, ONE_ONLY))
+    if ctypes.get_last_error() == 183:
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        k.SetEvent(event)
+        return True
+
+    def listen():
+        while True:
+            if k.WaitForSingleObject(event, 0xFFFFFFFF) == 0:
+                show()
+    threading.Thread(target=listen, daemon=True).start()
+    return False
+
+
+def main():
+    ref = []
+    if _already_open(lambda: ref and ref[0]._main and ref[0]._show()):
+        return 0
+    api = Api()
+    ref.append(api)
+    page = lambda name: os.path.join(HERE, "ui", name)
+    main_window = api._main = webview.create_window("PinDown", page("index.html"), js_api=api, width=1000, height=720,
+                                                    min_size=(760, 560), background_color="#FFFFFF")
+    card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1], x=-12000, y=0,
+                                 min_size=CARD, resizable=False, frameless=True, easy_drag=False, focus=False,
+                                 on_top=True, background_color="#FFFFFF")
+    main_window.events.closing += api._closing
+
+    def dress_card():
+        _dress(card, small=True)
+        _hide(card)
+        api._corner = card
+
+    def dress_main():
+        _dress(main_window)
+        if WINDOWS:
+            from System import Action
+
+            def tray():
+                try:
+                    api._tray = _Tray(api)
+                except Exception:               # without the icon, closing the window simply quits
+                    api._tray = None
+            main_window.native.Invoke(Action(tray))
+    main_window.events.shown += dress_main
+    card.events.loaded += dress_card
+    card.events.closing += lambda: api._leaving
+    threading.Thread(target=api._watch, daemon=True).start()
+    threading.Thread(target=api._float, daemon=True).start()
+    bridge.start(api._from_browser)
+    webview.start()
+    api._over.set()
+    return 0

@@ -1,0 +1,479 @@
+"""The list of downloads: what is waiting, running and finished, where files go, and what is remembered."""
+import json
+import os
+import threading
+import time
+
+from . import after, core
+
+# Same folder names as Internet Download Manager, so files of both end up together.
+FOLDERS = {"models": "Models", "programs": "Programs", "documents": "Documents", "compressed": "Compressed",
+           "video": "Video", "music": "Music", "other": ""}
+_TYPES = {
+    "models": "gguf ggml safetensors pt pth ckpt onnx h5 tflite mlmodel",
+    "programs": "exe msi msix msixbundle appx appxbundle dmg pkg deb rpm appimage apk xapk iso img jar",
+    "documents": "pdf doc docx ppt pptx xls xlsx txt rtf epub mobi azw3 csv md odt ods odp djvu tex",
+    "compressed": "zip rar 7z gz tgz xz bz2 zst tar lz4 lzma cab",
+    "video": "mp4 mkv mov avi webm wmv flv m4v ts mpg mpeg",
+    "music": "mp3 flac wav m4a aac ogg opus wma ape",
+}
+_BY_TYPE = {ext: name for name, exts in _TYPES.items() for ext in exts.split()}
+_KEEP = ("id", "link", "title", "names", "renamed", "folder", "category", "status", "size", "done", "added", "ended",
+         "took", "pc", "phone", "error", "paths")
+
+
+def category_of(files, sub):
+    """`sub` is the folder name of a whole repository, empty for a single file."""
+    if any(getattr(f, "stream", False) for f in files):
+        return "video"
+    if sub:
+        return "models"
+    name = max(files, key=lambda f: f.size).path.lower()
+    return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
+
+
+def _mark_from_web(path):
+    """What browsers do too: Windows then checks the file before it is run or opened."""
+    if core.WINDOWS:
+        try:
+            with open(path + ":Zone.Identifier", "w", encoding="ascii") as f:
+                f.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+        except OSError:             # not on every disk
+            pass
+
+
+def _streams():
+    """The module for video that comes in many small parts, or None."""
+    try:
+        from . import stream
+        return stream
+    except ImportError:
+        return None
+
+
+class Manager:
+    """All methods are safe to call from any thread. Progress is read with `state()`."""
+
+    def __init__(self, settings, on_end=None):
+        self.settings, self.on_end = settings, on_end or (lambda task: None)
+        self.path = os.path.join(core.HOME, "downloads.json")
+        self.lock = threading.RLock()
+        self.over = threading.Event()
+        self.visitors = {}              # link -> core.Visitor, for links from the browser; never saved
+        self.found = {}                 # link -> (sub-folder, files), from recent look-ups
+        self.unpacking = set()          # ids of finished downloads whose archive is being unpacked
+        self.jobs = {}                  # task id -> _Running
+        self.rev, self._saved, self._saved_at = 1, 0, 0.0
+        self.tasks = self._load()       # newest first
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    # ---- remembered between starts
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                tasks = [t for t in json.load(f) if all(k in t for k in _KEEP)]
+        except (OSError, ValueError, TypeError):
+            return []
+        for t in tasks:
+            t.setdefault("devices", {})         # lists of earlier versions
+            t.setdefault("media", False)
+            t.setdefault("unpacked", None)
+            t.setdefault("stream", False)
+            t.setdefault("missing", 0)
+            if t["status"] == "running":        # was active when PinDown closed: carry on
+                t["status"] = "waiting"
+        return tasks
+
+    def _save(self):
+        with self.lock:
+            data, self._saved, self._saved_at = json.dumps(self.tasks, ensure_ascii=False), self.rev, time.time()
+        try:
+            os.makedirs(core.HOME, exist_ok=True)
+            with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(data)
+            os.replace(self.path + ".tmp", self.path)
+        except OSError:
+            pass
+
+    # ---- adding
+
+    def look_up(self, link, visitor=None, name=None, media=False):
+        """Find out what is behind a link. Raises UserError. `media`: it comes from a video on a page, which often
+        is a list of many small parts that `stream` puts together."""
+        if visitor:
+            self.visitors[link] = visitor
+        visitor, streams = visitor or self.visitors.get(link), _streams()
+        if streams and streams.is_stream(link):
+            sub, files = streams.look_up(link, visitor, name)
+        else:
+            try:
+                sub, files = core.look_up(link, visitor)
+            except core.UserError as e:
+                if not (media and streams and e.key == "web_page"):
+                    raise
+                sub, files = streams.look_up(link, visitor, name)
+        if name and not sub and len(files) == 1 and not core.is_hf(link):       # the browser often knows better
+            f = files[0]                    # a stream ends as a video, whatever the page calls its list
+            f.path = streams._name(link, name) + os.path.splitext(f.path)[1] if getattr(f, "stream", False) else \
+                os.path.basename(core.safe_path(name))
+        with self.lock:
+            self.found = {**dict(list(self.found.items())[-9:]), link: (sub, files)}
+        return sub, files
+
+    def choose(self, link, quality=None, language=None):
+        """Take another quality or sound of a video. Asks the site. Returns the link that stands for this choice."""
+        found = self.found[link]
+        f = found[1][0]
+        f.choose(quality, language)
+        chosen = f.link_for(quality, language)
+        with self.lock:
+            self.found[chosen] = found
+            if link in self.visitors:
+                self.visitors[chosen] = self.visitors[link]
+        return chosen
+
+    def choose_height(self, link, height):
+        """Take the quality of a video that is this many lines high, or comes next to it. Returns the link for it."""
+        f = self.found[link][1][0]
+        if not height or not getattr(f, "stream", False):
+            return link
+        pictures = [c for c in f.source.choices if c.height]
+        if len(pictures) < 2:
+            return link
+        return self.choose(link, min(pictures, key=lambda c: abs(c.height - height)).label)
+
+    def folder_for(self, category):
+        name = FOLDERS.get(category, "") if self.settings["sort"] == "on" else ""
+        return os.path.join(self.settings["folder"], name) if name else self.settings["folder"]
+
+    def same(self, link):
+        """An unfinished download of this link, if there is one."""
+        with self.lock:
+            return next((t for t in self.tasks if t["link"] == link and t["status"] != "finished"), None)
+
+    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None):
+        """Put a link that was looked up on the list. Returns the task."""
+        sub, files = found or self.found[link]
+        files = [files[i] for i in picks] if picks is not None else files
+        category = category or category_of(files, sub)
+        folder = os.path.normpath(os.path.join(folder or self.folder_for(category), sub))
+        names = [f.path for f in files]
+        with self.lock:
+            old = self.same(link)
+            if old and old["names"] == names:
+                self.resume(old["id"])
+                return old
+            renamed = None
+            if len(files) == 1 and not sub:
+                wanted = os.path.basename(core.safe_path(name)) if name else names[0]
+                renamed = self._free_name(folder, wanted)
+                renamed = None if renamed == names[0] else renamed
+            title = renamed or (names[0] if len(files) == 1 else sub.replace("_", "/", 1))
+            task = {"id": f"{time.time_ns():x}", "link": link, "title": title.replace(os.sep, "/"), "names": names,
+                    "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
+                    "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
+                    "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
+                    "missing": 0, "media": media, "stream": any(getattr(f, "stream", False) for f in files)}
+            self.tasks.insert(0, task)
+            self.rev += 1
+        return task
+
+    def _free_name(self, folder, name):
+        """Two unfinished downloads must not write the same file."""
+        taken = {os.path.normcase(os.path.join(t["folder"], t["renamed"] or t["names"][0]))
+                 for t in self.tasks if t["status"] != "finished"}
+        stem, ext = os.path.splitext(name)
+        n, k = name, 1
+        while os.path.normcase(os.path.join(folder, n)) in taken:
+            k += 1
+            n = f"{stem} ({k}){ext}"
+        return n
+
+    # ---- controls
+
+    def _task(self, id):
+        return next((t for t in self.tasks if t["id"] == id), None)
+
+    def pause(self, id=None):
+        with self.lock:
+            for t in self.tasks:
+                if id in (None, t["id"]) and t["status"] in ("waiting", "running"):
+                    run = self.jobs.get(t["id"])
+                    if run:
+                        run.stop()
+                    else:
+                        t["status"] = "paused"
+                    self.rev += 1
+
+    def resume(self, id=None):
+        with self.lock:
+            for t in self.tasks:
+                if id in (None, t["id"]) and t["status"] in ("paused", "error"):
+                    t["status"], t["error"] = "waiting", None
+                    self.rev += 1
+
+    def relink(self, id, link):
+        """Continue a download with a new address, for links that have expired."""
+        with self.lock:
+            t, (_, files) = self._task(id), self.found[link]
+            if not t or [f.path for f in files if f.path in t["names"]] != t["names"] and len(files) != 1:
+                raise core.UserError("other_file")
+            if len(files) == 1 and len(t["names"]) == 1:
+                if t["size"] and files[0].size != t["size"] and not t["stream"]:        # those are estimates
+                    raise core.UserError("other_file")
+                t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
+                t["names"] = [files[0].path]
+            t["link"] = link
+        self.resume(id)
+
+    def remove(self, id):
+        """Take a download off the list. Finished files stay; unfinished pieces are deleted."""
+        with self.lock:
+            t, run = self._task(id), self.jobs.get(id)
+            if not t:
+                return
+            self.tasks.remove(t)
+            self.rev += 1
+            if run:
+                run.stop()
+            files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
+            streams = _streams() if t.get("stream") else None
+        def clean():
+            if run:
+                run.ended.wait(15)
+            for f in files:
+                f.stream = bool(streams)
+            (streams or core).discard(files, t["folder"])
+        threading.Thread(target=clean, daemon=True).start()
+
+    def clear_finished(self):
+        with self.lock:
+            self.tasks = [t for t in self.tasks if t["status"] != "finished"]
+            self.rev += 1
+
+    def close(self):
+        """Stop everything, remember it, and carry on at the next start."""
+        self.over.set()
+        self.thread.join(3)
+        with self.lock:
+            runs = list(self.jobs.items())
+        for _, run in runs:
+            run.stop()
+        end = time.time() + 8
+        while self.unpacking and time.time() < end:     # it notices `over` and cleans up
+            time.sleep(0.05)
+        for id, run in runs:
+            run.ended.wait(8)
+            t = self._task(id)
+            if t:
+                self._measure(t, run)
+        self._save()                    # still "running": continues next time
+
+    # ---- progress
+
+    def state(self, rev=0):
+        with self.lock:
+            live = {}
+            for t in self.tasks:
+                run = self.jobs.get(t["id"])
+                if run:
+                    live[t["id"]] = {"stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
+                                     "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
+                                     "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry,
+                                     "devices": dict(run.meter.devices), "brought": t["devices"]}
+            speeds = [r.speed for r in self.jobs.values()]
+            return {"rev": self.rev, "tasks": None if rev == self.rev else [dict(t) for t in self.tasks], "live": live,
+                    "pc": sum(s[0] for s in speeds), "phone": sum(s[1] for s in speeds)}
+
+    def helpers(self):
+        """What the running downloads say: ({devices that help now}, status key, whether they look for devices),
+        or None if there is nothing to say."""
+        with self.lock:
+            snaps = [r.snap for r in self.jobs.values() if r.snap]
+        if not snaps:
+            return None
+        best = max(snaps, key=lambda s: (len(s.get("phones", ())), s.get("looking", False),
+                                         s.get("note") == "standby"))
+        return {d for s in snaps for d in s.get("phones", ())}, best.get("note", "standby"), best.get("looking", False)
+
+    def running(self):
+        """The downloads that are moving: [{"id", "title", "fraction", "speed", "left", "done", "size", "took", "stage"}]"""
+        with self.lock:
+            return [{"id": t["id"], "title": t["title"], "speed": sum(run.speed[:2]), "left": run.speed[2], "done": t["done"],
+                     "size": t["size"], "fraction": min(t["done"] / t["size"], 1) if t["size"] else None, "took": t["took"],
+                     "stage": run.stage()} for t in self.tasks if (run := self.jobs.get(t["id"]))]
+
+    def speeds(self):
+        """device -> bytes per second, everything together"""
+        with self.lock:
+            all = {}
+            for run in self.jobs.values():
+                for d, v in run.meter.devices.items():
+                    all[d] = all.get(d, 0) + v
+            return all
+
+    def moving(self):
+        """Is anything downloading, or about to?"""
+        with self.lock:
+            return any(t["status"] in ("waiting", "running") for t in self.tasks)
+
+    def paused(self):
+        with self.lock:
+            return any(t["status"] == "paused" for t in self.tasks)
+
+    def set_mode(self, mode):
+        """Whether other devices help, also for downloads that are running."""
+        with self.lock:
+            for run in self.jobs.values():
+                if run.job:
+                    run.job.mode = mode
+
+    def busy(self):
+        with self.lock:
+            return bool(self.unpacking) or any(t["status"] in ("waiting", "running") for t in self.tasks)
+
+    def _measure(self, t, run):
+        run.look()
+        s = run.snap
+        if s:
+            t["done"], t["size"] = max(s["done"], 0), s["total"] or t["size"]
+            # What each device brought is kept with the pieces themselves, so it is right even after a crash.
+            by = s.get("by")
+            if by is None:
+                by = {d: run.before[1].get(d, 0) + s["useful"].get(d, 0) for d in {*run.before[1], *s["useful"]}}
+            t["devices"] = {d: {**(core.about(d) if d in core._known else t["devices"].get(d) or core.about(d)), "bytes": n}
+                            for d, n in by.items() if n}
+            t["pc"] = by.get("pc", 0)
+            t["phone"] = sum(by.values()) - t["pc"]
+            t["missing"] = s.get("missing", 0)
+            t["took"] = run.before[0] + (run.ended_at or time.time()) - run.began
+
+    def _loop(self):
+        while not self.over.wait(0.4):
+            ended = []
+            with self.lock:
+                for id, run in list(self.jobs.items()):
+                    t = self._task(id)
+                    if t:
+                        self._measure(t, run)
+                    if not run.ended.is_set():
+                        continue
+                    del self.jobs[id]
+                    self.rev += 1
+                    if not t:
+                        continue
+                    t["status"], t["error"] = run.outcome()
+                    if t["status"] == "finished":
+                        t["ended"], t["paths"] = time.time(), [e.target for e in run.job.entries]
+                        t["done"] = t["size"] = t["size"] or t["done"]
+                        if len(t["paths"]) == 1:
+                            t["title"] = os.path.basename(t["paths"][0])
+                            if t["category"] != "models":
+                                _mark_from_web(t["paths"][0])
+                            if self.settings.get("unpack") == "on" and t["paths"][0].lower().endswith(".zip"):
+                                self.unpacking.add(id)
+                                threading.Thread(target=self._unpack, args=(t,), daemon=True).start()
+                    if t["status"] in ("finished", "error"):
+                        ended.append(dict(t))
+                for t in reversed(self.tasks):
+                    if len(self.jobs) >= int(self.settings["at_once"]):
+                        break
+                    if t["status"] == "waiting":
+                        t["status"] = "running"
+                        self.jobs[t["id"]] = _Running(self, dict(t))
+                        self.rev += 1
+                if not self.jobs:
+                    core.together = False       # everything is done: the next download decides anew
+                save = self._saved != self.rev or (self.jobs and time.time() - self._saved_at > 5)
+            if save:
+                self._save()
+            for t in ended:
+                self.on_end(t)
+
+
+    def _unpack(self, t):
+        folder = ""                     # stays empty when the archive is better opened by hand
+        try:
+            folder = after.unpack(t["paths"][0], self.over.is_set, _mark_from_web)
+        except (after.Unusable, OSError):
+            pass
+        finally:
+            with self.lock:
+                t["unpacked"] = None if self.over.is_set() and not folder else folder
+                self.unpacking.discard(t["id"])
+                self.rev += 1
+
+
+class _Running:
+    """A task that is being downloaded: reads the link again if needed, then runs core.Download."""
+
+    def __init__(self, manager, task):
+        self.manager, self.task = manager, task
+        self.job, self.error, self.snap, self.retry = None, None, None, None
+        self.meter, self.speed = core.Meter(), (0, 0, None)
+        self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
+        self.began, self.ended_at = time.time(), None
+        self.halt, self.ended = threading.Event(), threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        t = self.task
+        try:
+            sub, files = self.manager.found.get(t["link"]) or self.manager.look_up(t["link"], media=t.get("media", False))
+            by_name = {f.path: f for f in files}
+            if len(files) == len(t["names"]) == 1:
+                by_name = {t["names"][0]: files[0]}
+            if any(n not in by_name for n in t["names"]):
+                raise core.UserError("changed")
+            files = [by_name[n] for n in t["names"]]
+            f = files[0]
+            if getattr(f, "stream", False):
+                f.path = t["renamed"] or t["names"][0]
+                job = _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+            elif t["renamed"] or f.path != t["names"][0]:
+                files = [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag, f.ranges,
+                                         f.visitor, f.private)]
+            if not getattr(f, "stream", False):
+                job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+            if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
+                job.advisor.helping = True      # others helped before the pause, so they go on
+            if not self.halt.is_set():
+                self.job = job
+                job.start()
+                if self.halt.is_set():
+                    job.stop()
+                job.thread.join()
+        except core.UserError as e:
+            self.error = e
+        except Exception as e:      # never leave a task running for ever
+            self.error = core.UserError("unexpected", detail=f"{type(e).__name__}: {e}")
+        finally:
+            self.ended_at = time.time()
+            self.ended.set()
+
+    def stop(self):
+        self.halt.set()
+        if self.job:
+            self.job.stop()
+
+    def look(self):
+        if self.job:
+            self.snap = self.job.snapshot()
+            self.speed = self.meter.update(self.snap)
+            fail = self.snap.get("last_fail")
+            self.retry = {"key": fail.key, "values": fail.values} if fail and sum(self.speed[:2]) < 5e4 else None
+
+    def stage(self):
+        if self.halt.is_set():
+            return "pausing"
+        if not self.snap:
+            return "reading"
+        return "checking" if self.snap["stage"] == "checking" else "downloading"
+
+    def outcome(self):
+        error = self.error or (self.job.error if self.job else None)
+        if error:
+            return "error", {"key": error.key, "values": error.values}
+        return ("finished" if self.job and self.job.stage == "finished" else "paused"), None

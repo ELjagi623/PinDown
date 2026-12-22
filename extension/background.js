@@ -1,0 +1,199 @@
+// Hands the browser's downloads to PinDown. If PinDown is closed, says no, or cannot get the file,
+// the browser simply downloads it as always.
+importScripts("common.js");
+
+async function cookiesFor(urls, storeId) {
+  const all = new Map();
+  for (const url of urls) {
+    for (const c of await chrome.cookies.getAll({ url, ...(storeId && { storeId }) }).catch(() => [])) {
+      all.set([c.domain, c.path, c.name].join("\n"), {
+        name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure, hostOnly: c.hostOnly,
+      });
+    }
+  }
+  return [...all.values()];
+}
+
+/** Private windows have cookies of their own. */
+async function storeOf(tab) {
+  if (!tab?.incognito) return undefined;
+  return (await chrome.cookies.getAllCookieStores()).find((s) => s.tabIds.includes(tab.id))?.id;
+}
+
+async function send(url, more, tab) {
+  const finalUrl = more.finalUrl || url;
+  const cookies = await cookiesFor(new Set([url, finalUrl]), await storeOf(tab));
+  return ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl });
+}
+
+// ---- downloads the browser starts
+
+async function offer(item) {
+  const url = item.finalUrl || item.url;
+  if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId) return false;
+  const r = await rules(), size = Math.max(item.fileSize, item.totalBytes, 0);
+  if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6)) return false;
+  const name = (item.filename || "").split(/[\\/]/).pop();
+  const answer = await send(item.url, { finalUrl: item.finalUrl, name, size, referrer: item.referrer });
+  return !!answer?.take;
+}
+
+// The browser waits with the name (and "Save as") until suggest() is called, but keeps downloading meanwhile.
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  offer(item).catch(() => false).then(async (taken) => {
+    if (taken) {
+      await chrome.downloads.cancel(item.id).catch(() => {});
+      chrome.downloads.erase({ id: item.id });
+    }
+    suggest();
+  });
+  return true;
+});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: "link", title: chrome.i18n.getMessage("menu"), contexts: ["link", "image", "video", "audio"] });
+  ask("ping", {}, 3);
+  const { skip } = await rules();
+  if (skip.length) chrome.storage.local.set({ skip: [...new Set(skip.map(bare))] });
+  // Pages that are already open get the button without being loaded again.
+  for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"], discarded: false })) {
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["common.js", "media.js"] }).catch(() => {});
+  }
+});
+chrome.runtime.onStartup.addListener(() => { ask("ping", {}, 3); });
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  const url = info.linkUrl || info.srcUrl;
+  if (!/^https?:/i.test(url)) return;
+  const answer = await send(url, { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
+  if (answer || !tab) return;
+  chrome.action.setBadgeText({ text: "!", tabId: tab.id });           // PinDown is not open
+  setTimeout(() => badge(tab.id), 5000);
+});
+
+// ---- video and audio on pages: tell the page what its players load; media.js there does the rest
+
+const header = (d, name) => d.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value || "";
+
+chrome.webRequest.onResponseStarted.addListener((d) => {
+  if (d.tabId < 0) return;
+  if (d.type === "main_frame") {
+    if (d.documentLifecycle !== "prerender") changeCounts(d.tabId, () => ({}));
+    return;
+  }
+  if (d.statusCode !== 200 && d.statusCode !== 206) return;
+  let u;
+  try { u = new URL(d.url); } catch { return; }
+  if (YOUTUBE.test(u.hostname)) return;
+  const type = header(d, "content-type").toLowerCase();
+  const kind = /mpegurl/.test(type) || /\.m3u8$/i.test(u.pathname) ? "hls"
+    : /dash\+xml/.test(type) || /\.mpd$/i.test(u.pathname) ? "dash" : "file";
+  const size = Number(/\/(\d+)$/.exec(header(d, "content-range"))?.[1] || (d.statusCode === 200 && header(d, "content-length")) || 0);
+  if (kind === "file") {
+    if (/mp2t|iso\.segment/.test(type) || /\.(ts|m4s|m4f|cmf[vat]|aac)$/i.test(u.pathname)) return;      // pieces of a stream
+    // Players that load by script load pieces, except for whole, large files.
+    if (d.type !== "media" && !(d.statusCode === 200 && size > 8e6 && /^(video|audio)\//.test(type))) return;
+  }
+  chrome.tabs.sendMessage(d.tabId, { media: { url: d.url, kind, size, type } },
+    d.documentId ? { documentId: d.documentId } : { frameId: d.frameId }).catch(() => {});
+}, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "media", "xmlhttprequest", "other"] }, ["responseHeaders"]);
+
+// How many each frame of a tab has. The browser puts the background to sleep at any time, so this lies in its session storage.
+let turn = Promise.resolve();
+function changeCounts(tabId, change) {
+  turn = turn.then(async () => {
+    const key = "count" + tabId, old = (await chrome.storage.session.get(key))[key];
+    const now = change(old || {});
+    if (Object.keys(now).length) await chrome.storage.session.set({ [key]: now });
+    else if (old) await chrome.storage.session.remove(key);
+    if (old || Object.keys(now).length) await badge(tabId);
+  }).catch(() => {});
+}
+
+async function badge(tabId) {
+  const key = "count" + tabId, counts = (await chrome.storage.session.get(key))[key] || {};
+  const n = Object.values(counts).reduce((a, b) => a + b, 0);
+  try {                                                               // the tab may be gone
+    await chrome.action.setBadgeBackgroundColor({ color: "#0071e3", tabId });
+    await chrome.action.setBadgeTextColor({ color: "#ffffff", tabId });
+    await chrome.action.setBadgeText({ text: n ? String(n) : "", tabId });
+  } catch { /* closed */ }
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  turn = turn.then(() => chrome.storage.session.remove("count" + tabId)).catch(() => {});
+});
+
+/** The text of a playlist, for pages that may not read it themselves. Nothing else is handed out. */
+async function playlist(url) {
+  if (!/^https?:/i.test(url)) return "";
+  const r = await fetch(url, { credentials: "include", cache: "force-cache", signal: AbortSignal.timeout(8000) });
+  if (!r.ok || Number(r.headers.get("content-length")) > 4e6) return "";
+  const text = await r.text();
+  return /^\s*#EXTM3U/.test(text) || /^\s*(<\?xml|<!--|<MPD)/.test(text) && /<MPD\b/.test(text) ? text : "";
+}
+
+// ---- several files at once
+
+/** Lists of a Canvas course link to a page about the file. The address of that page says which file it is. */
+async function follow(url) {
+  try {
+    const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(10000) });
+    r.body?.cancel();
+    const m = /^(.*\/files\/\d+)(?:[/?#]|$)/.exec(r.url);
+    return m && m[1] + "/download?download_frd=1";
+  } catch { return null; }
+}
+
+async function batch(items, referrer, tab) {
+  let taken = 0;
+  const found = [];
+  for (const i of items) {
+    if (!/^https?:/i.test(i.url)) continue;
+    if (i.media) {
+      const answer = await send(i.url, { name: i.name, referrer: i.page || referrer, media: true, chosen: true }, tab);
+      if (!answer) return null;
+      taken += answer.take ? 1 : 0;
+      continue;
+    }
+    const url = i.follow ? await follow(i.url) : i.url;
+    if (url) found.push({ url, name: i.name });
+  }
+  const storeId = await storeOf(tab);
+  for (let i = 0; i < found.length; i += 100) {
+    const some = found.slice(i, i + 100);
+    const cookies = await cookiesFor(new Set(some.map((f) => f.url)), storeId);
+    const answer = await ask("batch", { items: some, referrer, agent: navigator.userAgent, cookies });
+    if (!answer) return taken ? { taken } : null;
+    taken += answer.taken || 0;
+  }
+  return { taken };
+}
+
+// ---- messages from media.js and the pop-up
+
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  const answer = (promise) => { promise.then(reply, () => reply(null)); return true; };
+  const tab = sender.tab;
+  if (m.do === "count" && tab) {
+    changeCounts(tab.id, (all) => {
+      const now = m.fresh ? {} : { ...all };
+      if (m.n) now[sender.documentId] = m.n; else delete now[sender.documentId];
+      return now;
+    });
+  } else if (m.do === "font") {
+    return answer(fetch("fonts/Inter.woff2").then((r) => r.arrayBuffer()).then((b) => {
+      let s = "";
+      for (const x of new Uint8Array(b)) s += String.fromCharCode(x);
+      return btoa(s);
+    }));
+  } else if (m.do === "playlist") {
+    return answer(playlist(m.url));
+  } else if (m.do === "media" && tab && /^https?:/i.test(m.url)) {
+    const title = m.name || fileName(tab.title || "", tab.url);       // a player in a frame often has no title
+    return answer(send(m.url, { name: title && title + m.ext, height: m.height || 0, referrer: sender.url, media: true, chosen: true }, tab));
+  } else if (m.do === "batch" && !sender.url?.startsWith("http")) {
+    return answer(chrome.tabs.get(m.tab).then((t) => batch(m.items, m.referrer, t)));
+  }
+});

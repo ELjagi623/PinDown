@@ -1,0 +1,69 @@
+// Shared by the background, the pop-up and the button on videos. `var`, because it may be put into a page twice.
+var PORTS = [47321, 47322, 47323];
+
+function post(port, action, data, seconds) {
+  return fetch(`http://127.0.0.1:${port}/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(seconds * 1000),
+  });
+}
+
+/** Which port PinDown listens on. All are tried at once: Windows needs two seconds to say that nobody is there. */
+async function findPort() {
+  const port = await Promise.any(PORTS.map(async (p) => {
+    const r = await post(p, "ping", {}, 4);
+    if ((await r.json()).app !== "PinDown") throw new Error();
+    return p;
+  })).catch(() => 0);
+  await chrome.storage.session.set({ port });
+  return port;
+}
+
+/** Ask PinDown. null: it is not open, or did not answer in time. */
+async function ask(action, data = {}, seconds = 28) {
+  const { port } = await chrome.storage.session.get("port");
+  for (const known of port ? [port, 0] : [0]) {
+    const p = known || await findPort();
+    if (!p) return null;
+    try {
+      const r = await post(p, action, data, seconds);
+      if (r.ok) return await r.json();
+      if (r.status === 500) return null;               // it tried and failed: asking again could take the file twice
+    } catch (e) {
+      if (e.name === "TimeoutError") return null;      // PinDown is there but busy: do not ask twice
+    }
+  }
+  return null;
+}
+
+// ---- rules
+
+var RULES = { on: true, mode: "except", skip: [], only: [], small: 0, button: true, quiet: [] };
+function rules() { return chrome.storage.local.get(RULES); }
+
+function bare(host) { return host.toLowerCase().replace(/^www\./, ""); }
+function site(url) { try { return bare(new URL(url).hostname); } catch { return ""; } }
+/** A listed site includes the sites below it: example.com also means files.example.com. */
+function covers(list, host) { return !!host && list.map(bare).some((h) => host === h || host.endsWith("." + h)); }
+/** hosts: the page, and where the file lies. */
+function allowed(r, hosts) {
+  return r.on && (r.mode === "only" ? hosts.some((h) => covers(r.only, h)) : !hosts.some((h) => covers(r.skip, h)));
+}
+
+// The Chrome Web Store does not allow extensions that download from YouTube.
+var YOUTUBE = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/i;
+
+// ---- names
+
+/** A page title as a file name: without message counters, the name of the site, and signs Windows does not allow. */
+function fileName(title, page = "", siteName = "") {
+  const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const names = [plain(siteName), ...site(page).split(".").slice(0, -1).map(plain)].filter((n) => n.length > 2);
+  let s = title.replace(/\s+/g, " ").replace(/^\(\d+\+?\)\s*/, "").trim();
+  for (;;) {
+    const m = /^(.+)(?:\s[-–—·•:]\s|\s?[|_]\s?)(.+)$/u.exec(s), last = m && plain(m[2]);
+    if (!m || !names.some((n) => n === last || last.length > 3 && n.startsWith(last) || last.startsWith(n) && last.length < n.length + 6)) break;
+    s = m[1].trim();
+  }
+  return s.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").slice(0, 120).replace(/[. ]+$/, "").trim();
+}

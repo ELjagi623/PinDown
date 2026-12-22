@@ -1,0 +1,685 @@
+"use strict";
+const NAV = ["all", "active", "finished"], TYPES = ["models", "programs", "documents", "compressed", "video", "music", "other"];
+let settings, tasks = [], live = {}, rev = 0, view = "all", chosen = null, offer = null, now = { devices: [], note: "searching" };
+const icon = (name) => `<svg><use href="#i-${name}"/></svg>`;
+const tone = (n) => `var(--d${n < 6 ? n : 1 + (n - 1) % 5})`;                // the colour of a device
+const called = (d) => d.name || t(d.kind === "pc" ? "computer" : "phone");
+const byId = (id) => tasks.find((x) => x.id === id);
+
+/* ---------- dial: 270 degrees, one piece per device ---------- */
+const R = 108, CX = 150, CY = 142, ARC = 1.5 * Math.PI * R;
+const LEVELS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];   // MB/s at the end of the scale
+const dial = { max: 10, shown: 10, roomySince: 0, parts: new Map(), frame: 0, before: 0 };
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const point = (f, r) => { const a = (135 + 270 * f) * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; };
+
+function drawScale() {
+  $("#scale").innerHTML = [0, 1, 2, 3, 4, 5].map((i) => {
+    const [x, y] = point(i / 5, R + 27);
+    return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}">${+(dial.max * i / 5).toFixed(1)}</text>`;
+  }).join("");
+}
+const TRACK = (() => { const [a, b] = point(0, R), [c, d] = point(1, R); return `M${a} ${b}A${R} ${R} 0 1 1 ${c} ${d}`; })();
+function drawDial() {
+  let all = 0;
+  for (const p of dial.parts.values()) {
+    all += p.now;
+    const f = Math.min(all / dial.shown, 1);
+    p.arc.style.strokeDasharray = `${f * ARC} 2000`;
+    p.arc.style.opacity = f < 0.004 || p.now < 0.02 ? 0 : 1;
+  }
+  $("#needle").setAttribute("transform", `rotate(${-135 + 270 * Math.min(all / dial.shown, 1)} ${CX} ${CY})`);
+  put($("#speed"), all >= 99.95 ? all.toFixed(0) : all.toFixed(1));
+  $("#speed").classList.toggle("long", all >= 9.95);          // leaves room for the needle
+}
+function step(at) {
+  const k = calm.matches ? 1 : 1 - Math.exp(-Math.min(at - dial.before, 100) / 320);
+  dial.before = at;
+  let moving = false;
+  for (const p of dial.parts.values()) {
+    const gap = p.goal - p.now;
+    if (Math.abs(gap) > 0.004) { p.now += gap * k; moving = true; } else p.now = p.goal;
+  }
+  const zoom = Math.log(dial.max / dial.shown);
+  if (Math.abs(zoom) > 0.002) { dial.shown *= Math.exp(zoom * k); moving = true; } else dial.shown = dial.max;
+  drawDial();
+  dial.frame = moving ? requestAnimationFrame(step) : 0;
+}
+/* The scale grows at once when the speed needs it, and shrinks only after 8 steady seconds. */
+function setDial(devices, fitNow) {
+  for (const p of dial.parts.values()) p.goal = 0;
+  for (const d of devices) {
+    let p = dial.parts.get(d.id);
+    if (!p) {
+      p = { now: 0, arc: document.createElementNS("http://www.w3.org/2000/svg", "path") };
+      p.arc.setAttribute("class", "arc");
+      p.arc.setAttribute("d", TRACK);
+      p.color = d.color;
+      dial.parts = new Map([...dial.parts, [d.id, p]].sort((a, b) => a[1].color - b[1].color));      // as in the list below
+      $("#arcs").replaceChildren(...[...dial.parts.values()].map((o) => o.arc).reverse());           // the first lies on top, so its round end covers the next
+    }
+    p.arc.style.stroke = tone(d.color);
+    p.goal = d.speed / 1e6;
+  }
+  const speed = devices.reduce((n, d) => n + d.speed / 1e6, 0), at = performance.now(), fit = (room) => LEVELS.find((m) => speed <= m * room) || LEVELS.at(-1);
+  let max = dial.max;
+  if (fitNow || fit(0.92) > max) max = fit(0.92);
+  else if (fit(0.75) < max && speed > 0.05) {
+    dial.roomySince ||= at;
+    if (at - dial.roomySince > 8000) max = fit(0.75);
+  } else dial.roomySince = 0;
+  if (max !== dial.max) { dial.max = max; dial.roomySince = 0; drawScale(); }
+  $("#dial").classList.toggle("still", speed < 0.005);
+  if (!dial.frame) { dial.before = at; dial.frame = requestAnimationFrame(step); }
+}
+
+let tested = null;
+function drawSpeed() {
+  const s = now.test, running = Object.keys(live).length > 0, others = now.devices.length > 1;
+  let status = "", lines;
+  if (s?.stage === "testing") {
+    tested = null;
+    setDial(now.devices);
+    status = t(s.step === "together" ? "test_together" : "test_alone");
+    lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t("standby")]);
+  } else if (tested && !running) {
+    const { alone, pc, phone } = tested, x = (pc + phone) / Math.max(alone, 1);
+    setDial(now.devices.map((d) => ({ ...d, speed: tested.devices[d.id] || 0 })), true);
+    status = x >= 1.15 ? t("faster", { x: x > 20 ? "20+" : x.toFixed(1) }) : t("no_gain");
+    lines = [["pc", 0, t("test_alone"), rate(alone)], ["together", 1, t("together"), rate(pc + phone)]];
+  } else {
+    tested = null;
+    setDial(now.devices);
+    if (running && others && ["no_gain", "no_ranges", "needs_login"].includes(now.note)) status = t(now.note);
+    lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
+    if (!others && settings.helpers !== "off") {
+      const short = /^(phone_|adb_|searching)/.test(now.note);      // the others are whole sentences
+      lines.push(["none", -1, t("phone"), t(short ? now.note : "phone_none")]);
+      if (!short && running) status = t(now.note);
+    }
+  }
+  put($("#status"), status);
+  drawDevices(lines);
+  $("#test").hidden = s?.stage !== "testing" && (!others || running);
+  put($("#test"), t(s?.stage === "testing" ? "stop" : "speed_test"));
+}
+/* The side bar fades out where more entries follow below. */
+function fadeNav() { const n = $("nav"); n.classList.toggle("more", n.scrollHeight - n.scrollTop - n.clientHeight > 6); }
+$("nav").onscroll = fadeNav;
+addEventListener("resize", fadeNav);
+function drawDevices(lines) {
+  const box = $("#devices");
+  lines.forEach(([id, color, name, value], i) => {
+    let row = box.children[i];
+    if (!row) { row = document.createElement("div"); row.innerHTML = "<dt><i></i><span></span></dt><dd></dd>"; box.append(row); }
+    if (row.dataset.id !== id) row.dataset.id = id;
+    $("i", row).style.background = color < 0 ? "var(--track)" : tone(color);
+    put($("span", row), name);
+    row.title = name;
+    put($("dd", row), value);
+    $("dd", row).classList.toggle("word", !/\d/.test(value));
+  });
+  while (box.children.length > lines.length) box.lastChild.remove();
+  fadeNav();
+  box.classList.toggle("many", lines.length > 4);
+}
+
+/* ---------- list ---------- */
+const shownIn = {
+  all: () => true, active: (x) => x.status !== "finished", finished: (x) => x.status === "finished",
+};
+const matches = (x, v) => (shownIn[v] || ((y) => y.category === v))(x);
+const visible = () => {
+  const q = $("#search").value.trim().toLowerCase();
+  return tasks.filter((x) => matches(x, view) && (!q || x.title.toLowerCase().includes(q)));
+};
+function when(seconds) {
+  const d = new Date(seconds * 1000), today = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const ago = Math.round((day(today) - day(d)) / 864e5), loc = lang === "zh" ? "zh-CN" : "en-US";
+  if (ago < 2) return `${t(ago ? "yesterday" : "today")} ${d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+  return d.toLocaleDateString(loc, { month: "short", day: "numeric", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
+}
+function describe(x) {
+  const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
+  if (x.status === "finished") return [size(x.size), when(x.ended), x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
+  if (x.status === "error") return [problem(x.error)];
+  if (x.status === "paused") return [t("paused"), part];
+  if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
+  if (l.stage === "reading") return [t("reading")];
+  if (l.stage !== "downloading") return [t(l.stage), part];
+  if (l.retry) return [problem(l.retry), part];
+  return [part, rate(l.pc + l.phone), l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
+}
+const rows = new Map();
+function makeRow(x) {
+  const li = document.createElement("li");
+  li.tabIndex = -1;
+  li.dataset.id = x.id;
+  li.innerHTML = `<span class="tile">${icon(x.category)}</span><div class="grow"><p class="title"></p>
+    <div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
+    <button class="icon main"></button><button class="icon more">${icon("more")}</button>`;
+  return li;
+}
+function updateRow(x) {
+  const li = rows.get(x.id), l = live[x.id], done = l?.done ?? x.done, total = l?.size || x.size;
+  if (!li) return;
+  const f = total ? Math.min(done / total, 1) : 0, action = x.status === "finished" ? "folder" : ["paused", "error"].includes(x.status) ? "play" : "pause";
+  li.dataset.status = x.status;
+  put($(".title", li), x.title);
+  $(".title", li).title = x.title;
+  put($(".meta", li), describe(x).filter(Boolean).join("  ·  "));
+  $(".bar i", li).style.transform = `translateX(${(f - 1) * 100}%)`;
+  put($(".percent", li), x.status === "finished" || !total ? "" : Math.floor(f * 100) + "%");
+  const button = $(".main", li);
+  if (button.dataset.action !== action) {
+    button.dataset.action = action;
+    button.innerHTML = icon(action);
+  }
+  button.title = t({ folder: "show_folder", play: "resume", pause: "pause" }[action]);
+  button.setAttribute("aria-label", button.title);
+  $(".more", li).setAttribute("aria-label", t("more"));
+}
+function drawList() {
+  const show = visible(), list = $("#list"), fresh = rows.size > 0;
+  const keep = new Set(show.map((x) => x.id));
+  for (const [id, li] of rows) if (!keep.has(id)) { li.remove(); rows.delete(id); }
+  show.forEach((x, i) => {
+    let li = rows.get(x.id);
+    if (!li) { rows.set(x.id, li = makeRow(x)); if (fresh && Date.now() / 1000 - x.added < 2) li.classList.add("fresh"); }
+    if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+    li.setAttribute("aria-selected", x.id === chosen);
+    updateRow(x);
+  });
+  $("#empty").hidden = show.length > 0;
+  put($("#empty p"), t(tasks.length ? "nothing_here" : "empty"));
+  for (const b of $$("nav button")) {
+    const n = tasks.filter((x) => matches(x, b.dataset.view)).length;
+    put($("small", b), n ? String(n) : "");
+    b.setAttribute("aria-current", b.dataset.view === view);
+  }
+  put($("#heading"), t(view));
+  $("#clear").hidden = view !== "finished" || !show.length;
+  const moving = tasks.some((x) => ["waiting", "running"].includes(x.status)), stopped = tasks.some((x) => ["paused", "error"].includes(x.status));
+  $("#all-toggle").hidden = view === "finished" || !(moving || stopped) || tasks.filter((x) => x.status !== "finished").length < 2;
+  $("#all-toggle").dataset.action = moving ? "pause" : "resume";
+  put($("#all-toggle"), t(moving ? "pause_all" : "resume_all"));
+}
+function choose(id, focus) {
+  chosen = id;
+  for (const [key, li] of rows) li.setAttribute("aria-selected", key === id);
+  if (focus) {
+    const li = rows.get(id), box = $(".list");
+    li?.focus({ preventScroll: true });
+    if (li) box.scrollTop = Math.min(li.offsetTop - 8, Math.max(box.scrollTop, li.offsetTop + li.offsetHeight + 8 - box.clientHeight));
+  }
+}
+
+async function poll() {
+  const s = await api.state(rev);
+  if (s.tasks) { tasks = s.tasks; rev = s.rev; }
+  live = s.live;
+  if (now.test?.stage === "testing" && s.test?.stage !== "testing") {
+    if (s.test?.result) tested = s.test.result;
+    if (s.test?.error) toast(problem(s.test.error));
+  }
+  now = s;
+  drawEnding(s.ending);
+  if (document.activeElement !== $("#when-done")) $("#when-done").value = s.then;
+  if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
+  drawSpeed();
+  if (JSON.stringify(offer) !== JSON.stringify(s.offer)) { offer = s.offer; drawOffer(); }
+  setTimeout(poll, 500);
+}
+
+/* The warning before the computer sleeps or shuts down. */
+function drawEnding(e) {
+  const d = $("#ending");
+  if (!e) { if (d.open) closeSheet(d); return; }
+  put($("h2", d), t(`ending_${e.what}`));
+  put($("p", d), t("ending_note", { n: e.left }));
+  if (!d.open) d.showModal();
+}
+$("#ending-stop").onclick = () => { api.when_done("nothing"); closeSheet($("#ending")); };
+
+let toastTimer = 0;
+function toast(message) {
+  put($("#toast"), message);
+  $("#toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("#toast").classList.remove("on"), 4000);
+}
+async function act(promise) {
+  const r = await promise;
+  if (r?.error) toast(problem(r.error));
+}
+function mainAction(x) {
+  if (x.status === "finished") act(api.show_file(x.id));
+  else if (["paused", "error"].includes(x.status)) api.resume(x.id);
+  else api.pause(x.id);
+}
+function openItem(x) { if (x.status === "finished") act(x.names.length > 1 ? api.show_file(x.id) : api.open_file(x.id)); else details(x); }
+
+$("#list").onclick = (e) => {
+  const li = e.target.closest("li"), x = li && byId(li.dataset.id);
+  if (!x) return;
+  choose(x.id);
+  if (e.target.closest(".main")) mainAction(x);
+  else if (e.target.closest(".more")) { const r = e.target.closest(".more").getBoundingClientRect(); openMenu(x, r.right, r.bottom + 4, true); }
+};
+$("#list").ondblclick = (e) => { const li = e.target.closest("li"); if (li && !e.target.closest("button")) openItem(byId(li.dataset.id)); };
+$("#list").oncontextmenu = (e) => { e.preventDefault(); const li = e.target.closest("li"); if (li) { choose(li.dataset.id); openMenu(byId(li.dataset.id), e.clientX, e.clientY); } };
+$(".list").onclick = (e) => { if (e.target === $(".list") || e.target === $("#list")) choose(null); };
+
+/* ---------- menu ---------- */
+function openMenu(x, left, top, alignRight) {
+  const finished = x.status === "finished", stopped = ["paused", "error"].includes(x.status), items = [];
+  if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
+  if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
+  else items.push(stopped ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
+  items.push(["details", () => details(x)], ["copy_link", () => copyLink(x.link)]);
+  if (stopped) items.push(["new_link", () => openNew("", x)]);
+  if (finished) items.push(["again", () => openNew(x.link)]);
+  items.push(null, ["remove", () => api.remove(x.id)]);
+  if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), true]);
+  const menu = $("#menu");
+  menu.replaceChildren(...items.map((it) => {
+    if (!it) return document.createElement("hr");
+    const b = document.createElement("button");
+    b.setAttribute("role", "menuitem");
+    b.textContent = t(it[0]);
+    if (it[2]) b.className = "danger";
+    b.onclick = () => { closeMenu(); it[1](); };
+    return b;
+  }));
+  menu.hidden = false;
+  const { offsetWidth: w, offsetHeight: h } = menu;
+  menu.style.left = Math.max(8, Math.min(alignRight ? left - w : left, innerWidth - w - 8)) + "px";
+  menu.style.top = (top + h + 8 > innerHeight ? Math.max(8, top - h - (alignRight ? 40 : 0)) : top) + "px";
+  $("button", menu).focus();
+}
+function closeMenu() { $("#menu").hidden = true; }
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#menu")) closeMenu(); }, true);
+addEventListener("blur", closeMenu);
+function copyLink(link) {
+  const box = document.createElement("textarea");
+  box.value = link;
+  document.body.append(box);
+  box.select();
+  api.own_copy(link);
+  document.execCommand("copy");
+  box.remove();
+  toast(t("link_copied"));
+}
+function details(x) {
+  const l = live[x.id], took = l?.took ?? x.took, brought = l?.brought ?? x.devices ?? {}, by = new Map();
+  for (const [id, d] of Object.entries(brought)) {         // a phone that changed its way in the middle is still one phone
+    const same = by.get(d.color + d.name);
+    if (same) same.bytes += d.bytes; else by.set(d.color + d.name, { id, ...d });
+  }
+  let parts = [...by.values()].sort((a, b) => a.color - b.color);
+  if (!parts.length) parts = [{ kind: "pc", color: 0, bytes: l?.from_pc ?? x.pc }, { kind: "usb", color: 1, bytes: l?.from_phone ?? x.phone }].filter((d) => d.bytes);
+  const all = parts.reduce((n, d) => n + d.bytes, 0);
+  $("#details h2").textContent = x.title;
+  const facts = [["state", describe(x).filter(Boolean).join("  ·  ")], ["save_to", x.folder], ["link_label", x.link],
+    took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)]];
+  $("#details dl").replaceChildren(...facts.filter(Boolean).flatMap(([k, v]) => {
+    const a = document.createElement("dt"), b = document.createElement("dd");
+    a.textContent = t(k); b.textContent = v;
+    return [a, b];
+  }));
+  $("#shares").hidden = !all;
+  $("#shares div").replaceChildren(...parts.map((d) => {
+    const i = document.createElement("i");
+    i.style.background = tone(d.color); i.style.flexGrow = d.bytes / all;
+    return i;
+  }));
+  $("#shares ul").replaceChildren(...parts.map((d) => deviceLine(d, size(d.bytes))));
+  if (!$("#details").open) $("#details").showModal();
+}
+function deviceLine(d, note) {
+  const li = document.createElement("li");
+  li.innerHTML = "<i></i><span></span><small></small>";
+  $("i", li).style.background = d.color < 0 ? "var(--track)" : tone(d.color);
+  $("span", li).textContent = called(d);
+  $("small", li).textContent = note;
+  return li;
+}
+
+/* ---------- a copied link ---------- */
+function drawOffer() {
+  const box = $("#offer");
+  box.classList.toggle("on", !!offer);
+  if (!offer) return;
+  $(".mark", box).dataset.state = offer.state;
+  put($("span", box), offer.state === "ok" ? offer.title : offer.state === "busy" ? t("check_link") : problem(offer.error));
+  put($("small", box), offer.state === "ok" ? contents(offer) : offer.state === "bad" ? offer.link : "");
+  $("#offer-take").hidden = $("#offer-options").hidden = offer.state !== "ok";
+}
+$("#offer-close").onclick = () => api.dismiss_offer();
+$("#offer-options").onclick = () => { openNew(offer.link); api.dismiss_offer(); };
+$("#offer-take").onclick = async () => {
+  if (offer.variants) { $("#offer-options").click(); return; }
+  added(await api.add(offer.link, null, null, null, null));
+  api.dismiss_offer();
+};
+function added(r) {
+  if (r.error) { toast(problem(r.error)); return; }
+  if (!["all", "active"].includes(view)) view = "all";
+  $("#search").value = "";
+  chosen = r.id;
+  rev = 0;
+}
+
+/* ---------- new download ---------- */
+let check = { link: "" }, typing = 0, folder = null, relink = null;
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^(www\.)?(huggingface\.co|hf\.co)\/[^/\s]+\/\S+/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v);
+function openNew(link = "", replace = null) {
+  relink = replace;
+  $("#new-title").textContent = t(replace ? "new_link" : "new_download");
+  $("#take").textContent = t(replace ? "resume" : "download");
+  useLink(link);
+  if (!$("#new").open) $("#new").showModal();
+  $("#link").focus();
+}
+window.openNew = openNew;
+function forget() { clearTimeout(typing); check = { link: "" }; folder = null; drawCheck(); }
+function useLink(value) {
+  forget();
+  $("#link").value = value;
+  if (checkable(value.trim())) inspect(value.trim());
+}
+function inspect(value) {
+  if (check.link === value && check.state !== "bad") return check.promise;
+  const mine = check = { link: value, state: "busy" };
+  drawCheck();
+  mine.promise = api.look_up(value).then((r) => {
+    Object.assign(mine, r, { state: r.error ? "bad" : "ok" });
+    if (check === mine) drawCheck();
+  });
+  return mine.promise;
+}
+function drawCheck() {
+  const box = $("#verdict"), ok = check.state === "ok";
+  $("#choices").classList.toggle("on", ok && !relink);
+  $("#take").disabled = check.state === "busy" || check.state === "bad";
+  if (!check.state) { delete box.dataset.state; return; }
+  box.dataset.state = $(".mark", box).dataset.state = check.state;
+  put($("span", box), check.state === "busy" ? t("check_link") : ok ? check.title : problem(check.error));
+  put($("small", box), ok ? contents(check) : "");
+  if (!ok) return;
+  const many = check.files.length > 1;
+  $("#picker").hidden = !many;
+  $("#name-line").hidden = many;
+  $("#name").value = many ? "" : check.files[0].name;
+  $("#category").value = check.category;
+  const s = check.stream, named = (o) => o.label === "audio" ? t("audio") : o.label;
+  $("#quality-line").hidden = !(s?.qualities.length > 1);
+  $("#sound-line").hidden = !(s?.languages.length > 1);
+  $("#quality").replaceChildren(...(s?.qualities || []).map((q) => new Option(named(q) + (q.size > 0 ? comma() + about(q.size, true) : ""), q.key, false, q.key === s.quality)));
+  $("#sound").replaceChildren(...(s?.languages || []).map((l) => { const key = l.key ?? l; return new Option(l.label ?? l, key, false, key === s.language); }));
+  $("#new-folder").textContent = check.folder;
+  const order = check.files.map((f, i) => [f, i]);
+  if (check.variants) order.sort(([a], [b]) => /\.gguf$/i.test(b.name) - /\.gguf$/i.test(a.name));
+  $("#picker ul").replaceChildren(...(many ? order : []).map(([f, i]) => {
+    const li = document.createElement("li"), label = document.createElement("label"), input = document.createElement("input");
+    const name = document.createElement("span"), small = document.createElement("small");
+    input.type = "checkbox"; input.value = i; input.checked = !check.variants;
+    name.textContent = f.name; small.textContent = size(f.size);
+    label.append(input, name, small); li.append(label);
+    return li;
+  }));
+  count();
+}
+const boxes = () => $$("#picker input");
+function count() {
+  if (!check.files || check.files.length < 2) return;
+  const on = boxes().filter((b) => b.checked).map((b) => check.files[b.value]);
+  put($("#picked"), !on.length && check.variants ? t("choose_version") : t("selected", { n: on.length, size: size(on.reduce((n, f) => n + f.size, 0)) }));
+  put($("#toggle-all"), t(on.length === check.files.length ? "none" : "select_all"));
+  $("#take").disabled = !on.length;
+}
+$("#picker ul").onchange = count;
+$("#toggle-all").onclick = () => { const on = boxes().some((b) => !b.checked); boxes().forEach((b) => { b.checked = on; }); count(); };
+$("#link").oninput = () => {
+  forget();
+  const value = $("#link").value.trim();
+  if (checkable(value)) typing = setTimeout(inspect, 700, value);
+};
+$("#paste").onclick = async () => { useLink(await api.paste()); $("#link").focus(); };
+$("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
+$("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
+$("#new-change").onclick = async () => { const p = await api.pick_folder($("#new-folder").textContent); if (p) { folder = p; $("#new-folder").textContent = p; } };
+$("#link-form").onsubmit = (e) => { e.preventDefault(); $("#take").click(); };
+$("#name").onkeydown = (e) => { if (e.key === "Enter") $("#take").click(); };
+$("#take").onclick = async () => {
+  const value = $("#link").value.trim();
+  if (!value) { $("#link").focus(); return; }
+  clearTimeout(typing);
+  if (check.state !== "ok") {
+    await inspect(value);
+    if (check.state === "ok" && check.files.length > 1 && !relink) return;     // let the user choose first
+  }
+  if (check.state !== "ok") return;
+  if (relink) {
+    const r = await api.relink(relink.id, value);
+    if (r?.error) { toast(problem(r.error)); return; }
+  } else {
+    const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0];
+    added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, folder,
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [])));
+  }
+  closeSheet($("#new"));
+};
+$("#add").onclick = () => openNew(offer?.state === "ok" ? offer.link : "");
+
+/* ---------- sheets: leave the way they came ---------- */
+function closeSheet(d) {
+  if (!d.open || d.classList.contains("leaving")) return;
+  if (d.id === "pair") endPairing();
+  d.classList.add("leaving");
+  setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
+}
+for (const b of $$("[data-close]")) b.onclick = () => closeSheet(b.closest("dialog"));
+for (const d of $$("dialog")) {
+  const outside = (e) => { const r = d.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  let pressed = false;
+  d.onpointerdown = (e) => { pressed = outside(e); };
+  d.onclick = (e) => { if (pressed && e.target === d && outside(e)) closeSheet(d); };
+  d.oncancel = (e) => { e.preventDefault(); closeSheet(d); };      // Esc
+}
+
+/* ---------- settings and words ---------- */
+function translate() {
+  document.documentElement.lang = lang;
+  for (const e of $$("[data-text]")) e.textContent = t(e.dataset.text);
+  for (const e of $$("[data-label]")) { e.title = t(e.dataset.label); e.setAttribute("aria-label", e.title); }
+  for (const e of $$("[data-hint]")) { e.placeholder = t(e.dataset.hint); e.setAttribute("aria-label", e.placeholder); }
+  for (const b of $$("nav button")) put($("span", b), t(b.dataset.view));
+  for (const o of $$("#category option")) o.textContent = t(o.value);
+  $("#folder").textContent = settings.folder;
+  $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
+  $("#extension-note").textContent = t(settings.browser_seen === "on" ? "connected" : "extension_note");
+  drawList(); drawSpeed(); drawOffer();
+}
+$("#open-settings").onclick = async () => {
+  settings.browser_seen = (await api.boot()).settings.browser_seen;
+  translate();
+  drawKnown(await api.pairing());
+  $("#settings").showModal();
+};
+/* Pages of a sheet: the sheet is as high as its highest page, so nothing jumps. */
+for (const r of $$("[name=page], [name=system]")) r.onchange = () => showPage(r);
+function showPage(r) {
+  const d = r.closest("dialog");
+  byCable = false;
+  turnTo(d, r.value);
+  if (d.id === "pair") startPairing();
+}
+function turnTo(d, page) {
+  const old = d.offsetHeight;
+  for (const p of $$("[data-page]", d)) p.classList.toggle("on", p.dataset.page === page);
+  if (d.open && old !== d.offsetHeight && !calm.matches)
+    d.animate([{ height: old + "px" }, { height: d.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
+}
+$("#show-extension").onclick = () => api.show_extension();
+for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawKnown(await api.pairing()); };
+for (const r of $$("[name=at_once]")) r.onchange = () => api.set("at_once", r.value);
+for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.value; api.set("helpers", r.value); translate(); };
+$("#when-done").onchange = (e) => api.when_done(e.target.value);
+for (const c of $$("[data-setting]")) c.onchange = () => api.set(c.dataset.setting, c.checked ? "on" : "off");
+$("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };
+
+/* ---------- devices ---------- */
+function drawKnown(p) {
+  settings.adb = p.adb;
+  put($("#known-note"), p.known.length ? "" : t("none_yet"));
+  $("#air-line").hidden = p.air === null;
+  $("#air-switch").checked = !!p.air;
+  $("#known").replaceChildren(...p.known.map((d) => {
+    const li = deviceLine({ ...d, color: d.here ? d.color : -1 }, t(d.here ? "phone_ready" : "away"));
+    if (!d.own) return li;
+    const b = document.createElement("button");
+    b.className = "icon"; b.innerHTML = icon("close"); b.title = t("remove_device"); b.setAttribute("aria-label", b.title);
+    b.onclick = async () => { await api.forget(d.id); drawKnown(await api.pairing()); };
+    li.append(b);
+    return li;
+  }));
+}
+$("#air-switch").onchange = (e) => api.set_air(e.target.checked);
+let pairing = 0, cable = null, before = null, way = 0, byCable = false;      // byCable: an iPhone without the code
+$("#devices").onclick = (e) => { if (e.target.closest("[data-id=none]")) $("#add-device").click(); };
+$("#add-device").onclick = () => {
+  before = null; way = 0;
+  $("#pair").showModal();
+  showPage($("[name=system]:checked"));
+};
+$("#qr-next").onclick = () => { way++; startPairing(); };
+const system = () => byCable ? "cable" : $("[name=system]:checked").value;
+$("#use-cable").onclick = $("#use-code").onclick = (e) => {
+  byCable = e.currentTarget.id === "use-cable";
+  turnTo($("#pair"), system());
+  $(byCable ? "#use-code" : "#use-cable").focus({ focusVisible: false });
+  startPairing();
+};
+/* Ticks what is done and lights up what comes next. */
+function tick(all, finished) {
+  const next = all.find((s) => !finished.includes(s));
+  all.forEach((s, i) => {
+    const li = $(`[data-step=${s}]`), done = finished.includes(s), state = done ? "done" : s === next ? "now" : "";
+    if (li.className !== state || !$("i", li).firstChild) { li.className = state; $("i", li).innerHTML = done ? icon("check") : i + 1; }
+  });
+}
+function drawSteps(p) {
+  tick(["app", "trust", "inspector", "wifi", "page"], p.done);
+  // Words only for what the steps don't say.
+  put($("#ios-note"), p.name ? p.name + comma() + t(p.note) : ["searching", "ios_away", "ios_network", "ios_again"].includes(p.note) ? t(p.note) : "");
+}
+async function startPairing() {
+  clearTimeout(pairing);
+  if (system() === "web") {
+    const j = await api.join(way);
+    if (system() !== "web" || !$("#pair").open) { api.join_end(); return; }
+    $("#qr").innerHTML = j.svg || "";
+    $("#qr").hidden = !j.svg;
+    $("#qr-next").hidden = !(j.ways > 1);
+    put($("#qr-note"), j.svg ? t("scan") : t(j.note || "unavailable"));
+  } else await api.join_end();
+  if (byCable && !$("#cable-qr svg")) $("#cable-qr").innerHTML = await api.cable_code();
+  followPairing();
+}
+async function followPairing() {
+  clearTimeout(pairing);
+  if (!$("#pair").open) return;
+  const p = await api.pairing(system()), ids = p.known.filter((d) => d.own).map((d) => d.id);
+  settings.adb = p.adb;
+  if (p.joining?.note && $("#qr svg")) put($("#qr-note"), text[lang][p.joining.note] ? t(p.joining.note) : t("scan"));
+  $("#air").hidden = !p.code;
+  put($("#code"), p.code);
+  $("#use-cable").hidden = !p.ios;
+  if (p.ios) drawSteps(p.ios);
+  cable = p.cable.find((c) => c.note !== "phone_unauthorized") || p.cable[0];
+  tick(["debug", "allow", "net"], !cable ? [] : cable.note === "phone_unauthorized" ? ["debug"] : cable.note === "phone_no_wifi" ? ["debug", "allow"] : ["debug", "allow", "net"]);
+  const button = $("#cable-do"), name = cable && called({ name: cable.name });
+  if (!button.disabled) {
+    button.hidden = p.adb && (!cable || cable.app || cable.note === "phone_unauthorized");
+    put(button, t(p.adb ? "put_app" : "install"));
+    put($("#cable-note"), !p.adb ? t("install_note") : !cable ? t("phone_none") : cable.note === "phone_unauthorized" ? t(cable.note) : cable.app ? name + comma() + t(cable.note) : t("app_note", { name }));
+  }
+  if (before && ids.some((i) => !before.includes(i))) toast(t("connected"));
+  before = ids;
+  drawKnown(p);
+  pairing = setTimeout(followPairing, 1200);
+}
+function endPairing() { clearTimeout(pairing); api.join_end(); }
+$("#cable-do").onclick = async (e) => {
+  const b = e.target;
+  b.disabled = true;
+  const r = settings.adb ? await api.put_app(cable.serial) : await api.install_adb();
+  b.disabled = false;
+  if (r.error) toast(problem(r.error));
+  followPairing();
+};
+window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").value = ""; drawList(); choose(id, true); };
+window.askToQuit = () => { if (!$("#quit").open) $("#quit").showModal(); };
+$("#quit-now").onclick = () => api.quit();
+
+$("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; $(".list").scrollTop = 0; drawList(); } };
+$("#search").oninput = drawList;
+$("#clear").onclick = () => api.clear_finished();
+$("#all-toggle").onclick = (e) => e.target.dataset.action === "pause" ? api.pause(null) : api.resume(null);
+$("#test").onclick = () => now.test?.stage === "testing" ? api.stop_test() : api.test();
+
+/* ---------- keyboard, drag and drop ---------- */
+addEventListener("keydown", (e) => {
+  const key = e.key.toLowerCase(), menu = $("#menu");
+  if (!menu.hidden) {
+    const all = $$("button", menu), i = all.indexOf(document.activeElement);
+    if (key === "escape") closeMenu();
+    else if (key === "arrowdown") all[(i + 1) % all.length].focus();
+    else if (key === "arrowup") all[(i - 1 + all.length) % all.length].focus();
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if ($("dialog[open]")) return;
+  if ((e.ctrlKey || e.metaKey) && key === "n") { e.preventDefault(); openNew(); return; }
+  if ((e.ctrlKey || e.metaKey) && key === "f") { e.preventDefault(); $("#search").focus(); return; }
+  if (e.target.closest("input")) return;
+  if ((e.ctrlKey || e.metaKey) && key === "v") { e.preventDefault(); openNew(); $("#paste").click(); return; }
+  const list = visible(), i = list.findIndex((x) => x.id === chosen), x = list[i];
+  if (key === "arrowdown" || key === "arrowup") {
+    const next = list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + (key === "arrowdown" ? 1 : -1)))];
+    if (next) choose(next.id, true);
+    e.preventDefault();
+  } else if (x && !e.target.closest("button")) {
+    if (key === "enter") openItem(x);
+    else if (key === "delete") api.remove(x.id);
+    else if (key === " " && x.status !== "finished") mainAction(x);
+    else return;
+    e.preventDefault();
+  }
+});
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => {
+  e.preventDefault();
+  const link = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain")).split(/\s/)[0];
+  if (link) openNew(link);
+});
+
+whenReady(async () => {
+  api = window.pywebview.api;
+  const b = await api.boot();
+  text = b.text;
+  settings = { ...b.settings, adb: b.adb, windows: b.windows };
+  lang = settings.language;
+  $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
+  $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
+  $(`[name=language][value=${lang}]`).checked = true;
+  ($(`[name=at_once][value="${settings.at_once}"]`) || $("[name=at_once][value='3']")).checked = true;
+  $(`[name=helpers][value=${settings.helpers}]`).checked = true;
+  for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
+  for (const r of $$("[name=page]:checked, [name=system]:checked")) for (const p of $$("[data-page]", r.closest("dialog"))) p.classList.toggle("on", p.dataset.page === r.value);
+  $("#background-line").hidden = $("#ball-line").hidden = !b.windows;
+  $(".track").setAttribute("d", TRACK);
+  drawScale(); drawDial(); translate(); poll();
+});

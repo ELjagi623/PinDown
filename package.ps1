@@ -1,0 +1,19 @@
+# Builds everything for a release into <Out>\<version>: installer, portable zip, Android app, source.
+# Needs Inno Setup, the Android SDK (ANDROID_HOME) and a JDK (JAVA_HOME). Commit first: the source is taken from the last commit.
+param([string]$Out = "release")
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+$version = [regex]::Match((Get-Content app\__init__.py -Raw), '"([\d.]+)"').Groups[1].Value
+$folder = New-Item -ItemType Directory -Force "$Out\$version" | ForEach-Object FullName
+$iscc = @("$env:ProgramFiles\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup not found." }
+& native\build.ps1; if ($LASTEXITCODE) { throw "native" }
+& android\build.ps1; if ($LASTEXITCODE) { throw "android" }
+Set-Location $PSScriptRoot
+& .\build.ps1 -Dist build\package -Work build\work; if ($LASTEXITCODE) { throw "build" }
+Copy-Item app\native\PinDown.apk "$folder\PinDown-$version-android.apk" -Force
+& $iscc /Qp "/DVersion=$version" "/DSource=$PSScriptRoot\build\package\PinDown" "/DOut=$folder" installer.iss; if ($LASTEXITCODE) { throw "installer" }
+Remove-Item "$folder\PinDown-$version-portable.zip" -ErrorAction SilentlyContinue
+tar -a -c -f "$folder\PinDown-$version-portable.zip" -C build\package PinDown; if ($LASTEXITCODE) { throw "zip" }
+git archive --format=zip "--prefix=PinDown-$version/" -o "$folder\PinDown-$version-source.zip" HEAD; if ($LASTEXITCODE) { throw "source" }
+Get-ChildItem $folder | ForEach-Object { "{0,10:N1} MB  {1}" -f ($_.Length / 1MB), $_.Name }
