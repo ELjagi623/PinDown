@@ -1,10 +1,7 @@
 # Builds and tests the iPhone app on GitHub's Macs, also together with the real program.
 name: iPhone
 on:
-  push:
-    branches: [devices, main]
-    paths: ["ios/**", "app/peers.py", "app/core.py", "tests/with_apple.py", ".github/workflows/iphone.yml"]
-  workflow_dispatch:
+  workflow_dispatch:                 # only by hand: the iPhone app is complete and not developed further at the moment
 permissions:
   contents: read
 concurrency:
@@ -13,7 +10,7 @@ concurrency:
 
 jobs:
   iphone:
-    runs-on: macos-15-intel          # the others are often not available for a long time
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +25,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/x.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip      # brew builds it for minutes
           unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP"
           cd ios && "$RUNNER_TEMP/xcodegen/bin/xcodegen"
-          xcodebuild build -project PinDown.xcodeproj -scheme PinDown -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath build ONLY_ACTIVE_ARCH=NO ARCHS=x86_64 -quiet
+          xcodebuild build -project PinDown.xcodeproj -scheme PinDown -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath build ONLY_ACTIVE_ARCH=NO ARCHS=arm64 -quiet
       - name: Start an iPhone
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")

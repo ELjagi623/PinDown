@@ -1,4 +1,4 @@
-# Builds and tests PinDown for the Mac on GitHub's Macs.
+# Builds and tests PinDown for Macs with Apple silicon on GitHub's Macs. If no Mac is free within 15 minutes, GitHub cancels it: run it again.
 name: Mac
 on:
   push:
@@ -12,35 +12,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
-    runs-on: macos-15-intel          # the others are often not available for a long time
-    timeout-minutes: 40
+  mac:
+    runs-on: macos-15                # Apple silicon, the only kind of Mac that is supported
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - run: pip install -q -r requirements.txt pillow
-      - run: python -u tests/all.py
-
-  app:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { mac: macos-15-intel, chip: intel }
-          - { mac: macos-15, chip: apple-silicon }
-    runs-on: ${{ matrix.mac }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.13" }
-      - run: pip install -q -r requirements.txt pillow
+      - name: Tests
+        run: python -u tests/all.py
       - name: Window
+        if: always()
         run: |
           python tests/look_mac.py pictures && python tests/look_mac.py pictures --background
       - name: Build
-        run: ./build_mac.sh ${{ matrix.chip }}
+        run: ./build_mac.sh
       - name: The built app starts, with and without a window
         run: |
           mkdir -p pictures "$RUNNER_TEMP/home"; export HOME="$RUNNER_TEMP/home"
@@ -57,7 +44,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-${{ matrix.chip }}
+          name: mac
           path: |
             pictures
             dist/*.dmg

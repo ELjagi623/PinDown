@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds dist/PinDown.app and dist/PinDown-<version>-mac.dmg for the kind of Mac it runs on. Needs Python 3.10 or newer.
-# An argument becomes part of the name: ./build_mac.sh intel
+# Builds dist/PinDown.app and dist/PinDown-<version>-mac-apple-silicon.dmg. Needs a Mac with Apple silicon and Python 3.10 or newer.
 set -e
+[ "$(uname -m)" = arm64 ] || { echo "PinDown for the Mac needs Apple silicon."; exit 1; }
 cd "$(dirname "$0")"
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt pyinstaller==6.22.3 pillow
@@ -16,7 +16,7 @@ iconutil -c icns build/icon.iconset -o build/icon.icns
   --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "extension:app/extension" \
   --exclude-module PIL --exclude-module tkinter pindown.py
 app=dist/PinDown.app
-dmg="dist/PinDown-$version-mac${1:+-$1}.dmg"
+dmg="dist/PinDown-$version-mac-apple-silicon.dmg"
 plist="$app/Contents/Info.plist"
 put() { /usr/libexec/PlistBuddy -c "Delete :$1" "$plist" 2> /dev/null || true; /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$plist"; }
 put CFBundleShortVersionString string "$version"

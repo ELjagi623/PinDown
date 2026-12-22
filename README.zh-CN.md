@@ -7,7 +7,7 @@
 
   [![Release](https://img.shields.io/github/v/release/ELjagi623/PinDown?style=flat-square&color=0071e3&label=%E7%89%88%E6%9C%AC)](https://github.com/ELjagi623/PinDown/releases/latest)
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
-  ![macOS](https://img.shields.io/badge/macOS-12%2B-1d1d1f?style=flat-square)
+  ![macOS](https://img.shields.io/badge/macOS-12%2B%20(Apple%20silicon)-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
   [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -124,7 +124,7 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 | iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
 | iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
 | 多台电脑 | 已在同一网络的多个 PinDown 之间测试 |
-| macOS | 已在 macOS 15 上通过自动测试，尚未在实体 Mac 上使用 |
+| macOS（仅限 Apple 芯片） | 已在 macOS 15 上通过自动测试，尚未在实体 Mac 上使用 |
 | iPhone App | 已在 iOS 模拟器中通过自动测试，尚未在真机上测试 |
 | Linux | 可从源码运行，尚未测试 |
 
@@ -149,9 +149,9 @@ python pindown.py        # 运行
 .\build.ps1              # 生成 dist\PinDown\PinDown.exe
 ```
 
-在 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
+在搭载 Apple 芯片的 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
 
-`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。Mac 和 iPhone 版本由 GitHub Actions 构建并测试。
+`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。Mac 版本由 GitHub Actions 构建并测试。
 
 ## 致谢
 

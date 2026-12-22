@@ -7,7 +7,7 @@
 
   [![Release](https://img.shields.io/github/v/release/ELjagi623/PinDown?style=flat-square&color=0071e3)](https://github.com/ELjagi623/PinDown/releases/latest)
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
-  ![macOS](https://img.shields.io/badge/macOS-12%2B-1d1d1f?style=flat-square)
+  ![macOS](https://img.shields.io/badge/macOS-12%2B%20(Apple%20silicon)-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
   [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
 
@@ -124,7 +124,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
-| macOS | Tested automatically on macOS 15, not yet used on a physical Mac |
+| macOS, Apple silicon only | Tested automatically on macOS 15, not yet used on a physical Mac |
 | iPhone app | Tested automatically in the iOS Simulator, not yet on a physical device |
 | Linux | From source, not tested |
 
@@ -149,9 +149,9 @@ python pindown.py        # run
 .\build.ps1              # build dist\PinDown\PinDown.exe
 ```
 
-On a Mac, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
+On a Mac with Apple silicon, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
 
-`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them. The Mac and iPhone versions are built and tested on GitHub Actions.
+`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them. The Mac version is built and tested on GitHub Actions.
 
 ## Acknowledgements
 
