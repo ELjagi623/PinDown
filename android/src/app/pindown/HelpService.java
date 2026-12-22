@@ -112,7 +112,7 @@ public class HelpService extends Service {
         crew.execute(this::answerCalls);
         listen();
         post.update(!Store.links(this).isEmpty());
-        main.postDelayed(() -> Update.look(this, 0), 20000);
+        Update.look(this, 0);
     }
 
     @Override public void onDestroy() {

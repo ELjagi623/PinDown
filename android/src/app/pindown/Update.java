@@ -48,6 +48,8 @@ public class Update extends BroadcastReceiver {
         SharedPreferences all = Store.all(c);
         long now = System.currentTimeMillis(), last = all.getLong("update_looked", 0);
         if (now - last < (every > 0 ? every : EVERY) && now >= last || !busy.compareAndSet(false, true)) return;
+        PowerManager.WakeLock awake = c.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PinDown:news");
+        awake.acquire(60000);                               // the phone may be about to sleep again
         new Thread(() -> {
             Wifi wifi = new Wifi(c);
             try {
@@ -68,6 +70,7 @@ public class Update extends BroadcastReceiver {
             } finally {
                 wifi.close();
                 busy.set(false);
+                if (awake.isHeld()) awake.release();
             }
         }).start();
     }
@@ -136,12 +139,12 @@ public class Update extends BroadcastReceiver {
 
     private static void tell(Context c, String title, String text, boolean offer) {
         NotificationManager m = c.getSystemService(NotificationManager.class);
-        NotificationChannel ch = new NotificationChannel("update", c.getString(R.string.channel_update), offer ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
+        NotificationChannel ch = new NotificationChannel("news", c.getString(R.string.channel_update), NotificationManager.IMPORTANCE_HIGH);
         ch.setSound(null, null);
         ch.enableVibration(false);
         m.createNotificationChannel(ch);
         PendingIntent go = PendingIntent.getActivity(c, offer ? 4 : 0, new Intent(c, MainActivity.class).setAction(offer ? "update" : null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification.Builder b = new Notification.Builder(c, "update").setSmallIcon(R.drawable.note).setColor(Color.rgb(0, 113, 227))
+        Notification.Builder b = new Notification.Builder(c, "news").setSmallIcon(R.drawable.note).setColor(Color.rgb(0, 113, 227))
                 .setContentTitle(title).setAutoCancel(true).setContentIntent(go);
         if (!text.isEmpty()) b.setContentText(text);
         if (offer) b.addAction(new Notification.Action.Builder(null, c.getString(R.string.update), go).build());

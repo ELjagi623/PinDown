@@ -41,7 +41,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\PinDown"; Filename: "{app}\PinDown.exe"; Check: not Updating
+Name: "{autoprograms}\PinDown"; Filename: "{app}\PinDown.exe"; Check: not Portable
 Name: "{autodesktop}\PinDown"; Filename: "{app}\PinDown.exe"; Tasks: desktopicon
 
 [Run]
