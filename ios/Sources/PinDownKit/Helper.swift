@@ -156,7 +156,7 @@ public protocol Vault: Sendable {
         loops[id] = Task { [weak self] in
             var tries = 0
             while !Task.isCancelled {
-                guard let c = await self?.computers.first(where: { $0.id == id }) else { return }
+                guard let c = self?.computers.first(where: { $0.id == id }) else { return }
                 let began = Date()
                 for a in c.at where !Task.isCancelled { await self?.stay(c, a) }
                 if Date().timeIntervalSince(began) > 30 { tries = 0 }           // there was a line, so it may be back soon
@@ -232,7 +232,7 @@ public protocol Vault: Sendable {
         let t = Task { [weak self] in
             if let line = try? await Line.dial(address, key) {
                 try? await line.say(["do": "data", "n": n])
-                let no = await self?.refusal ?? "off"
+                let no = self?.refusal ?? "off"
                 if no.isEmpty { await Fetch.run(ask, line) { counter.add($0) } } else { try? await line.say(["no": no]) }
                 line.close()
             }

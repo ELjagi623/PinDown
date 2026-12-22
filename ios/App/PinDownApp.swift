@@ -59,7 +59,7 @@ import UserNotifications
 
 /// The keys of the pairs. They stay on this device and are readable after the first unlock, because the app works while the screen is off.
 final class Keychain: Vault {
-    private let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.pindown", kSecAttrAccount as String: "computers"]
+    private var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.pindown", kSecAttrAccount as String: "computers"] }
 
     func load() -> Data? {
         var found: CFTypeRef?

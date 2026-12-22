@@ -11,9 +11,40 @@ extension Color {
 struct ContentView: View {
     @EnvironmentObject private var model: Model
     @ObservedObject var helper: Helper
-    @State private var scanning = false, naming = false, name = "", failed = false, pairing = false, leaving: Computer?
+    @State private var scanning = false
+    @State private var naming = false
+    @State private var name = ""
+    @State private var failed = false
+    @State private var pairing = false
+    @State private var leaving: Computer? = nil
+
+    init(helper: Helper) { self.helper = helper }
 
     var body: some View {
+        whole
+            .sheet(isPresented: $scanning) { ScannerSheet { found in scanning = false; model.invitation = found } }
+            .alert("device_name", isPresented: $naming) {
+                TextField("device_name", text: $name)
+                Button("cancel", role: .cancel) {}
+                Button("ok") { model.rename(name) }
+            }
+    }
+
+    /// With the questions about pairs. In parts, because the compiler gives up on one long expression.
+    private var whole: some View {
+        page
+            .alert("pair_title \(asked)", isPresented: asking, presenting: model.invitation) { i in
+                Button("cancel", role: .cancel) {}
+                Button("pair") { pair(i) }
+            } message: { _ in Text("pair_note") }
+            .alert("pair_failed", isPresented: $failed) { Button("ok", role: .cancel) {} } message: { Text("pair_failed_note") }
+            .alert("unpair_title \(left)", isPresented: parting, presenting: leaving) { c in
+                Button("cancel", role: .cancel) {}
+                Button("unpair", role: .destructive) { helper.forget(c.id) }
+            }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(spacing: 28) {
                 HStack {
@@ -32,23 +63,11 @@ struct ContentView: View {
         }
         .background(Color.white)
         .tint(.blue1)
-        .sheet(isPresented: $scanning) { ScannerSheet { found in scanning = false; model.invitation = found } }
-        .alert("pair_title \(model.invitation?.name ?? "")", isPresented: asking, presenting: model.invitation) { i in
-            Button("cancel", role: .cancel) {}
-            Button("pair") { pair(i) }
-        } message: { _ in Text("pair_note") }
-        .alert("pair_failed", isPresented: $failed) { Button("ok", role: .cancel) {} } message: { Text("pair_failed_note") }
-        .alert("unpair_title \(leaving?.name ?? "")", isPresented: Binding { leaving != nil } set: { if !$0 { leaving = nil } }, presenting: leaving) { c in
-            Button("cancel", role: .cancel) {}
-            Button("unpair", role: .destructive) { helper.forget(c.id) }
-        }
-        .alert("device_name", isPresented: $naming) {
-            TextField("device_name", text: $name)
-            Button("cancel", role: .cancel) {}
-            Button("ok") { model.rename(name) }
-        }
     }
 
+    private var asked: String { model.invitation?.name ?? "" }
+    private var left: String { leaving?.name ?? "" }
+    private var parting: Binding<Bool> { Binding { leaving != nil } set: { if !$0 { leaving = nil } } }
     private var asking: Binding<Bool> { Binding { model.invitation != nil } set: { if !$0 { model.invitation = nil } } }
 
     private func pair(_ i: Helper.Invitation) {
@@ -140,7 +159,10 @@ struct Row<Content: View>: View {
 struct Dial: View {
     let speed: Double
     private var mega: Double { speed / 1e6 }
-    private var top: Double { [1, 2, 5, 10, 20, 50, 100, 200].first { mega <= $0 * 0.92 } ?? 500 }
+    private var top: Double {
+        let steps: [Double] = [1, 2, 5, 10, 20, 50, 100, 200]
+        return steps.first { mega <= $0 * 0.92 } ?? 500
+    }
 
     var body: some View {
         let part = min(mega / max(top, 10), 1)

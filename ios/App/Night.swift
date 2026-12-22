@@ -41,8 +41,13 @@ import UIKit
     /// Two seconds of nothing as a WAV file: 8000 samples per second, 8 bits, one channel.
     private static let silence: Data = {
         let n: UInt32 = 16000
-        let number = { (v: UInt32) in withUnsafeBytes(of: v.littleEndian) { Data($0) } }, short = { (v: UInt16) in withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-        return Data("RIFF".utf8) + number(36 + n) + Data("WAVEfmt ".utf8) + number(16) + short(1) + short(1) + number(8000) + number(8000) + short(1) + short(8)
-            + Data("data".utf8) + number(n) + Data(repeating: 128, count: Int(n))
+        var d = Data()
+        func add(_ s: String) { d.append(contentsOf: s.utf8) }
+        func add(_ v: UInt32, bytes: Int = 4) { d.append(contentsOf: (0..<bytes).map { UInt8(truncatingIfNeeded: v >> UInt32(8 * $0)) }) }
+        add("RIFF"); add(36 + n); add("WAVEfmt "); add(16)
+        add(1, bytes: 2); add(1, bytes: 2); add(8000); add(8000); add(1, bytes: 2); add(8, bytes: 2)
+        add("data"); add(n)
+        d.append(Data(repeating: 128, count: Int(n)))
+        return d
     }()
 }
