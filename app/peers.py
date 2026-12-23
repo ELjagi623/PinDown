@@ -32,7 +32,7 @@ import threading
 import time
 import urllib.parse
 
-from . import core, qr, roads, update, web
+from . import core, qr, roads, seal, update, web
 from .wireless import Fetch, _cipher, _hang_up, _mac, _until_there
 
 PORTS = range(47360, 47364)
@@ -106,19 +106,27 @@ def _exactly(sock, n):
 
 
 class Line:
-    """A connection on which both sides have proven that they know the key. Messages: J (encrypted), D (data), E (end)."""
+    """A connection on which both sides have proven that they know the key. Messages: J (encrypted), D (data), E (end),
+    F (a piece of a file that one device sends to the other, encrypted, see moves.py)."""
 
     def __init__(self, sock, key, hello, nonce, dialed):
         base = _mac(key, hello, nonce)
         self.sock, self.dialed, self.sent, self.got, self.lock = sock, dialed, 0, 0, threading.Lock()
         words = (b"up", b"up check", b"down", b"down check") if dialed else (b"down", b"down check", b"up", b"up check")
         self.mine, self.mine_check, self.theirs, self.theirs_check = (_mac(base, w) for w in words)
+        self.base, self.files = base, [None, None]              # ciphers for files: ours, theirs
 
     def send(self, kind, data=b""):
         with self.lock:
+            if kind == b"F":
+                self.files[0] = self.files[0] or seal.Stream(_mac(self.base, b"up file" if self.dialed else b"down file"))
+                data = self.files[0](self.sent, data)
             head = kind + struct.pack(">I", len(data))
             self.sock.sendall(b"".join((head, data, _mac(self.mine_check, struct.pack(">Q", self.sent), head, data)[:16])))
             self.sent += 1
+
+    def pour(self, data):
+        self.send(b"F", data)
 
     def say(self, what):
         with self.lock:
@@ -138,6 +146,9 @@ class Line:
         if not hmac.compare_digest(_mac(self.theirs_check, struct.pack(">Q", self.got), head, view[:n])[:16], view[n:]):
             raise OSError("bad check")
         self.got += 1
+        if head[:1] == b"F":
+            self.files[1] = self.files[1] or seal.Stream(_mac(self.base, b"down file" if self.dialed else b"up file"))
+            return b"F", self.files[1](self.got - 1, view[:n])
         if head[:1] != b"J":
             return head[:1], view[:n]
         what = json.loads(_cipher(self.theirs, self.got - 1, bytes(view[:n])))
@@ -214,6 +225,7 @@ class _Contact:
         self.dialer = me if line.dialed else self.run
         self.no = str(hello.get("no") or "")[:20]
         self.roads = hello.get("roads") is True         # PinDown before 1.3 does not know about these
+        self.files = hello.get("files") is True
 
 
 class _Part(io.RawIOBase):
@@ -472,6 +484,7 @@ class Peers:
         self.strangers = threading.BoundedSemaphore(STRANGERS)
         self.busy, self.brought, self.rates, self.titles = {}, {}, {}, {}       # peer -> parts, bytes, bytes per second, title
         self.ways, self.asking = {}, threading.Lock()                           # peer -> connections for its torrents
+        self.on_files = None                    # on_files(line, device): the other one sends files, see moves.py
         self.id, self.peers, self.keys, usual = secrets.token_hex(8), {}, {}, 0
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -561,6 +574,24 @@ class Peers:
             raise OSError("no connection")
         threading.Thread(target=_carry, args=(part.line, far), daemon=True).start()
         return near
+
+    def takes(self, peer):
+        """Can this device receive files? None: it is not here."""
+        c = self.contact(peer)
+        return c.files if c else None
+
+    def line(self, peer):
+        """A connection for files to a device that is here. Raises OSError otherwise."""
+        part = _Part(self, self.contact(peer), {"do": "files"})
+        try:
+            if part.over:
+                raise OSError("away")
+            part._start()
+            part.line.sock.settimeout(30)
+            return part.line
+        except (OSError, ValueError, KeyError, AttributeError):
+            part.stop()
+            raise OSError("away")
 
     def begin(self, device, title):
         c = self.contact(device[4:])
@@ -700,7 +731,8 @@ class Peers:
 
     def _hello(self, line):
         return {"do": "hello", "id": self.id, "name": self.name, "kind": KIND, "run": self.run, "helps": not self.guest,
-                "no": self.refusal(line), "at": self.addresses(), "app": update.code(), "roads": not self.guest}
+                "no": self.refusal(line), "at": self.addresses(), "app": update.code(), "roads": not self.guest,
+                "files": bool(self.on_files) and seal.possible()}
 
     def addresses(self):
         return [f"{a}:{self.port}" for a in self.caller.places()][:4] if self.port else []
@@ -744,7 +776,7 @@ class Peers:
                 elif do == "begin":
                     self.titles[peer] = _clean(what.get("title"))
                     self.changed("begin", self.names.get(peer, ""))
-                elif do in ("fetch", "connect") and line.dialed:        # it cannot reach this computer, so bring it there
+                elif do in ("fetch", "connect", "files") and line.dialed:        # it cannot reach this computer, so bring it there
                     threading.Thread(target=self._bring, args=(c, what), daemon=True).start()
                 elif do == "bye":
                     self._drop(peer)
@@ -760,12 +792,17 @@ class Peers:
         try:
             line = _dial(c.who, self.keys[c.peer])
             line.say({"do": "data", "n": request.get("n")})
-            (self._way if request["do"] == "connect" else self._work)(line, c.peer, request)
+            {"connect": self._way, "files": self._files}.get(request["do"], self._work)(line, c.peer, request)
         except (OSError, ValueError, KeyError, TypeError):
             pass
         finally:
             if line:
                 line.close()
+
+    def _files(self, line, peer, request):
+        if self.on_files:
+            line.sock.settimeout(30)
+            self.on_files(line, "lan:" + peer)
 
     def _call(self, peer, addresses):
         """Try to reach a device; stays as long as the line does."""
@@ -879,6 +916,8 @@ class Peers:
                 self._work(line, peer, what)
             elif do == "connect":
                 self._way(line, peer, what)
+            elif do == "files":
+                self._files(line, peer, what)
             elif do == "data":
                 owner, part = self.expected.pop(what.get("n"), (None, None))
                 given = owner == peer and part.take(line)

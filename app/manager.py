@@ -94,6 +94,7 @@ class Manager:
             t.setdefault("torrent", "")
             t.setdefault("missing", 0)
             t.setdefault("start", None)
+            t.setdefault("source", "")
             t.setdefault("page", "")
             t.setdefault("signed", False)
             t.setdefault("relinked", False)
@@ -200,10 +201,23 @@ class Manager:
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
-                    "missing": 0, "start": start, "media": media, "torrent": torrent,
+                    "missing": 0, "start": start, "media": media, "torrent": torrent, "source": "",
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "stream": any(getattr(f, "stream", False) for f in files)}
+            self.tasks.insert(0, task)
+            self.rev += 1
+        return task
+
+    def received(self, paths, title, folder, size, source):
+        """Files that another device has sent are on the list like finished downloads. `source`: the name of that device."""
+        names = [os.path.relpath(p, folder) for p in paths]
+        task = {"id": f"{time.time_ns():x}", "link": "", "title": title, "names": names, "renamed": None, "folder": folder,
+                "category": category_of([core.RemoteFile("", names[0], size)], "") if len(names) == 1 else "other", "status": "finished", "size": size,
+                "done": size, "added": time.time(), "ended": time.time(), "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None,
+                "paths": paths, "unpacked": None, "missing": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False,
+                "page": "", "signed": False, "relinked": False}
+        with self.lock:
             self.tasks.insert(0, task)
             self.rev += 1
         return task

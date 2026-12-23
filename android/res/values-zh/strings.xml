@@ -59,4 +59,26 @@
     <string name="no_answer_note">请核对配对码，并确认两台设备连接同一 Wi-Fi。如网络限制设备互访，请使用 USB 数据线。</string>
     <string name="connected">已连接</string>
     <string name="comma">，</string>
+    <string name="share_file">发送到电脑</string>
+    <string name="files">%d 个文件</string>
+    <string name="files_coming">正在接收来自 %s 的文件</string>
+    <string name="files_received">已接收来自 %s 的文件</string>
+    <string name="files_from">来自 %s</string>
+    <string name="files_waiting">待发送文件</string>
+    <string name="files_drop">取消发送？</string>
+    <string name="files_drop_yes">取消发送</string>
+    <string name="files_keep">保留</string>
+    <string name="files_failed">文件发送失败</string>
+    <string name="files_failed_note">电脑无法保存文件</string>
+    <string name="files_full">电脑磁盘空间不足</string>
+    <string name="files_off">电脑已关闭文件接收</string>
+    <string name="files_stopped">已在电脑上取消</string>
+    <string name="files_far">两台设备不在同一局域网</string>
+    <string name="files_unreadable">无法读取文件</string>
+    <string name="files_later_note">连接电脑后自动发送，请保持 PinDown 运行。</string>
+    <string name="files_background">将在后台继续发送</string>
+    <string name="files_lost">文件未发送</string>
+    <string name="files_lost_note">连接电脑前 PinDown 已关闭，请重新分享文件。</string>
+    <string name="channel_files">文件传输</string>
+    <string name="need_storage">存储权限</string>
 </resources>

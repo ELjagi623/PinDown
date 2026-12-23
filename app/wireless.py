@@ -30,7 +30,7 @@ import threading
 import time
 import urllib.parse
 
-from . import core, update
+from . import core, seal, update
 
 PORT = 47330
 APP = "app.pindown"
@@ -131,6 +131,8 @@ class Line:
         now = _mac(keys.key, hello, bytes(self._exactly(16)))
         self.reply, self.reply_check = _mac(now, b"reply"), _mac(now, b"reply check")
         self.request, self.request_check = _mac(now, b"request"), _mac(now, b"request check")
+        self.now, self.lock, self.ours, self.theirs = now, threading.Lock(), None, None       # the last two: ciphers for files
+        self.over = threading.Event()
 
     def _exactly(self, n):
         data, got = bytearray(n), 0
@@ -144,9 +146,20 @@ class Line:
         return data
 
     def send(self, request):
-        data = _cipher(self.request, self.sent, json.dumps(request).encode())
-        head = b"J" + struct.pack(">I", len(data))
-        self.sock.sendall(head + data + _mac(self.request_check, struct.pack(">Q", self.sent), head, data)[:16])
+        with self.lock:
+            self._put(b"J", _cipher(self.request, self.sent, json.dumps(request).encode()))
+
+    say = send
+
+    def pour(self, data):
+        """A piece of a file for the phone, see moves.py."""
+        with self.lock:
+            self.ours = self.ours or seal.Stream(_mac(self.now, b"request file"))
+            self._put(b"F", self.ours(self.sent, data))
+
+    def _put(self, kind, data):
+        head = kind + struct.pack(">I", len(data))
+        self.sock.sendall(b"".join((head, data, _mac(self.request_check, struct.pack(">Q", self.sent), head, data)[:16])))
         self.sent += 1
 
     def message(self):
@@ -160,7 +173,30 @@ class Line:
         if not hmac.compare_digest(_mac(self.reply_check, struct.pack(">Q", self.reads), head, view[:n])[:16], view[n:]):
             raise OSError("bad check")
         self.reads += 1
+        if head[:1] == b"F":
+            self.theirs = self.theirs or seal.Stream(_mac(self.now, b"reply file"))
+            return b"F", self.theirs(self.reads - 1, view[:n])
         return head[:1], _cipher(self.reply, self.reads - 1, bytes(view[:n])) if head[:1] == b"J" else view[:n]
+
+    def read(self):
+        """The next (kind, data); a dict for J. The same as in peers.py."""
+        kind, data = self.message()
+        if kind != b"J":
+            return kind, data
+        what = json.loads(data)
+        if not isinstance(what, dict):
+            raise OSError("bad message")
+        return kind, what
+
+    def hear(self):
+        kind, what = self.read()
+        if kind != b"J":
+            raise OSError("bad message")
+        return what
+
+    def close(self):
+        self.over.set()
+        _hang_up(self.sock)
 
     def ask(self, request):
         self.send(request)
@@ -347,6 +383,8 @@ class Wireless:
         self.running = self.listening = self.closed = False
         self.sheet = 0.0                    # when the code was last on the screen
         self.callback, self.taken = None, []
+        self.on_files = None                # called with a device that has files for this computer, see moves.py
+        self.takes = {}                     # phone id -> can its app receive files? Older ones cannot.
         self.air = None
         self.password_works = True
         self.phones, self.open_ = {}, False             # phone id -> {"name", "code", "apart"}; left a hotspot open?
@@ -465,6 +503,44 @@ class Wireless:
         if serial and getattr(core, "plugged", {}).get(serial) == "phone_ready":
             from . import roads
             return roads.phone(serial)
+
+    def there(self, id):
+        """Can files be sent to this phone right now? Whether it may download does not matter for that."""
+        with self.lock:
+            p = self.here.get(id)
+            return id in self.cables or bool(p) and p["until"] > time.time()
+
+    def line(self, id, seconds=30):
+        """A connection to this phone for files, over the cable if there is one. Raises OSError if it is not here."""
+        with self.lock:
+            there, phone = self.cables.get(id) or self.here.get(id), self.phones.get(id)
+        if not there or not phone:
+            raise OSError("away")
+        if "serial" in there:
+            self._rouse(there["serial"])
+        sock = _connect(there["address"], 6)
+        try:
+            sock.settimeout(seconds)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            line = Line(Keys(phone["code"]), sock)
+            if self.takes.get(id) is None:
+                self.takes[id] = line.ask({"do": "hello", "name": platform.node(), "radio": self.on}).get("files") is True
+            if "serial" in there:
+                threading.Thread(target=self._keep_up, args=(line, there["serial"]), daemon=True).start()
+            return line
+        except BaseException:
+            _hang_up(sock)
+            raise
+
+    @staticmethod
+    def _rouse(serial):
+        core.adb("-s", serial, "shell", f"am broadcast -n {APP}/.Pair", timeout=8)
+
+    def _keep_up(self, line, serial):
+        """Samsung freezes an app in the background after some seconds, whatever locks it holds. What comes in by Wi-Fi
+        wakes it again, but what comes through the cable does not. A broadcast does."""
+        while not line.over.wait(3):
+            self._rouse(serial)
 
     def begin(self, device, title):
         """Show on the phone that it begins to download."""
@@ -938,6 +1014,7 @@ class Wireless:
                 self.here[id] = {"address": address, "seen": now, "asked": now, "until": now + (14 if self.running else 2.5 * FAR),
                                  "no": str(info.get("no") or "")}
                 self.told.pop(id, None)
+            self.takes[id] = info.get("files") is True
             if p != before:
                 self._save()
             old_app = cable if cable and cable["address"] == address and _number(info.get("app")) < update.code() else None
@@ -946,6 +1023,8 @@ class Wireless:
             threading.Thread(target=self._renew, args=(old_app["serial"],), daemon=True).start()
         if info.get("links") and self.callback:
             self._links(line)
+        if info.get("giving") and self.on_files and address:            # too much for Bluetooth
+            self.on_files("air:" + id)
 
     # ---- putting the app on a phone that is connected by cable
 

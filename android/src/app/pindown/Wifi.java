@@ -55,6 +55,21 @@ final class Wifi extends ConnectivityManager.NetworkCallback {
         return "";
     }
 
+    /** Are both ends in the same local network, or on the cable? Files never travel over mobile data, a VPN or the internet. */
+    boolean near(Socket s) {
+        InetAddress here = s.getLocalAddress(), there = s.getInetAddress();
+        if (there == null || there.isLoopbackAddress()) return there != null;           // the cable, through adb
+        if (!(here instanceof Inet4Address) || !(there instanceof Inet4Address)) return false;
+        for (Network n : net.getAllNetworks()) {
+            NetworkCapabilities c = net.getNetworkCapabilities(n);
+            LinkProperties l = net.getLinkProperties(n);
+            if (c == null || l == null || !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+            for (LinkAddress a : l.getLinkAddresses()) if (a.getAddress().equals(here)) return false;
+        }
+        byte[] a = here.getAddress(), b = there.getAddress();
+        return there.isSiteLocalAddress() || there.isLinkLocalAddress() && here.isLinkLocalAddress() || a[0] == b[0] && a[1] == b[1];
+    }
+
     static boolean allowed(NetworkCapabilities c) {
         return c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                 && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);

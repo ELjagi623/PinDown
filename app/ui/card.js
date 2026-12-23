@@ -110,5 +110,9 @@ LOOK.update = () => {
     first: u.state === "ready" ? "update_install" : "update_get", second: "later" };
 };
 LOOK.updated = () => ({ sign: "done", tone: "green", title: t("update_done", { v: card.update.now }), left: "", first: "ok", second: "" });
+/* Files between the user's own devices. What has arrived is shown in its folder, never opened from here. */
+SIGN.up = "M12 18.2V6.8M7.2 11.200l4.8-4.6 4.8 4.6";
+LOOK.received = () => ({ sign: "down", tone: "green", title: card.title, left: t("from_device", { name: card.source }), first: "show_folder", second: "" });
+LOOK.sent = () => ({ sign: "done", tone: "green", title: card.title, left: t("send_done", { name: card.source }), first: "ok", second: "" });
 const plain = LOOK.progress;
 LOOK.progress = () => ({ ...plain(), ...(card.source && { right: t("from_device", { name: card.source }) }) });

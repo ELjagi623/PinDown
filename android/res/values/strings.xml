@@ -59,4 +59,26 @@
     <string name="no_answer_note">Check the pairing code and that both devices use the same Wi-Fi. If the network blocks connections between devices, use a USB cable.</string>
     <string name="connected">Connected</string>
     <string name="comma">, </string>
+    <string name="share_file">Send to computer</string>
+    <string name="files">%d files</string>
+    <string name="files_coming">Receiving from %s</string>
+    <string name="files_received">Received from %s</string>
+    <string name="files_from">From %s</string>
+    <string name="files_waiting">Pending files</string>
+    <string name="files_drop">Cancel sending?</string>
+    <string name="files_drop_yes">Cancel sending</string>
+    <string name="files_keep">Keep</string>
+    <string name="files_failed">Unable to send the file</string>
+    <string name="files_failed_note">The computer was unable to save the file</string>
+    <string name="files_full">Insufficient disk space on the computer</string>
+    <string name="files_off">The computer does not accept files</string>
+    <string name="files_stopped">Cancelled on the computer</string>
+    <string name="files_far">The devices are not on the same local network</string>
+    <string name="files_unreadable">Unable to read the file</string>
+    <string name="files_later_note">Sent automatically once the computer is connected. PinDown must keep running.</string>
+    <string name="files_background">Continues in the background</string>
+    <string name="files_lost">Files not sent</string>
+    <string name="files_lost_note">PinDown was closed before the computer was connected. Share the files again.</string>
+    <string name="channel_files">File transfers</string>
+    <string name="need_storage">Storage access</string>
 </resources>

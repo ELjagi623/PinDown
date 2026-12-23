@@ -55,7 +55,7 @@ public class HelpService extends Service {
 
     /** Runs while there is a computer to help or something to send. */
     static void start(Context c) {
-        if (!Meeting.open && (Store.keys(c).isEmpty() || !Store.on(c) && Store.links(c).isEmpty())) return;
+        if (!Meeting.open && (Store.keys(c).isEmpty() || !Store.on(c) && Store.links(c).isEmpty() && Files.waiting(null).isEmpty())) return;
         try {
             c.startForegroundService(new Intent(c, HelpService.class));
         } catch (RuntimeException e) {                      // Android may forbid it from the background
@@ -72,6 +72,7 @@ public class HelpService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && "rescan".equals(i.getAction())) { listen(); Update.look(this, 0); }
+        if (i != null && "stop".equals(i.getAction()) && i.getData() != null) Files.stop(this, i.getData().getSchemeSpecificPart());
         return START_STICKY;
     }
 
@@ -117,6 +118,7 @@ public class HelpService extends Service {
         post.update(!Store.links(this).isEmpty());
         hear();
         Update.look(this, 0);
+        work(() -> { Files.lost(this); Files.tidy(this); });
     }
 
     @Override public void onDestroy() {
@@ -247,7 +249,7 @@ public class HelpService extends Service {
                     || !Arrays.equals(Arrays.copyOf(Keys.mac(k.key, question), 16), Arrays.copyOfRange(d, 24, 40))) continue;
             String no = Store.on(this) ? refusal() : "off";
             byte[] how = {(byte) Math.max(0, Arrays.asList("", "low", "none", "metered", "off").indexOf(no == null ? "" : no)),
-                    (byte) Math.min(100, Store.links(this, k).size())};
+                    (byte) Math.min(100, Store.links(this, k).size() + Files.waiting(k).size())};
             byte[] a = Meeting.join(Keys.text("PD:3"), Meeting.join(Arrays.copyOf(Keys.mac(k.key, Keys.text("there"), question, how), 16), how));
             ear.send(new DatagramPacket(a, a.length, from.getSocketAddress()));
             askers.put(Keys.hex(k.id), from.getSocketAddress());
@@ -265,21 +267,23 @@ public class HelpService extends Service {
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 
-    /** There is a link for a computer: tell it, over the network it last asked from and by Bluetooth. */
+    /** There is a link or a file for a computer: tell it, over the network it last asked from and by Bluetooth. */
     void news() {
         post.update(true);
         work(() -> {
             for (Keys k : Store.keys(this)) {
                 SocketAddress there = askers.get(Keys.hex(k.id));
-                if (there == null || Store.links(this, k).isEmpty() || ear == null) continue;
+                if (there == null || nothing(k) || ear == null) continue;
                 byte[] random = new byte[16];
                 new java.security.SecureRandom().nextBytes(random);
                 byte[] a = Meeting.join(Keys.text("PD!3"), Meeting.join(random, Arrays.copyOf(Keys.mac(k.key, Keys.text("knock"), random), 16)));
-                try { for (int i = 0; i < 3 && !Store.links(this, k).isEmpty(); i++) { ear.send(new DatagramPacket(a, a.length, there)); SystemClock.sleep(700); } }
+                try { for (int i = 0; i < 3 && !nothing(k) && Files.moving.get() == 0; i++) { ear.send(new DatagramPacket(a, a.length, there)); SystemClock.sleep(700); } }
                 catch (IOException e) { /* it asks again anyway */ }
             }
         });
     }
+
+    private boolean nothing(Keys k) { return Store.links(this, k).isEmpty() && Files.waiting(k).isEmpty(); }
 
     /** Questions to everybody on the network arrive only with this lock, and it costs power while the phone sleeps. */
     void hear() {
@@ -330,7 +334,7 @@ public class HelpService extends Service {
                             return;
                         }
                         in.unread(first);
-                        talk(in, s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : Reach.NETWORK, () -> { });
+                        talk(in, s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : wifi.near(s) ? Reach.NETWORK : Reach.FAR, () -> { });
                     } catch (Exception e) { /* the computer simply asks again */
                     } finally {
                         room.release();
@@ -343,7 +347,7 @@ public class HelpService extends Service {
         }
     }
 
-    enum Reach { NETWORK, CABLE, BLUETOOTH }
+    enum Reach { NETWORK, FAR, CABLE, BLUETOOTH }           // FAR: not in the same local network, as far as this phone can tell
 
     /** Answers one computer until it hangs up. Parts of files are too much for Bluetooth. */
     void talk(InputStream in, OutputStream out, Reach way, Runnable after) {
@@ -356,13 +360,16 @@ public class HelpService extends Service {
                     used = SystemClock.elapsedRealtime();
                     main.post(() -> { wakeUp(); direct.works(); });
                 }
-                Store.name(this, link.keys, q.optString("name"));
+                if (what.equals("hello") || what.equals("begin")) Store.name(this, link.keys, q.optString("name"));     // elsewhere it is that of a file
                 met.put(Keys.hex(link.keys.id), SystemClock.elapsedRealtime());
                 if (q.has("radio") && q.getBoolean("radio") != link.keys.radio) {      // the switch on the computer
                     Store.radio(this, link.keys, q.getBoolean("radio"));
                     main.post(this::listen);
                 }
                 if (what.equals("fetch") && way != Reach.BLUETOOTH) { fetch(link, q); return; }
+                else if (what.equals("put") && way != Reach.BLUETOOTH) Files.take(this, link, q, way != Reach.FAR);
+                else if (what.equals("files")) link.reply(way == Reach.NETWORK || way == Reach.CABLE ? Files.list(link.keys) : new JSONObject());
+                else if (what.equals("give") && (way == Reach.NETWORK || way == Reach.CABLE)) Files.give(this, link, q);
                 else if (what.equals("links")) link.reply(links(link.keys));
                 else if (what.equals("took")) {
                     Set<Integer> done = new HashSet<>();
@@ -397,7 +404,8 @@ public class HelpService extends Service {
     private JSONObject about(Keys k) throws Exception {
         String no = Store.on(this) ? refusal() : "off";
         return new JSONObject().put("id", Store.id(this)).put("name", Store.name(this)).put("version", 1).put("app", Update.code(this)).put("sdk", Build.VERSION.SDK_INT)
-                .put("no", no == null ? "" : no).put("links", Store.links(this, k).size());
+                .put("no", no == null ? "" : no).put("links", Store.links(this, k).size())
+                .put("files", true).put("giving", Files.waiting(k).size());
     }
 
     private JSONObject links(Keys k) throws Exception {
@@ -453,6 +461,9 @@ public class HelpService extends Service {
         hear();
     }
 
+    /** Files are on their way: stay awake until they are there. */
+    void stir() { used = SystemClock.elapsedRealtime(); main.post(this::wakeUp); }
+
     private void rest() {
         if (awake.isHeld()) awake.release();
         if (fast.isHeld()) fast.release();
@@ -462,9 +473,9 @@ public class HelpService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             long now = SystemClock.elapsedRealtime(), quietFor = now - Math.max(rung, used);
-            if (open.get() > 0) awake.acquire(90000);
+            if (open.get() + Files.moving.get() > 0) awake.acquire(90000);
             long speed = shownAt == 0 ? 0 : (passed - shown) * 1000 / Math.max(now - shownAt, 1);
-            boolean over = open.get() == 0 && quietFor > 25000;
+            boolean over = open.get() + Files.moving.get() == 0 && quietFor > 25000;
             if (over) { direct.rest(); rest(); speed = 0; getSystemService(NotificationManager.class).cancel(2); }
             shown = passed; shownAt = now;
             if (speed > 0) Store.count(HelpService.this);

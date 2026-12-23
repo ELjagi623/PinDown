@@ -35,6 +35,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
+- **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
 - **Speed limit and schedule**: limit the total speed of all downloads, or set a start time, such as during the night.
 - **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
 - **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
@@ -148,6 +149,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
 | BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
+| Sending files | Tested in both directions with an Android 12 phone over USB, and between PinDown instances on one computer; not yet between two devices on one Wi-Fi, nor on a Mac |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
 | iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |

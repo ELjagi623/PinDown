@@ -4,15 +4,18 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.*;
+import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.view.animation.PathInterpolator;
 import android.widget.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** "Download on computer" in the share menu: a small card says that the link is on its way, and goes again by itself. */
+/** "Download on computer" and "Send to computer" in the share menu: a small card says that the link or the files are on their
+ *  way, and goes again by itself. */
 public class ShareActivity extends Activity {
     private static final Pattern LINK = Pattern.compile("(?i)(?:https?|ftp)://[^\\s<>\"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+|magnet:\\?[^\\s<>\"']+");
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -69,6 +72,7 @@ public class ShareActivity extends Activity {
     private void begin(Intent i) {
         main.removeCallbacksAndMessages(null);
         leaving = false;
+        turn++;
         choices.setVisibility(View.GONE);
         String link = null;
         for (CharSequence s : new CharSequence[]{i.getCharSequenceExtra(Intent.EXTRA_TEXT), i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT), i.getCharSequenceExtra(Intent.EXTRA_SUBJECT)}) {
@@ -76,22 +80,26 @@ public class ShareActivity extends Activity {
             if (link == null && m.find()) link = m.group().replaceAll("[.,;:!?)\\]}]+$", "");
         }
         List<Keys> known = Store.keys(this);
-        if (link == null || link.length() > 7000) end(R.string.share_nothing, null, false, 2600);
+        List<Uri> files = files(i);
+        if (files.isEmpty() || link != null && "text/plain".equals(i.getType())) files = null;
+        if (files == null && (link == null || link.length() > 7000)) end(R.string.share_nothing, null, false, 2600);
         else if (known.isEmpty()) {
             end(R.string.not_paired, getString(R.string.not_paired_note), false, 4000);
             sub.setSingleLine(false);
             card.setOnClickListener(v -> { startActivity(new Intent(this, MainActivity.class)); finish(); });
-        } else if (known.size() == 1) send(link, known.get(0));
+        } else if (known.size() == 1) send(link, files, known.get(0));
         else {
             String it = link;
+            List<Uri> them = files;
             mark.state(0);
             title.setText(R.string.share_where);
-            sub.setText(short_(link));
+            sub.setText(files == null ? short_(link) : files.size() == 1 ? "" : getString(R.string.files, files.size()));
+            sub.setVisibility(sub.getText().length() == 0 ? View.GONE : View.VISIBLE);
             choices.removeAllViews();
             for (Keys k : known) {
                 LinearLayout r = look.row(k.name.isEmpty() ? getString(R.string.computer) : k.name, null);
                 r.setBackground(look.press(null));
-                r.setOnClickListener(v -> { choices.setVisibility(View.GONE); send(it, k); });
+                r.setOnClickListener(v -> { choices.setVisibility(View.GONE); send(it, them, k); });
                 choices.addView(r);
             }
             choices.setVisibility(View.VISIBLE);
@@ -100,7 +108,63 @@ public class ShareActivity extends Activity {
 
     private static String short_(String link) { return link.replaceFirst("(?i)^https?://(www\\.)?", ""); }
 
-    private void send(String link, Keys k) {
+    @SuppressWarnings("deprecation")
+    private static List<Uri> files(Intent i) {
+        List<Uri> all = new ArrayList<>();
+        try {
+            if (Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())) {
+                ArrayList<Parcelable> l = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (l != null) for (Parcelable p : l) if (p instanceof Uri) all.add((Uri) p);
+            } else if (i.getParcelableExtra(Intent.EXTRA_STREAM) instanceof Uri) all.add(i.getParcelableExtra(Intent.EXTRA_STREAM));
+        } catch (RuntimeException e) { /* nothing we understand */ }
+        return all;
+    }
+
+    /** Files: open them now, because another app lends them to us only as long as this card is there. */
+    private void send(List<Uri> files, Keys k) {
+        mark.state(1);
+        sub.setVisibility(View.VISIBLE);
+        title.setText(k.name.isEmpty() ? getString(R.string.share_sending) : getString(R.string.share_sending_to, k.name));
+        sub.setText(files.size() > 1 ? getString(R.string.files, files.size()) : "");
+        int mine = ++turn;
+        new Thread(() -> {
+            Files.Batch b = null;
+            try { b = Files.open(getApplicationContext(), k, files); } catch (java.io.IOException e) { android.util.Log.w(HelpService.TAG, "share: " + e); }
+            Files.Batch got = b;
+            if (got != null) Files.add(getApplicationContext(), got);
+            main.post(() -> {
+                if (got == null) { if (turn == mine) end(R.string.files_unreadable, "", false, 3000); return; }
+                HelpService s = HelpService.self;
+                if (s != null) s.news(); else HelpService.start(getApplicationContext());
+                if (turn == mine && !leaving) follow(got, k, mine);
+            });
+        }).start();
+    }
+
+    private int turn;
+
+    private void follow(Files.Batch b, Keys k, int mine) {
+        since = SystemClock.elapsedRealtime();
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (turn != mine) return;
+                long waited = SystemClock.elapsedRealtime() - since;
+                String name = b.items.size() > 1 ? getString(R.string.files, b.items.size()) : b.title;
+                if (b.error != null) end(R.string.files_failed, getString(Files.why(b.error)), false, 3500);
+                else if (b.over()) end(R.string.share_done, k.name.isEmpty() ? null : k.name, true, 1700);
+                else if (b.done == 0 && waited > 14000) { sub.setSingleLine(false); end(R.string.share_later, getString(R.string.files_later_note), false, 4500); }
+                else if (b.done > 0 && waited > 12000) end(k.name.isEmpty() ? getString(R.string.share_sending) : getString(R.string.share_sending_to, k.name), getString(R.string.files_background), 1, 2500);
+                else {
+                    sub.setText(b.done > 0 && b.size > 0 ? name + "  ·  " + b.done * 100 / b.size + "%" : name);
+                    main.postDelayed(this, 150);
+                }
+            }
+        }, 300);
+    }
+
+    private void send(String link, List<Uri> files, Keys k) {
+        turn++;
+        if (files != null) { send(files, k); return; }
         sent = Store.add(this, k, link);
         since = SystemClock.elapsedRealtime();
         HelpService s = HelpService.self;
@@ -117,11 +181,14 @@ public class ShareActivity extends Activity {
         }, 600);
     }
 
-    private void end(int words, String note, boolean good, int stay) {
+    private void end(int words, String note, boolean good, int stay) { end(getString(words), note, good ? 2 : 3, stay); }
+
+    private void end(String words, String note, int state, int stay) {
+        boolean good = state == 2;
         title.setText(words);
         if (note != null) sub.setText(note);
         sub.setVisibility(note == null && sub.getText().length() == 0 ? View.GONE : View.VISIBLE);
-        mark.state(good ? 2 : 3);
+        if (state != 1) mark.state(state);
         if (good && Build.VERSION.SDK_INT >= 30) card.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
         main.postDelayed(this::leave, stay);
     }
