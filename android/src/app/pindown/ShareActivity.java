@@ -131,9 +131,9 @@ public class ShareActivity extends Activity {
             Files.Batch b = null;
             try { b = Files.open(getApplicationContext(), k, files); } catch (java.io.IOException e) { android.util.Log.w(HelpService.TAG, "share: " + e); }
             Files.Batch got = b;
+            if (got != null) Files.add(getApplicationContext(), got);
             main.post(() -> {
                 if (got == null) { if (turn == mine) end(R.string.files_unreadable, "", false, 3000); return; }
-                Files.add(getApplicationContext(), got);
                 HelpService s = HelpService.self;
                 if (s != null) s.news(); else HelpService.start(getApplicationContext());
                 if (turn == mine && !leaving) follow(got, k, mine);

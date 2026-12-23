@@ -132,6 +132,7 @@ class Line:
         self.reply, self.reply_check = _mac(now, b"reply"), _mac(now, b"reply check")
         self.request, self.request_check = _mac(now, b"request"), _mac(now, b"request check")
         self.now, self.lock, self.ours, self.theirs = now, threading.Lock(), None, None       # the last two: ciphers for files
+        self.over = threading.Event()
 
     def _exactly(self, n):
         data, got = bytearray(n), 0
@@ -194,6 +195,7 @@ class Line:
         return what
 
     def close(self):
+        self.over.set()
         _hang_up(self.sock)
 
     def ask(self, request):
@@ -514,6 +516,8 @@ class Wireless:
             there, phone = self.cables.get(id) or self.here.get(id), self.phones.get(id)
         if not there or not phone:
             raise OSError("away")
+        if "serial" in there:
+            self._rouse(there["serial"])
         sock = _connect(there["address"], 6)
         try:
             sock.settimeout(seconds)
@@ -521,10 +525,22 @@ class Wireless:
             line = Line(Keys(phone["code"]), sock)
             if self.takes.get(id) is None:
                 self.takes[id] = line.ask({"do": "hello", "name": platform.node(), "radio": self.on}).get("files") is True
+            if "serial" in there:
+                threading.Thread(target=self._keep_up, args=(line, there["serial"]), daemon=True).start()
             return line
         except BaseException:
             _hang_up(sock)
             raise
+
+    @staticmethod
+    def _rouse(serial):
+        core.adb("-s", serial, "shell", f"am broadcast -n {APP}/.Pair", timeout=8)
+
+    def _keep_up(self, line, serial):
+        """Samsung freezes an app in the background after some seconds, whatever locks it holds. What comes in by Wi-Fi
+        wakes it again, but what comes through the cable does not. A broadcast does."""
+        while not line.over.wait(3):
+            self._rouse(serial)
 
     def begin(self, device, title):
         """Show on the phone that it begins to download."""

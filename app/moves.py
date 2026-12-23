@@ -180,6 +180,7 @@ class Moves:
     def __init__(self, ways, where, came=lambda *a: None, ended=lambda job: None, allowed=lambda: True, path=None):
         self.ways, self.where, self.came, self.ended, self.allowed = ways, where, came, ended, allowed
         self.path = path or os.path.join(core.HOME, "transfers.json")
+        self.marks = {}                     # what the window was told last: id -> (bytes, since when)
         self.lock, self.over = threading.RLock(), threading.Event()
         self.jobs, self.got = [], {}            # what goes out, newest last; what comes in: "device id" -> record
         self.busy_with, self.live = set(), {}   # devices with a thread of their own; key of a file that comes in -> its line
@@ -231,11 +232,17 @@ class Moves:
         "waiting": the device is away; "queued": others go first."""
         now = time.time()
         with self.lock:
+            self.marks = {i: m for i, m in self.marks.items() if now - m[1] < 600}
             self.jobs = [j for j in self.jobs if j["status"] != "sent" or now - j.setdefault("seen", now) < 20]
             found = [("out", j["id"], j, j["device"]) for j in self.jobs]
             found += [("in", key, r, key.partition(" ")[0]) for key, r in self.got.items() if r["status"] == "coming" or r["status"] in ("waiting", "failed") and now - r["when"] < 600]
             shown, taken = [], {j["device"] for j in self.jobs if j["status"] == "sending"}
             for way, id, j, device in sorted(found, key=lambda f: -f[2]["added"]):
+                was = self.marks.get(id)
+                if not was or was[0] != j["done"]:
+                    self.marks[id] = was = (j["done"], now)
+                if now - was[1] > 4:                    # it stands still, so the last speed is not true any more
+                    j["speed"] = 0
                 left = (j["size"] - j["done"]) / j["speed"] if j["speed"] > 1e4 and j["status"] in ("sending", "coming") else None
                 shown.append({"id": id, "way": way, "title": j["title"], "count": j["count"], "name": j["name"], "device": device,
                               "status": "queued" if j["status"] == "waiting" and device in taken else j["status"],
