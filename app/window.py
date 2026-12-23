@@ -1,4 +1,5 @@
 """The PinDown program: main window, small card in the corner, floating ball, tray icon, clipboard watcher."""
+import base64
 import concurrent.futures
 import ctypes
 import json
@@ -10,7 +11,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, guide, manager, startup, update
+from . import __version__, after, bridge, core, guide, manager, startup, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -220,6 +221,12 @@ class Api(guide.Guide):
                            "variants": True, "note": core.urllib.parse.unquote(links[0].split("?")[0].rstrip("/").rsplit("/", 1)[-1])}
             self._pop("offer", OFFER, **self._offer)
             return
+        if link.lower().startswith("magnet:"):      # asking what is in it means talking to strangers: only when wanted
+            named = core.urllib.parse.parse_qs(link.partition("?")[2]).get("dn")
+            self._offer = {"link": link, "state": "ok", "title": named[0] if named else self._t("magnet"), "count": 1, "size": 0,
+                           "variants": True, "note": self._t("magnet") if named else ""}
+            self._pop("offer", OFFER, **self._offer)
+            return
         mine = self._offer = {"link": link, "state": "busy"}
         r = self.look_up(link)
         if self._offer is not mine:
@@ -399,7 +406,7 @@ class Api(guide.Guide):
         r = self.look_up(link)
         if "error" in r:
             self._pop("failed", FAILED, title=self._t("from_device").format(name=name), error=r["error"])
-        elif r["variants"]:
+        elif r["variants"] or r["torrent"] and r["count"] > 1:
             self._open_new(link)
         else:
             added = self.add(link, None, None, None, None)
@@ -439,6 +446,9 @@ class Api(guide.Guide):
             return {"app": "PinDown", "take": False}
         media, height = data.get("media") is True, data["height"] if isinstance(data.get("height"), int) else 0
         link, final = (str(data.get(k) or "") for k in ("url", "finalUrl"))
+        if link.lower().startswith("magnet:"):
+            threading.Thread(target=self._open_new, args=(link,), daemon=True).start()
+            return {"take": True}
         name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
         size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
         visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
@@ -450,7 +460,7 @@ class Api(guide.Guide):
             for url in dict.fromkeys(u for u in (link, final) if u):
                 try:
                     sub, files = self._list.look_up(url, visitor, name or None, media)
-                    if sub or media or not size or files[0].size in (size, -1):
+                    if sub or media or not size or getattr(files[0], "torrent", "") or files[0].size in (size, -1):
                         found["link"] = self._list.choose_height(url, height)
                         break
                     found["error"] = core.UserError("other_file")
@@ -472,7 +482,7 @@ class Api(guide.Guide):
                 self._pop("browser_keeps", PROGRESS, title=title)
             return {"take": False}
         sub, files = self._list.found[found["link"]]
-        if sub and sum(f.path.lower().endswith(".gguf") for f in files) > 1:
+        if sub and (getattr(files[0], "torrent", "") or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
             self._open_new(found["link"])
             return {"take": True}
         task = self._list.add(found["link"], media=media)
@@ -704,10 +714,34 @@ class Api(guide.Guide):
             return {"error": {"key": "unexpected", "values": {"detail": f"{type(e).__name__}: {e}"}}}
         names = [f.path.replace(os.sep, "/") for f in files]
         kind = manager.category_of(files, sub)
-        return {"title": sub.replace("_", "/", 1) or names[0], "category": kind, "folder": self.folder_for(kind, link),
+        bt = bool(getattr(files[0], "torrent", ""))
+        return {"title": (sub if bt else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
                 "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
                 "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
-                "size": sum(max(f.size, 0) for f in files), "variants": sum(n.lower().endswith(".gguf") for n in names) > 1}
+                "size": sum(max(f.size, 0) for f in files), "variants": not bt and sum(n.lower().endswith(".gguf") for n in names) > 1}
+
+    def look_up_end(self, link):
+        """Nobody waits for the contents of this magnet link any more."""
+        torrent.cancel(link)
+
+    def pick_torrents(self):
+        """Let the user choose .torrent files on this computer."""
+        picked = self._main.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True, file_types=("BitTorrent (*.torrent)",))
+        return "\n".join(os.path.normpath(p) for p in picked or ())
+
+    def keep_torrent(self, name, data):
+        """A .torrent file was dropped on the page, which does not know where it lies. Returns the path of our copy."""
+        path = os.path.join(core.HOME, "torrents", os.path.basename(core.safe_path(str(name))))
+        try:
+            data = base64.b64decode(data)
+            if not path.lower().endswith(".torrent") or len(data) > torrent.TORRENT_MAX:
+                return ""
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        except (OSError, ValueError):
+            return ""
+        return path
 
     @staticmethod
     def _qualities(f):

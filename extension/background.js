@@ -31,9 +31,9 @@ async function send(url, more, tab) {
 async function offer(item) {
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId) return false;
-  const r = await rules(), size = Math.max(item.fileSize, item.totalBytes, 0);
-  if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6)) return false;
   const name = (item.filename || "").split(/[\\/]/).pop();
+  const r = await rules(), size = Math.max(item.fileSize, item.totalBytes, 0);
+  if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6 && !/\.torrent$/i.test(name))) return false;
   const answer = await send(item.url, { finalUrl: item.finalUrl, name, size, referrer: item.referrer });
   return !!answer?.take;
 }
@@ -77,7 +77,7 @@ chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;
-  if (!/^https?:/i.test(url)) return;
+  if (!/^(https?|magnet):/i.test(url)) return;
   const answer = await send(url, { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
   if (answer || !tab) return;
   chrome.action.setBadgeText({ text: "!", tabId: tab.id });           // PinDown is not open
@@ -194,6 +194,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       if (m.n) now[sender.documentId] = m.n; else delete now[sender.documentId];
       return now;
     });
+  } else if (m.do === "magnet" && tab && /^magnet:/i.test(m.url)) {
+    return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 6) : null));
   } else if (m.do === "font") {
     return answer(fetch("fonts/Inter.woff2").then((r) => r.arrayBuffer()).then((b) => {
       let s = "";

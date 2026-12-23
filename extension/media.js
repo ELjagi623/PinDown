@@ -438,8 +438,18 @@
     recount(false, 1200);
   });
 
+  /** Magnet links belong to PinDown too. If it is closed or this site is left out, the browser goes on as always. */
+  function clicked(e) {
+    const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
+    if (!e.isTrusted || e.button || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || !/^magnet:/i.test(link?.href) || !alive()) return;
+    e.preventDefault();
+    say({ do: "magnet", url: link.href }).then((r) => { if (!r?.take) location.href = link.href; });
+  }
+  document.addEventListener("click", clicked, true);
+
   /** The extension was removed or replaced. */
   function stop() {
+    document.removeEventListener("click", clicked, true);
     hide(true);
     off = true;
     for (const [name, f] of listeners) document.removeEventListener(name, f, { capture: true });

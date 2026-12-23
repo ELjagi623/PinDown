@@ -35,6 +35,8 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Uploading is limited during the download and stops when it is complete.
+- **Speed limit and schedule**: limit the total speed of all downloads, or set a start time, such as during the night.
+- **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
 - **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
 - **Everyday tools**: clipboard detection, sorting by file type, ZIP extraction, a floating speed indicator, and sleep or shutdown when all downloads are complete.
 - **Automatic updates** for the Windows program, the Android app and the browser extension. On a Mac, PinDown opens the download page.

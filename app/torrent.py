@@ -452,7 +452,7 @@ class TorrentDownload:
         self.work = _work(self.source.hash, [f.path for f in files], folder)
         self.total, self.done, self.begun = sum(f.size for f in files), done, None
         self.received = self.sent = self.peers = self.seeds = 0
-        self.limit, self.handle = limit, None
+        self.limit, self.handle = max(int(limit or 0), 0), None
         self.stage, self.error, self.checked, self.last_fail = "downloading", None, 0, None
         self.lock, self.halt = threading.RLock(), threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)

@@ -375,8 +375,8 @@ def find_links(text):
 def links_in(text):
     """What the user wants when pasting this: every line if all are links, else what looks like a download,
     else the first link of any kind."""
-    lines = list(dict.fromkeys(filter(None, map(str.strip, text[:TEXT].splitlines()))))
-    if lines and all(re.fullmatch(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co)/)\S+", x, re.I) for x in lines):
+    lines = list(dict.fromkeys(filter(None, (x.strip().strip('"') for x in text[:TEXT].splitlines()))))
+    if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or re.fullmatch(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co)/)\S+", x, re.I) for x in lines):
         return lines[:LINKS]
     return find_links(text) or _LINK.findall(text[:TEXT])[:1]
 

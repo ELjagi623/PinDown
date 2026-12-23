@@ -91,7 +91,7 @@ function drawSpeed() {
     tested = null;
     setDial(now.devices);
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
-    if (running && others && ["no_gain", "no_ranges", "needs_login"].includes(now.note)) status = t(now.note);
+    if (running && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     if (!others && settings.helpers !== "off") {
       const short = /^(phone_|peer_a|peer_off|adb_|searching)/.test(now.note);      // the others are whole sentences
@@ -153,7 +153,7 @@ function describe(x) {
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [problem(l.retry), part];
-  return [part, rate(l.pc + l.phone), l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
+  return [part, rate(l.pc + l.phone), l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
 function makeRow(x) {
@@ -381,11 +381,12 @@ function added(r) {
 
 /* ---------- new download ---------- */
 let check = { link: "" }, typing = 0, folder = null, relink = null;
-const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^(www\.)?(huggingface\.co|hf\.co)\/[^/\s]+\/\S+/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v);
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^(www\.)?(huggingface\.co|hf\.co)\/[^/\s]+\/\S+/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null) {
   relink = replace;
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
   $("#take").textContent = t(replace ? "resume" : "download");
+  $("#open-torrent").hidden = !!replace;
   $("#start").value = "";
   $("#start").onchange();
   useLink(link);
@@ -393,7 +394,8 @@ function openNew(link = "", replace = null) {
   $("#link").focus();
 }
 window.openNew = openNew;
-function forget() { clearTimeout(typing); check = { link: "" }; folder = null; drawCheck(); }
+const giveUp = (o) => { if (o.state === "busy" && /^magnet:/i.test(o.link)) api.look_up_end(o.link); };
+function forget() { clearTimeout(typing); for (const o of check.all || [check]) giveUp(o); check = { link: "" }; folder = null; drawCheck(); }
 /* The field grows with its lines, one link in each. */
 function fitLink() { const e = $("#link"), n = e.value.split("\n").length; e.style.height = Math.min(n, 5) * 22 + 14 + "px"; }
 const lines = (value) => [...new Set(value.split("\n").map((v) => v.trim()).filter(Boolean))];
@@ -401,6 +403,7 @@ function useLink(value) {
   forget();
   $("#link").value = value;
   fitLink();
+  requestAnimationFrame(() => { $("#link").scrollLeft = 0; });         // a long link is known by its beginning
   consider(0);
 }
 /* Look the links up, a moment after the last key. */
@@ -472,7 +475,7 @@ function drawCheck() {
   if (!check.state) { delete box.dataset.state; return; }
   if (check.all) { drawAll(); return; }
   box.dataset.state = $(".mark", box).dataset.state = check.state;
-  put($("span", box), check.state === "busy" ? t("check_link") : ok ? check.title : problem(check.error));
+  put($("span", box), check.state === "busy" ? t(/^magnet:/i.test(check.link) ? "torrent_reading" : "check_link") : ok ? check.title : problem(check.error));
   put($("small", box), ok ? contents(check) : "");
   if (!ok) return;
   const many = check.files.length > 1;
@@ -489,6 +492,7 @@ function drawCheck() {
   $("#new-folder").textContent = check.folder;
   const order = check.files.map((f, i) => [f, i]);
   if (check.variants) order.sort(([a], [b]) => /\.gguf$/i.test(b.name) - /\.gguf$/i.test(a.name));
+  if (check.torrent) order.sort(([a], [b]) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   $("#picker ul").replaceChildren(...(many ? order : []).map(([f, i]) => {
     const li = document.createElement("li"), label = document.createElement("label"), input = document.createElement("input");
     const name = document.createElement("span"), small = document.createElement("small");
@@ -533,6 +537,7 @@ $("#link").onpaste = async (e) => {                      // only the links of a 
 };
 const startTime = () => $("#start").value ? $("#start-time").value : null;
 $("#start").onchange = () => { const later = !!$("#start").value; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
+$("#open-torrent").onclick = async () => { const p = await api.pick_torrents(); if (p) useLink(p); };
 $("#paste").onclick = async () => { useLink(await api.paste()); $("#link").focus(); };
 $("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
@@ -571,6 +576,7 @@ function closeSheet(d) {
   if (!d.open || d.classList.contains("leaving")) return;
   if (d.id === "pair") endPairing();
   if (d.id === "welcome") welcomed();
+  if (d.id === "new") for (const o of check.all || [check]) giveUp(o);
   d.classList.add("leaving");
   setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
 }
@@ -820,6 +826,17 @@ addEventListener("keydown", (e) => {
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", async (e) => {
   e.preventDefault();
+  const files = [...e.dataTransfer.files].filter((f) => /\.torrent$/i.test(f.name) && f.size < 32 << 20);
+  if (files.length) {
+    const paths = await Promise.all(files.map(async (f) => {
+      const r = new FileReader(), read = new Promise((done) => { r.onloadend = done; });
+      r.readAsDataURL(f);
+      await read;
+      return api.keep_torrent(f.name, (r.result || "").split(",")[1] || "");
+    }));
+    if (paths.some(Boolean)) openNew(paths.filter(Boolean).join("\n"));
+    return;
+  }
   const found = await api.links(e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain"));
   if (found.length) openNew(found.join("\n"));
 });

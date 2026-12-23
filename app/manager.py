@@ -351,7 +351,7 @@ class Manager:
 
     def fair_share(self):
         with self.lock:
-            return core.limit.rate / max(len(self.jobs), 1)
+            return core.limit.rate // max(len(self.jobs), 1)
 
     def _limit_torrents(self):
         """Torrents keep to the limit by themselves, so tell them how much the others leave. If those want more than they

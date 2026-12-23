@@ -369,7 +369,8 @@ class Tests(unittest.TestCase):
         for text, links in (("https://x.com/a.zip\r\n\r\nhttps://x.com/get?id=1\nhttps://x.com/a.zip\n", ["https://x.com/a.zip", "https://x.com/get?id=1"]),
                             ("Part 1: https://x.com/a.zip, part 2: https://x.com/b.zip. More at https://x.com/help", ["https://x.com/a.zip", "https://x.com/b.zip"]),
                             ("see https://x.com/get?id=1 and https://x.com/2", ["https://x.com/get?id=1"]),
-                            ("hf.co/a/b\nmagnet:?xt=urn:btih:abc", ["hf.co/a/b", "magnet:?xt=urn:btih:abc"]), ("Note: nothing here", []), ("", [])):
+                            ("hf.co/a/b\nmagnet:?xt=urn:btih:abc", ["hf.co/a/b", "magnet:?xt=urn:btih:abc"]), ("Note: nothing here", []), ("", []),
+                            ('"' + os.path.join(self.dir, "my file.torrent") + '"', [os.path.join(self.dir, "my file.torrent")])):
             self.assertEqual(core.links_in(text), links, text)
         self.assertEqual(len(core.find_links("\n".join(f"https://x.com/{i}.zip" for i in range(500)))), core.LINKS)
 

@@ -525,6 +525,32 @@ class TorrentTests(unittest.TestCase):
 
     # ---- in the list of downloads
 
+    def test_one_limit_for_torrents_and_others(self):
+        self.addCleanup(core.limit.set, 0)
+        self.share(data := self.make("big.bin", {"": 60 * MB}))
+        link, m = self.put(data), self.manage()
+        m.set_limit("2")
+        m.look_up(link)
+        big = m._task(m.add(link)["id"])
+        self.wait(lambda: big["done"] > MB)
+        time.sleep(3)
+
+        def total():
+            return sum(t["done"] for t in m.tasks)
+        before, began = total(), time.time()                        # one peer sends in bursts, so measure for a while
+        time.sleep(9)
+        alone = (total() - before) / (time.time() - began) / 1e6
+        self.assertTrue(1.4 < alone < 2.5, alone)
+        m.look_up(T.BASE + "/file.bin")
+        web = m._task(m.add(T.BASE + "/file.bin")["id"])            # 5 MB from a fast site
+        before, began, had = total(), time.time(), big["done"]
+        self.until(web["id"], "finished")
+        took = time.time() - began
+        both = (total() - before) / took / 1e6
+        self.assertTrue(1.2 < both < 2.9 and took > 2.8 and big["done"] - had > MB, (both, took, big["done"] - had))
+        m.set_limit("0")
+        self.wait(lambda: big["status"] == "finished", 20)
+
     def test_in_the_list(self):
         data = self.make("My_Film", {"film.mkv": 6 * MB, "film.txt": 5000, "extra.iso": MB})
         _, sharer = self.share(data, speed=2 * MB)
