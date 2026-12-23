@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PinDown</title>
+<script>document.documentElement.dataset.look = location.hash === "#dark" ? "dark" : "light";</script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="guide.css">
 </head>
@@ -74,7 +75,7 @@
 </main>
 
 <div id="menu" role="menu" hidden></div>
-<p id="toast" role="alert" popover="manual"></p>
+<div id="toast" role="alert" popover="manual"><span></span><button hidden></button></div>
 
 <dialog id="new">
   <div class="head"><h2 id="new-title"></h2><button class="text" id="open-torrent" data-text="open_torrent"></button></div>
@@ -125,6 +126,14 @@
           <label><input type="radio" name="language" value="zh"><span lang="zh">中文</span></label>
         </div>
       </div>
+      <div class="line"><span data-text="look"></span>
+        <div class="segment" role="radiogroup">
+          <label><input type="radio" name="look" value="system"><span data-text="look_system"></span></label>
+          <label><input type="radio" name="look" value="light"><span data-text="look_light"></span></label>
+          <label><input type="radio" name="look" value="dark"><span data-text="look_dark"></span></label>
+        </div>
+      </div>
+      <label class="line"><span data-text="zoom"></span><select id="zoom"></select></label>
       <label class="line"><span data-text="clipboard"></span><input type="checkbox" role="switch" data-setting="clipboard"></label>
       <label class="line"><span data-text="popups"></span><input type="checkbox" role="switch" data-setting="popups"></label>
       <label class="line" id="ball-line"><span data-text="ball"></span><input type="checkbox" role="switch" data-setting="ball"></label>
@@ -243,6 +252,7 @@
   <div class="link" aria-hidden="true"><span id="welcome-browsers"></span><i></i><i></i><i></i><img src="icon.png" alt=""></div>
   <h2 data-text="welcome"></h2>
   <p data-text="welcome_text"></p>
+  <label class="line" id="welcome-startup"><div class="grow"><span data-text="startup"></span><small data-text="startup_note"></small></div><input type="checkbox" role="switch" data-setting="startup"></label>
   <div class="row"><button class="quiet" data-close data-text="not_now"></button><button id="welcome-yes" data-text="guide"></button></div>
 </dialog>
 
