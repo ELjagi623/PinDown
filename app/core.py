@@ -40,7 +40,7 @@ GROW_WAIT = 3                     # seconds of measuring before and after adding
 SMALL = 8                         # small files of a repository at a time
 NET_PATIENCE = 15 * 60            # seconds without any success before giving up
 SITE_PATIENCE = 60
-PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
+GAIN = 1                          # seconds that must be won before work is taken off a connection
 ENDING = 4                        # in the last seconds, first see whether the others get faster by themselves
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 2                    # seconds between notes of what has arrived, for the case of a crash
@@ -425,7 +425,7 @@ def _locate(url, visitor):
                 raise e
         return found or (url, *_direct(url, visitor))
     except UserError as e:
-        page = sites.page(url)
+        page = not visitor and sites.page(url)      # from the browser it was no page, so something else is the matter
         if page and (e.key in ("web_page", "denied") or url == given and e.key in ("not_found", "site_error", "bad_link")):
             raise UserError(page)
         raise
@@ -932,17 +932,17 @@ class _Job:
         self.marks = deque([(time.time(), 0)], 4)       # (time, bytes) now and then, for the recent speed
 
     def received(self, count):
-        self.got += count
         self.moved = time.time()
+        if not self.got:                                # the wait for the first bytes says nothing about the speed
+            self.marks = deque([(self.moved, 0)], 4)
+        self.got += count
         if self.moved - self.marks[-1][0] > 0.5:
             self.marks.append((self.moved, self.got))
 
     def seconds_for(self, size):
         """How long this connection needs for that many more bytes, going by the last few seconds."""
-        if self.got and time.time() - self.moved > 3:       # it has stopped; what it did before says nothing
-            return size * 1e9
         when, got = self.marks[0]
-        return size * max(time.time() - when, 0.1) / max(self.got - got, 1)
+        return size * max(time.time() - when, 0.5) / max(self.got - got, 1)
 
 
 class Advisor:
@@ -1016,6 +1016,7 @@ class Download:
         self.starting = 0                   # connections that begin together and share the work out evenly
         self.pace = {}                      # device -> bytes per second of one connection, when it ended last
         self.delay = {}                     # device -> seconds until a new connection brings something
+        self.moved = 0.0                    # when any connection last brought something
         self.idle_since = None              # since when somebody finds nothing to do
         self.unfit = set()                  # (device, entry): it can't fetch that file
         self.refused = False
@@ -1306,11 +1307,10 @@ class Download:
             found = self._gap(device, share)
             if not found and not limit.holding():       # doing something twice would waste what is allowed
                 self.idle_since = self.idle_since or time.time()
-                slow = [k for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit
-                        and all(self._slow(self.jobs[i], self._rest(self.jobs[i])) for i in a)]
-                if slow:
-                    last = {k: self.jobs[next(iter(self.active[k]))] for k in slow}
-                    e, n = max(slow, key=lambda k: self._seconds(last[k], self._rest(last[k])))
+                last = {k: self.jobs[next(iter(a))] for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit}
+                last = {k: j for k, j in last.items() if self._slow(device, j, self._rest(j))}
+                if last:
+                    e, n = max(last, key=lambda k: self._seconds(last[k], self._rest(last[k])))
                     if e.spread and self._refine(e, self._rest(last[e, n]) // 8):
                         found = self._gap(device)       # take over a part of what is left
                     else:                               # too little to share: both fetch it, and the faster one wins
@@ -1329,7 +1329,7 @@ class Download:
 
     def _gap(self, device, share=1):
         """The stretch that would otherwise be fetched last, or None. With `share`, only that part of everything free."""
-        best, most, mine, open_ = None, (0, 0), None, 0
+        best, most, open_ = None, (0, 0), 0
         for e, a, b in self._gaps(device):
             coming = [self.jobs[i] for i in self.active.get((e, a - 1), ()) if self.jobs[i].last >= a]
             size = (b - a + 1) * e.piece
@@ -1340,12 +1340,11 @@ class Download:
                 continue
             job, whole = coming[0], self._rest(coming[0]) + size
             needs = self._seconds(job, whole)
-            if (0, needs) <= most or not self._slow(job, whole):
-                continue                                     # it is done sooner than a new connection
+            if (0, needs) <= most or not self._slow(device, job, whole):
+                continue
             first = a
             if e.spread:                                     # both should be done at the same time
-                mine = mine or self._pace(device) or whole / needs
-                keep = (whole + self.delay.get(device, 0) * mine) / (1 + mine * needs / whole) - self._rest(job)
+                keep = whole / needs * self._together(device, whole, needs) - self._rest(job)
                 first = min(b, a + max(0, round(keep / e.piece)))
             best, most = (e, first, b), (0, needs)
         if best and most[0] and best[0].spread and share > 1:       # so that nobody has to be cut short later
@@ -1359,22 +1358,36 @@ class Download:
         return now[len(now) // 2] if now else self.pace.get(device, 0)
 
     def _seconds(self, job, size):
-        """How long this connection will need for that many bytes. A new one is taken for as fast as the others."""
-        if not job.got and time.time() - job.moved < 3:
-            others = sorted(j.seconds_for(1) for a in self.active.values() for i in a if (j := self.jobs[i]).got)
-            return size * others[len(others) // 2] if others else 0
-        return job.seconds_for(size)
+        """How long this connection will need for that many bytes."""
+        now, delay = time.time(), self.delay.get(job.device, 1)
+        if job.got:
+            # It has stopped, and that is not because nobody gets anything at the moment.
+            if now - job.moved > (3 if now - self.moved < 1 else 6):
+                return size * 1e9
+            return job.seconds_for(size)
+        waited = now - job.moved                            # not begun yet: taken for as fast as the others
+        if waited > max(3, 2 * delay):
+            return size * 1e9
+        pace = self._pace(job.device) or max(map(self._pace, self.delay), default=0)
+        return max(delay - waited, 0) + size / pace if pace else 0
 
-    def _slow(self, job, size):
-        """Is it worth taking work off this connection? Where the whole line is limited, the last ones get faster when the
-        others are done, and helping would only cost. So in the last seconds this is watched for a moment first."""
+    def _together(self, device, size, needs):
+        """Seconds if a new connection of this device shares the work with the one that needs so long for it alone."""
+        old = size / needs
+        new = self._pace(device) or max(old, 1e5)
+        return (size + self.delay.get(device, 0) * new) / (old + new)
+
+    def _slow(self, device, job, size):
+        """Is it worth taking work off this connection? A new one takes a while until it brings anything. And where the whole
+        line is limited, the last ones get faster when the others are done, so that helping would only cost: in the last
+        seconds this is watched for a moment first."""
         needs = self._seconds(job, size)
-        if needs < PATIENCE + min(self.delay.values(), default=0):
+        if not needs or needs - self._together(device, size, needs) < max(GAIN, self.delay.get(device, 0) / 2):
             return False
         if self.idle_since and time.time() - self.idle_since > 1:
             return True
         jobs = [self.jobs[i] for a in self.active.values() for i in a]
-        speed = sum(1 / max(self._seconds(j, 1), 1e-9) for j in jobs if j.got)
+        speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
         left = sum(map(self._rest, jobs)) + sum(len(f) * e.piece for e, f in self.free.items())
         if speed and left / speed > ENDING:
             return True
@@ -1452,6 +1465,7 @@ class Download:
         e, device = job.entry, job.device
         with self.lock:
             job.received(count)
+            self.moved = job.moved
             self.bytes[device] = self.bytes.get(device, 0) + count
             while count:                    # the pieces may have been cut smaller in the meantime
                 tries = self.active.get((e, job.n))
@@ -1599,7 +1613,8 @@ class Download:
                     if f.write(data) != len(data):
                         raise OSError(errno.ENOSPC, "short write")
                     if not job.got:
-                        self.delay[device] = min(time.time() - began, 3)
+                        took = time.time() - began
+                        self.delay[device] = (self.delay.get(device, took) + took) / 2
                     more = self._advance(job, len(data))        # counted only once they are in the file
                     limit.take(len(data), self.halt)
                     if not more:

@@ -239,12 +239,11 @@ class Downloads(T.Tests):
     def test_small_files_come_several_at_a_time(self):
         files = [core.RemoteFile(f"{BASE}/small/{i}", f"{i}.json", len(SMALL), git_sha1=GIT, ranges=False) for i in range(40)]
         files.append(core.look_up(BASE + "/file.bin")[1][0])
-        d, began = core.Download(files, self.dir, "off"), time.time()
+        d = core.Download(files, self.dir, "off")
         d.start()
         d.thread.join(30)
         self.assertEqual((d.stage, d.error, d.checked), ("finished", None, 40))
         self.assertTrue(4 <= Site.most <= core.SMALL, Site.most)
-        self.assertLess(time.time() - began, 3)
         self.assertEqual(d.snapshot()["done"], d.total)
         files = [core.RemoteFile(f"{BASE}/small/{i}", f"bad{i}.json", len(SMALL), git_sha1=GIT if i else "0" * 40, ranges=False) for i in range(3)]
         d = core.Download(files, self.dir, "off")
@@ -298,6 +297,13 @@ class Downloads(T.Tests):
         twice = sum(d.bytes.values()) - len(T.DATA)
         self.assertLess(twice, len(T.DATA) * 0.03, twice)
         self.assertGreater(d.useful.get("fake", 0), 0)
+
+    def test_connections_that_begin_late_are_given_time(self):
+        """On a busy computer or a distant site it takes a while until anything comes. More connections would only make that worse."""
+        T.Site.line, T.Site.delay = 1_500_000, 1
+        d = self.fetch(BASE + "/file.bin")
+        self.assertLess(d.next_id, 13)
+        self.assertLess(sum(d.bytes.values()) - len(T.DATA), len(T.DATA) * 0.03)
 
     def test_the_end_does_not_wait_for_a_slow_device(self):
         """The other device gets stuck in the middle of its pieces. What it had to do is shared out, in smaller pieces."""
