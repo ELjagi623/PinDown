@@ -1042,7 +1042,7 @@ def _handle(window):
 def _in_front(window):
     if MAC and window:
         return mac.in_front(window)
-    if not WINDOWS or not window:
+    if not WINDOWS or not window or not window.native:       # a browser may ask before the window is there
         return False
     front = ctypes.windll.user32.GetForegroundWindow
     front.restype = ctypes.c_void_p
