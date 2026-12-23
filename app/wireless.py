@@ -1,15 +1,18 @@
-"""Phones that help through the PinDown app for Android: over the cable, or without one.
+"""Phones that help through the PinDown app for Android: over the cable, over the network both are in, or by radio.
 
-On the cable the app is reached through adb, which touches no radio. Without a cable the phone is only called when the
-user has switched that on (`switch`): a private network makes the computer's Wi-Fi card change channels all the time on
-some networks, which slows down its own connection. Whoever gains nothing from it is left alone for a long while.
+* On the cable the app is reached through adb, which touches no radio.
+* In the same network, where devices may talk to each other, the computer asks and the phone answers. That is an ordinary
+  part of PinDown. It always is the computer that connects, so no firewall is in the way.
+* Many schools and hotels keep the devices in their network apart. The cable works there. As an experiment, which the user
+  has to switch on (`switch`), the computer can also call over Bluetooth and open a private network for the phone, next to
+  its normal Wi-Fi. That makes some Wi-Fi cards change channels all the time, which slows down the computer's own
+  connection. Whoever gains nothing from it is left alone for a long while.
 
-Without a cable the computer calls (over Bluetooth and, where devices may talk to each other, over the network), the phone answers.
-If the router keeps the two apart, as in many schools and hotels, the computer opens a private network for the phone,
-next to its normal Wi-Fi. The phone still downloads over its own Wi-Fi connection, never over mobile data (Wifi.java).
+In every case the phone downloads over its own Wi-Fi connection, never over mobile data (Wifi.java).
 
-Every phone has its own pairing code. Requests are encrypted and every block of data carries a check value (Link.java).
-In the other direction, links shared to PinDown on the phone come here: `on_link`."""
+Every phone has its own pairing code. It is given over the cable, typed in, or agreed upon: both show the same six digits,
+as when two computers are paired (peers.py, Meeting.java). Requests are encrypted and every block of data carries a check
+value (Link.java). In the other direction, links shared to PinDown on the phone come here: `on_link`."""
 import hashlib
 import hmac
 import io
@@ -34,10 +37,14 @@ APP = "app.pindown"
 LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 APART = 4               # seconds without an answer on the network before the private one is opened
 LINGER = 25             # seconds to stay connected after the last download
+NEAR = 10               # seconds between looks at the phones in this network while somebody watches; a look wakes no phone
+FAR = 60                # and otherwise
+DECIDE = 90             # seconds to compare the digits
 PROOF, WORTH = 12, 1e6  # after so many seconds a phone without a cable has to bring this many bytes per second
 QUIET = 1800            # otherwise the radios stay quiet for half an hour
 LOOK, PASSWORD = 1, 2   # what is open for the phone, see Direct.java
 LINKS, PAIRED, LOW, NO_WIFI, METERED = 1, 2, 3, 4, 5        # what a phone signals, see Post.java
+NO = ("", "low", "none", "metered", "off")      # why a phone does not help, in the answer to a look, see HelpService.java
 REFUSED = {"low": "phone_low", "none": "phone_no_wifi", "metered": "phone_metered", "off": "phone_off",
            LOW: "phone_low", NO_WIFI: "phone_no_wifi", METERED: "phone_metered"}
 BAND = 1                # 2.4 GHz: phones can use it next to their 5 GHz Wi-Fi, without switching to and fro
@@ -223,8 +230,12 @@ class Channel(io.RawIOBase):
 
 
 def _connect(address, seconds):
+    return socket.create_connection(_where(address), seconds)
+
+
+def _where(address):
     host, _, port = address.partition(":")
-    return socket.create_connection((host, int(port or PORT)), seconds)
+    return host, int(port or PORT)
 
 
 def _until_there(sock):
@@ -286,6 +297,30 @@ def _addresses(url):
     return found
 
 
+def _agree(sock):
+    """The computer's half of the pairing with digits, the same as between two computers (peers.py): it commits to its key
+    before it sees the phone's, so nobody in between can choose the digits. Returns (keys, digits)."""
+    from .peers import _x25519
+    mine = secrets.token_bytes(32)
+    opened = _x25519(mine) + secrets.token_bytes(16)
+    sock.sendall(b"PNDP" + hashlib.sha256(b"PinDown commit" + opened).digest())
+    theirs = b""
+    while len(theirs) < 48:
+        got = sock.recv(48 - len(theirs))
+        if not got:
+            raise OSError("closed")
+        theirs += got
+    if theirs == bytes(48):
+        raise core.UserError("phone_closed")
+    sock.sendall(opened)
+    shared = _x25519(mine, theirs[:32])
+    if not any(shared):
+        raise OSError("bad key")
+    base = _mac(hashlib.sha256(b"PinDown pair 2" + shared).digest(), opened, theirs)
+    code = "".join(LETTERS[b & 31] for b in _mac(base, b"code")[:16])
+    return Keys(code), "%06d" % (int.from_bytes(_mac(base, b"digits")[:8], "big") % 1000000)
+
+
 # ---------------------------------------------------------------- the helper
 
 class Wireless:
@@ -296,15 +331,19 @@ class Wireless:
         self.lock, self.loading = threading.RLock(), threading.Lock()
         self.wanted = 0.0                   # until when somebody needs the phones
         self.since = 0.0
-        self.here = {}                      # phone id -> {"address", "seen", "asked", "no"}
+        self.here = {}                      # phone id -> {"address", "seen", "asked", "until", "no"}; `until`: when it counts as gone
         self.cables = {}                    # phone id -> {"serial", "address", "no"} for phones on the cable
         self.asked_cable = {}               # serial -> (phone id or "", when)
         self.renewed = set()                # serials that were given a newer app, or refused it
-        self.on, self.quiet = False, 0.0    # may phones be called without a cable? Not before this time.
-        self.got, self.first = 0, None      # what came without a cable since when, to see if it is worth it
+        self.on, self.quiet = False, 0.0    # may the radios be used? Not before this time.
+        self.got, self.first = 0, None      # what came by radio since when, to see if it is worth it
         self.told = {}                      # phone id -> (what it signalled, when)
         self.greeting = set()               # who is being talked to right now
-        self.note = "phone_paired"
+        self.note = "searching"
+        self.watched = 0.0                  # when somebody last looked at the list of devices
+        self.looked, self.silent = 0.0, 0   # the last look at the phones in this network; how many in a row found nobody
+        self.found = {}                     # phones that wait to be paired: id -> {"address", "name", "seen"}
+        self.meeting, self.choice = None, threading.Event()         # a pairing with digits, as in peers.py
         self.running = self.listening = self.closed = False
         self.sheet = 0.0                    # when the code was last on the screen
         self.callback, self.taken = None, []
@@ -339,7 +378,7 @@ class Wireless:
 
     @property
     def keys(self):
-        """The code for the next phone. While it is on the screen, that phone is called as well."""
+        """The code for the next phone. While the sheet with it is open, that phone is called as well."""
         self.sheet = time.time()
         return self.next
 
@@ -355,15 +394,17 @@ class Wireless:
         self._save()
 
     def switch(self, on):
-        """The user's choice: may phones help without a cable?"""
+        """The user's choice: may the radios be used where the network keeps the devices apart?"""
         self.on, self.quiet = bool(on), 0.0
-        if not on:
-            self.wanted = 0.0 - LINGER
         self._save()
 
     def enough(self):
-        """It brought nothing: leave at once, and do not disturb the computer's Wi-Fi again for a while."""
-        self.quiet, self.wanted = time.time() + QUIET, 0.0 - LINGER
+        """The private network brought nothing: close it at once, and do not disturb the computer's Wi-Fi again for a while."""
+        self.quiet = time.time() + QUIET
+
+    @property
+    def radio(self):
+        return self.on and time.time() >= self.quiet
 
     # ---- used by downloads
 
@@ -371,7 +412,7 @@ class Wireless:
         """Keep the phones around for some seconds. Call again to stay connected."""
         with self.lock:
             now = time.time()
-            if not self.on or now < self.quiet:
+            if not self.phones and now - self.sheet > 5:
                 return
             if now > self.wanted + LINGER:
                 self.since = now
@@ -385,13 +426,22 @@ class Wireless:
         with self.lock:
             if not self.phones:
                 return [], "phone_none"
-            there = {**self.here, **self.cables}            # the cable is better
+            now = time.time()
+            there = {**{i: p for i, p in self.here.items() if p["until"] > now}, **self.cables}         # the cable is better
             fit = ["air:" + i for i, p in there.items() if not p["no"] and i in self.phones]
             why = [p["no"] for p in there.values() if p["no"]] + [w for w, t in self.told.values() if time.time() - t < 60]
         if fit:
             return fit, "phone_ready"
-        return [], next((REFUSED[w] for w in why if w in REFUSED), "phone_cable" if not self.on else
-                        "phone_no_gain" if time.time() < self.quiet else self.note)
+        return [], next((REFUSED[w] for w in why if w in REFUSED), "phone_no_gain" if self.on and now < self.quiet else self.note)
+
+    def status(self, id):
+        """One key: how is this paired phone?"""
+        with self.lock:
+            p = self.cables.get(id) or self.here.get(id)
+            if p and (id in self.cables or p["until"] > time.time()):
+                return "searching" if p["no"] == "wait" else REFUSED.get(p["no"], "phone_ready")
+            what, when = self.told.get(id, (0, 0))
+            return REFUSED[what] if time.time() - when < 60 else "searching" if self.note == "searching" else "phone_away"
 
     def info(self, device):
         id = device[4:]
@@ -406,7 +456,7 @@ class Wireless:
             cable = id in self.cables
             there, phone = self.cables.get(id) or self.here.get(id), self.phones.get(id)
         request = {"do": "fetch", "url": url, "lo": lo, "hi": hi, "headers": {k: v for k, v in (headers or {}).items() if k.lower() != "cookie"}}
-        return Fetch(Channel(Keys(phone["code"]) if phone else self.next, there["address"] if there else "", request, None if cable else self._arrived))
+        return Fetch(Channel(Keys(phone["code"]) if phone else self.next, there["address"] if there else "", request, self._arrived if there and _spot(there["address"]) else None))
 
     def road(self, device):
         """For torrents, see roads.py. Only a phone on the cable can do that: the app itself has no such road."""
@@ -424,6 +474,7 @@ class Wireless:
             self._once(Keys(phone["code"]), there["address"], {"do": "begin", "title": title[:200], "name": platform.node()})
 
     def _arrived(self, n):
+        """Over the private network."""
         self.got += n
         self.first = self.first or time.time()
 
@@ -444,15 +495,21 @@ class Wireless:
 
     def _listen(self):
         """Looks in on the phones on the cable, and hears those nearby. For that the computer sends nothing."""
-        air, tried, n, listening = self._native(), {}, 0, False
+        air, tried, n, listening, near = None, {}, 0, False, _Ear()
         try:
             while not self.closed:
                 time.sleep(1)
                 n += 1
                 if n % 2:
                     self._cables()
-                # Switched off means no radio at all. Only the sheet with the pairing code listens, while it is open.
-                if not air or not (self.on and self.phones or time.time() - self.sheet < 5):
+                try:
+                    self._look_near(near)
+                except (OSError, ValueError):           # the network has just gone
+                    pass
+                # Switched off means no radio at all.
+                wanted = self.on and (self.phones or time.time() - self.sheet < 5)
+                air = air or wanted and self._native()
+                if not air or not wanted:
                     if air and listening:
                         listening = air.StopListening()
                     continue
@@ -470,6 +527,7 @@ class Wireless:
                         self.greeting.add(id)
                         threading.Thread(target=self._by_bluetooth, args=(keys, int(address), int(kind)), daemon=True).start()
         finally:
+            near.close()
             if air:
                 air.StopListening()
             for id in list(self.cables):
@@ -499,6 +557,155 @@ class Wireless:
                 self.callback(mark[2], str(r.get("name") or "Android")[:40])
         if self.callback and r.get("links"):
             line.ask({"do": "took", "n": [int(x["n"]) for x in r["links"]]})
+
+    # ---- phones in the same network
+
+    def _look_near(self, ear):
+        """Is a paired phone here, and does it have something for us? An answer to this costs the phone next to nothing, so the
+        user can see who is there before anything is downloaded. With the sheet open it also finds phones that wait to be paired."""
+        now = time.time()
+        for a, data in ear.heard():
+            self._heard_near(a, data, ear, now)
+        with self.lock:
+            open_, seen = now - self.sheet < 5, now - self.watched < 5
+            phones = [(i, Keys(p["code"]), p.get("address")) for i, p in self.phones.items() if i not in self.cables]
+            pause = 2 if open_ or seen and self.silent < 3 else NEAR if seen and self.silent < 6 else NEAR * 3 if seen else FAR
+            if now - self.looked < pause or not (phones or open_) or self.running and not open_:
+                return
+            if phones and self.silent > 1 and self.note == "searching" and not self.running:
+                self.note = "phone_away"
+            self.looked, self.silent = now, self.silent + 1
+        ear.look([k for _, k, _ in phones], {a for _, _, a in phones if a}, open_)
+
+    def _heard_near(self, address, data, ear, now):
+        if data[:4] == b"PD=4" and data[4:12] == ear.ring and now - self.sheet < 5 and len(self.found) < 20:
+            try:
+                d = json.loads(data[12:])
+                id = "".join(c for c in str(d["id"]) if c.isalnum())[:16]
+                self.found[id] = {"address": address, "name": _clean(d.get("name")), "seen": now}
+            except (ValueError, KeyError, TypeError):
+                pass
+            return
+        for i, k in self._everybody():
+            if not i:
+                continue
+            if data[:4] == b"PD!3" and len(data) == 36 and hmac.compare_digest(_mac(k.key, b"knock", data[4:20])[:16], data[20:]):
+                self._greet(k, address)                     # it has a link for us
+                return
+            q = next((q for code, _, q in ear.questions if code == k.code and len(data) == 22 and data[:4] == b"PD:3"
+                      and hmac.compare_digest(_mac(k.key, b"there", q, data[20:])[:16], data[4:20])), None)
+            if not q:
+                continue
+            with self.lock:
+                self.silent, old = 0, self.here.get(i)
+                self.here[i] = {"address": address, "seen": now, "asked": old["asked"] if old else 0.0, "until": now + 2.5 * FAR,
+                                "no": NO[data[20]] if data[20] < len(NO) else "off"}
+                self.told.pop(i, None)
+                if self.phones[i].get("address") != address:
+                    self.phones[i]["address"] = address
+                    self._save()
+            if data[21]:
+                self._greet(k, address)
+            return
+
+    def nearby(self):
+        """Asked every second while the sheet shows the page for Android: which phones wait to be paired, and how does it go?
+        The same words as `Peers.nearby`."""
+        now = time.time()
+        with self.lock:
+            if now - self.sheet > 5:
+                self.found, self.opened = {}, now
+            self.sheet = now
+            found = [{"address": f["address"], "name": f["name"], "kind": "android"} for i, f in sorted(self.found.items(), key=lambda f: f[1]["name"])
+                     if now - f["seen"] < 7]
+        places = _places()
+        self.want()                             # so that a phone that was just given the code is found
+        return {"name": "", "found": found, "pairing": dict(self.meeting) if self.meeting else None, "note": "" if places else "web_offline",
+                "address": "", "code": self.next.pretty(), "long": now - self.opened > 20}
+
+    opened = 0.0
+
+    def nearby_end(self):
+        self.sheet = 0.0
+        self.answer(False)
+        if self.meeting and self.meeting["state"] in ("done", "failed"):
+            self.meeting = None
+
+    def ask(self, address):
+        """Pair with a phone that `nearby` has found, or one at an address the user typed."""
+        address = str(address).strip()
+        with self.lock:
+            if not re.fullmatch(r"[\w.-]+(:\d{1,5})?", address, re.A) or self.meeting and self.meeting["state"] in ("busy", "code", "wait"):
+                return False
+            self.choice = threading.Event()
+            self.meeting = {"state": "busy", "name": "", "kind": "android", "code": ""}
+        threading.Thread(target=self._pair, args=(address,), daemon=True).start()
+        return True
+
+    def answer(self, yes):
+        """The user has compared the digits."""
+        m = self.meeting
+        if m and m["state"] == "code":
+            m["state"] = "wait" if yes else "failed"
+            self.choice.set()
+
+    def _pair(self, address):
+        sock, mine = None, self.meeting
+        fail = lambda note: mine.update(state="failed", note=note)
+        try:
+            try:
+                sock = _connect(address, 5)
+            except (OSError, ValueError):
+                return fail("phone_unreachable")
+            sock.settimeout(10)
+            keys, digits = _agree(sock)
+            line = Line(keys, sock)
+            who = line.ask({"do": "pair", "name": platform.node()})
+            id, name = "".join(c for c in str(who["id"]) if c.isalnum())[:16], _clean(who.get("name"))
+            if not id:
+                raise ValueError("id")
+            mine.update(name=name, code=digits, state="code")
+            theirs, turn = [], threading.Event()
+            sock.settimeout(DECIDE + 5)
+
+            def listen():
+                try:
+                    kind, data = line.message()
+                    theirs.append(kind == b"J" and json.loads(data).get("yes") is True)
+                except (OSError, ValueError, AttributeError):
+                    theirs.append(None)
+                turn.set()
+            threading.Thread(target=listen, daemon=True).start()
+            end, said = time.time() + DECIDE, False
+            while time.time() < end and not self.closed:
+                if self.choice.is_set() and not said:
+                    said = True
+                    line.send({"do": "yes" if mine["state"] == "wait" else "no"})
+                    if mine["state"] != "wait":
+                        return fail("")
+                if turn.is_set() and not theirs[0]:
+                    return fail("peer_failed" if theirs[0] is None else "peer_refused")
+                if said and turn.is_set():
+                    sock.settimeout(8)
+                    kind, data = line.message()             # it has written the code down
+                    if kind != b"J" or json.loads(data).get("done") is not True:
+                        return fail("peer_failed")
+                    now = time.time()
+                    with self.lock:
+                        self.phones[id] = {"name": name, "code": keys.code, "address": address}
+                        self.here[id] = {"address": address, "seen": now, "asked": now, "until": now + FAR, "no": ""}
+                        self.found.pop(id, None)
+                    self._save()
+                    mine.update(state="done")
+                    return
+                time.sleep(0.05)
+            fail("peer_failed")
+        except core.UserError as e:
+            fail(e.key)
+        except (OSError, ValueError, KeyError, TypeError):
+            fail("peer_failed")
+        finally:
+            _hang_up(sock)
 
     # ---- phones on the cable
 
@@ -589,8 +796,8 @@ class Wireless:
             self._save()
 
     def _run(self):
-        air, ear, self.calls = self._native(), _Ear(), []
-        alone, asked, opened, secret, strangers = {}, 0.0, 0.0, self.secret, {}
+        air, ear, self.calls = None, _Ear(), []
+        alone, asked, opened, secret, strangers, began, dialed = {}, 0.0, 0.0, self.secret, {}, time.time(), 0.0
         self.first, self.got = None, 0
         try:
             while not self.closed and time.time() < self.wanted + LINGER:
@@ -598,10 +805,17 @@ class Wireless:
                 if self.first and now - self.first > PROOF:
                     if self.got / (now - self.first) < WORTH:
                         self.enough()
-                        break
                     self.first, self.got = None, 0
+                if self.radio:
+                    air = air or self._native()
+                elif air:                           # switched off, or it was not worth it
+                    self._call([], 0)
+                    self._close_network(air)
+                    air, opened = None, 0.0
+                    with self.lock:
+                        self.here = {i: p for i, p in self.here.items() if not _spot(p["address"])}
                 everybody = self._everybody()
-                missing = [(i, k) for i, k in everybody if i not in self.here]
+                missing = [(i, k) for i, k in everybody if i not in self.here and i not in self.cables]
                 if secret != self.secret:           # a phone was forgotten: it must not get in again
                     if air:
                         self._close_network(air)
@@ -618,10 +832,15 @@ class Wireless:
                         how = self._open_network(air, secret)
                         if how == PASSWORD and now - opened > 30 and not self.here:     # the old way may work for this phone
                             self.password_works, opened = False, now
-                    self._call([k for _, k in missing], how)
-                    if now - asked > 1:
+                    self._call([k for _, k in missing] if air else [], how)
+                    if now - asked > (1 if now - began < 30 or air else 5):
                         asked = now
                         ear.ask([k for _, k in missing], air, {self.phones.get(i, {}).get("address") for i, _ in missing} - {None})
+                    if now - dialed > 15:           # some networks lose the questions, but not a connection to where it was last
+                        dialed = now
+                        for i, k in missing:
+                            if i and self.phones.get(i, {}).get("address"):
+                                self._greet(k, self.phones[i]["address"])
                 else:
                     self._call([], 0)
                 for i, k in everybody:
@@ -645,7 +864,7 @@ class Wireless:
                     if now - p["asked"] > 4 and i in self.phones:
                         p["asked"] = now
                         self._greet(Keys(self.phones[i]["code"]), p["address"])
-                    if now - p["seen"] > 14 or i not in self.phones:
+                    if now > p["until"] or i not in self.phones:
                         self.here.pop(i, None)
                 time.sleep(0.3)
         finally:
@@ -654,7 +873,10 @@ class Wireless:
             if air:
                 self._close_network(air)
             with self.lock:
-                self.here, self.running, self.note = {}, False, "phone_paired"
+                for p in self.here.values():        # still in this network, as far as we know; `_look_near` goes on asking
+                    p["until"] = max(p["until"], time.time() + 1.5 * FAR)
+                self.here = {i: p for i, p in self.here.items() if not _spot(p["address"])}
+                self.running, self.note, self.looked = False, "searching" if self.here else "phone_away", 0.0
             if time.time() < self.wanted and not self.closed:       # wanted again at the last moment
                 self.want()
 
@@ -675,6 +897,9 @@ class Wireless:
             for c in list(self.cables.values()):            # plugged out and in again, or adb has started anew: set it up afresh
                 if c["address"] == address and isinstance(e, ConnectionRefusedError):
                     c["seen"] = 0
+            for p in list(self.here.values()):
+                if p["address"] == address:                 # it answered in the last seconds: once may be bad luck
+                    p["until"] = min(p["until"], p["seen"] + 14)
         finally:
             _hang_up(sock)
             self.greeting.discard(mark)
@@ -692,14 +917,15 @@ class Wireless:
 
     def _talk(self, keys, line, address):
         """The phone has proven that it knows the code. Who is it, and how is it?"""
-        info = line.ask({"do": "hello", "name": platform.node()})
+        info = line.ask({"do": "hello", "name": platform.node(), "radio": self.on})
         id = "".join(c for c in str(info["id"]) if c.isalnum())[:16]
-        name = str(info.get("name") or "Android")[:40]
+        name = _clean(info.get("name"))
         with self.lock:
             old, before = self.phones.get(id), dict(self.phones.get(id) or {})
             if keys.code == self.next.code:                     # a new phone, or a known one that was paired again
                 self.phones[id] = {"name": name, "code": keys.code}
                 self.next = Keys(_new_code())
+                self.meeting = {"state": "done", "name": name, "kind": "android", "code": ""}        # the sheet says so
             elif not old or old["code"] != keys.code:           # a copy of the code on another phone
                 return
             p = self.phones[id]
@@ -709,9 +935,10 @@ class Wireless:
                 cable.update(seen=time.time(), no=str(info.get("no") or ""))
             elif address:
                 p["address"] = address
-                p["apart"] = _region(self.air) if self.air and address.startswith("192.168.137.") else ""
+                p["apart"] = _region(self.air) if self.air and _spot(address) else ""
                 now = time.time()
-                self.here[id] = {"address": address, "seen": now, "asked": now, "no": str(info.get("no") or "")}
+                self.here[id] = {"address": address, "seen": now, "asked": now, "until": now + (14 if self.running else 2.5 * FAR),
+                                 "no": str(info.get("no") or "")}
                 self.told.pop(id, None)
             if p != before:
                 self._save()
@@ -735,8 +962,8 @@ class Wireless:
         if not os.path.exists(apk):
             raise core.UserError("app_missing")
         out = core.adb("-s", serial, "install", "-r", "-g", apk, timeout=120)
-        if "Success" not in out:
-            raise core.UserError("app_refused")
+        if "Success" not in out:            # Xiaomi and others have a switch of their own for this
+            raise core.UserError("app_blocked" if re.search("USER_RESTRICTED|ABORTED", out) else "app_refused")
         # Android otherwise puts background apps to sleep after a while. Some phones also silence a new app's notification.
         core.adb("-s", serial, "shell", f"dumpsys deviceidle whitelist +{APP}; "
                  f"cmd appops set {APP} POST_NOTIFICATION allow; am start -n {APP}/.MainActivity")
@@ -762,30 +989,88 @@ def _region(air):
     return next((a.rsplit(".", 2)[0] for a in mine if a != SPOT), "")
 
 
+def _spot(address):
+    """Is this in the private network?"""
+    return address.startswith("192.168.137.")
+
+
+def _clean(name):
+    return re.sub(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", str(name or "")).strip()[:40] or "Android"
+
+
+def _places():
+    """{own address: where a question reaches everybody}, for the networks a phone can be in as well"""
+    from . import web
+    return {n.address: str(n.network.broadcast_address) for n in web.networks()}
+
+
 class _Ear:
     """Asks on every network this computer is in whether a phone can be reached there."""
 
     def __init__(self):
         self.socks, self.questions, self.round = {}, [], 0      # questions: [(code, key, question)], the newest first
+        self.ring = b""                         # the last question to phones that nobody has paired yet
 
     def _places(self, air):
         """{own address: where a question reaches everybody}"""
         if air:
             return {a.split()[0]: a.split()[1] for a in air.Addresses()}
-        if sys.platform == "darwin":            # looking up its own name takes long there
-            from . import mac
-            return {a: "255.255.255.255" for a, _ in mac.networks()}
-        try:
-            return {a: "255.255.255.255" for a in socket.gethostbyname_ex(socket.gethostname())[2] if not a.startswith(("127.", "169.254."))}
-        except OSError:
-            return {}
+        return _places()
+
+    def _tune(self, places):
+        for a in set(self.socks) - set(places):
+            self.socks.pop(a).close()
+        for a in places:
+            if a not in self.socks:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    s.bind((a, 0))
+                    s.setblocking(False)
+                    self.socks[a] = s
+                except OSError:                 # this address has just gone
+                    s.close()
+
+    def look(self, keys, last, strangers):
+        """A light question: the phone answers how it is and goes on sleeping. It has another length than that of `ask`, because
+        older apps would take it for one. `strangers`: also ask for phones that wait to be paired."""
+        places = self._places(None)
+        self._tune(places)
+        all = []
+        for k in keys:
+            q = b"PD?3" + k.id + secrets.token_bytes(16)
+            self.questions = [(k.code, k.key, q), *self.questions[:19]]
+            all.append(q + _mac(k.key, q)[:16] + b"\0")
+        if strangers:
+            self.ring = secrets.token_bytes(8)
+            all.append(b"PD?4" + self.ring)
+        for a, s in self.socks.items():
+            for q in all:
+                for there in {places[a], *(last if q[:4] == b"PD?3" else ())}:
+                    try:
+                        s.sendto(q, _where(there))
+                    except OSError:
+                        pass
+
+    def heard(self):
+        """[(address, data), ...]"""
+        found = []
+        for s in self.socks.values():
+            for _ in range(400):
+                try:
+                    data, who = s.recvfrom(512)
+                    found.append((who[0] if who[1] == PORT else f"{who[0]}:{who[1]}", data))
+                except ConnectionError:             # Windows reports "nobody there" for an earlier question like this
+                    continue
+                except OSError:
+                    break
+        return found
 
     def ask(self, keys, air, last):
         """`last`: where the phones were the last time. A sleeping phone hears this better than a call to everybody."""
         places = self._places(air)
         self.round += 1
-        for a in set(self.socks) - set(places):
-            self.socks.pop(a).close()
+        self._tune(places)
         for k in keys:
             q = b"PD?1" + k.id + secrets.token_bytes(16)
             self.questions = [(k.code, k.key, q), *self.questions[:19]]
@@ -794,17 +1079,11 @@ class _Ear:
                 # In our own small network everybody can be asked one by one, which also reaches a phone whose screen is off.
                 one_by_one = [f"192.168.137.{i}" for i in range(2, 255)] if a == SPOT and self.round % 2 else []
                 near = [x for x in last if x.rsplit(".", 1)[0] == a.rsplit(".", 1)[0] or a != SPOT and not x.startswith("192.168.137.")]
-                try:
-                    if a not in self.socks:
-                        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                        s.bind((a, 0))
-                        s.setblocking(False)
-                        self.socks[a] = s
-                    for there in [everybody, *near, *one_by_one]:
-                        self.socks[a].sendto(q, (there, PORT))
-                except OSError:
-                    pass
+                for there in [everybody, *near, *one_by_one] if a in self.socks else ():
+                    try:
+                        self.socks[a].sendto(q, _where(there))
+                    except OSError:
+                        pass
 
     def answers(self):
         """{address: code of the phone there}"""

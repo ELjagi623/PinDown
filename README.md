@@ -60,7 +60,7 @@ Copy a download link, and PinDown offers to download it.
 
 ## Adding devices
 
-Connect the devices to the same network, then open **Settings > Devices > Add** in PinDown.
+Select **Add a device** in the main window, or open **Settings > Devices > Add**. Illustrated steps are shown for every connection that uses a cable.
 
 ### Computers
 
@@ -74,11 +74,24 @@ A computer never assists over a metered network, or when its battery is low.
 
 ### Android
 
-1. Enable [USB debugging](https://developer.android.com/studio/debug/dev-options#enable) on the phone.
-2. Connect it to the computer with a USB cable and select **Allow** on the phone.
+**On the same Wi-Fi**, without a cable or USB debugging:
+
+1. Scan the QR code under **Add a device > Android**, or download the Android app from the release page, and install it.
+2. Connect the phone to the same Wi-Fi as the computer and open the app.
+3. Select **Pair** on the computer and confirm on both devices that the same six digits are shown.
+
+If the phone is not listed, select **Phone not listed** and enter the pairing code in the app.
+
+**With a USB cable**, on every network:
+
+1. Select **Use a USB connection** and the brand of the phone. PinDown shows where to find the developer options and [USB debugging](https://developer.android.com/studio/debug/dev-options#enable).
+2. Connect the phone and select **Allow** on it.
 3. Select **Install app**. The app wakes the phone when it is needed and shows a notification when a download starts.
 
-If PinDown asks for phone support, it downloads Android Platform Tools from Google.
+For the cable, PinDown downloads Android Platform Tools from Google. HarmonyOS 5 and later are not supported.
+
+> [!TIP]
+> School and hotel networks often isolate devices. If the phone is not found there, use the USB cable.
 
 ### iPhone and iPad
 
@@ -129,7 +142,8 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | Windows 11 | Tested |
 | Windows 10 | Expected to work, not tested |
 | Android over USB | Tested on Android 12 |
-| Android without a cable | Experimental, off by default |
+| Android on the same Wi-Fi | Pairing and downloading tested on Android 12 over a forwarded connection, not yet between two devices on one Wi-Fi |
+| Android over Bluetooth and hotspot | Experimental, off by default |
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |

@@ -53,7 +53,7 @@ final class Post {
             for (Keys k : Store.keys(service)) {
                 Integer note = notes.get(Keys.hex(k.id));
                 int what = !Store.links(service, k).isEmpty() ? LINKS : note == null ? 0 : note;
-                if (what == 0 || radio == null) continue;
+                if (what == 0 || radio == null || !k.radio) continue;
                 any = true;
                 if (server == null) open(m);
                 AdvertiseCallback c = new AdvertiseCallback() {

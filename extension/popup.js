@@ -18,7 +18,7 @@ $("#to-rules").title = $("#to-rules").ariaLabel = t("rules");
 $("#to-files").onclick = () => { drawKinds(); view("files"); };
 $("#devices").onclick = () => ask("show").then(() => close());
 
-// ---- PinDown, phones, downloads
+// ---- PinDown, the devices that help, downloads
 
 const NOTES = { phone_unauthorized: "phone_unauthorized", phone_no_wifi: "phone_no_wifi", phone_no_curl: "phone_no_curl" };
 
@@ -33,12 +33,12 @@ function drawState(p) {
   drawGet();
   if (!open) return;
 
-  const phones = (p.devices || []).filter((d) => d.kind !== "pc" && d.state !== "none");
-  const state = !phones.length ? "none" : ["helping", "ready"].find((s) => phones.some((d) => d.state === s)) || "standing";
+  const others = (p.devices || []).filter((d) => d.kind !== "pc" && d.state !== "none");
+  const state = !others.length ? "none" : ["helping", "ready"].find((s) => others.some((d) => d.state === s)) || "standing";
   $("#devices").dataset.state = state;
-  $("#devices").title = phones.map((d) => d.name).join(", ");
-  $("#who").textContent = !phones.length ? t("computer") : phones.length === 1 ? t("with_one", phones[0].name) : t("with_many", String(phones.length));
-  $("#phones").textContent = p.helpers === "off" ? t("phones_off") : t(state === "none" ? NOTES[p.note] || "phone_none" : state);
+  $("#devices").title = others.map((d) => d.name).join(", ");
+  $("#who").textContent = !others.length ? t("computer") : others.length === 1 ? t("with_one", others[0].name) : t("with_many", String(others.length));
+  $("#phones").textContent = p.helpers === "off" ? t("phones_off") : t(state === "none" ? NOTES[p.note] || "others_none" : state);
 
   const running = p.running || [], list = $("#running");
   running.slice(0, 3).forEach((d, i) => {

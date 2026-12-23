@@ -20,12 +20,14 @@ public class MainActivity extends Activity {
     private Look look;
     private WaterView water;
     private TextView title, sub, version;
-    private LinearLayout needs, pairing, paired;
+    private LinearLayout needs, pairing, typing, meeting, paired;
+    private TextView digits, type, address, yes;
     private EditText code;
     private final Handler main = new Handler(Looper.getMainLooper());
     private long passed, at;
     private String asked = "", listed = "";
-    private boolean adding;
+    private boolean adding, typed;                          // for another computer; with a code instead of the digits
+    private long failed;                                    // when a pairing did not work out
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -50,7 +52,34 @@ public class MainActivity extends Activity {
         needs = look.box();
         page.addView(needs, look.gap(look.wide(), 24));
 
+        meeting = look.column();
+        digits = look.words("", 44, Look.INK, look.bold);
+        digits.setGravity(Gravity.CENTER);
+        digits.setLetterSpacing(.06f);
+        digits.setFontFeatureSettings("tnum");
+        meeting.addView(digits, look.wide());
+        LinearLayout both = new LinearLayout(this);
+        TextView no = look.button(getString(R.string.cancel), false);
+        no.setTextSize(16);
+        no.setOnClickListener(v -> { if (Meeting.now != null) Meeting.now.answer(false); draw(); });
+        both.addView(no, new LinearLayout.LayoutParams(0, look.dp(48), 1));
+        yes = look.button(getString(R.string.match), true);
+        yes.setOnClickListener(v -> { if (Meeting.now != null) Meeting.now.answer(true); draw(); });
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, look.dp(48), 1);
+        right.leftMargin = look.dp(10);
+        both.addView(yes, right);
+        meeting.addView(both, look.gap(look.wide(), 14));
+        page.addView(meeting, look.gap(look.wide(), 20));
+
         pairing = look.column();
+        address = look.words("", 13, Look.SOFT, look.text);
+        address.setGravity(Gravity.CENTER);
+        pairing.addView(address, look.wide());
+        type = look.button(getString(R.string.type_code), false);
+        type.setOnClickListener(v -> { typed = true; draw(); code.requestFocus(); });
+        pairing.addView(type, look.gap(new LinearLayout.LayoutParams(-1, look.dp(48)), 16));
+        typing = look.column();
+        pairing.addView(typing, look.gap(look.wide(), 12));
         code = new EditText(this);
         code.setHint("XXXX-XXXX-XXXX-XXXX");
         code.setTextSize(18); code.setTextColor(Look.INK); code.setHintTextColor(Look.SOFT); code.setTypeface(look.face);
@@ -61,10 +90,10 @@ public class MainActivity extends Activity {
         code.setBackground(look.round(Look.FILL, 12));
         code.setPadding(look.dp(12), look.dp(13), look.dp(12), look.dp(13));
         code.setOnEditorActionListener((v, a, e) -> { pair(); return true; });
-        pairing.addView(code, look.gap(look.wide(), 12));
+        typing.addView(code, look.wide());
         TextView go = look.button(getString(R.string.pair), true);
         go.setOnClickListener(v -> pair());
-        pairing.addView(go, look.gap(new LinearLayout.LayoutParams(-1, look.dp(48)), 10));
+        typing.addView(go, look.gap(new LinearLayout.LayoutParams(-1, look.dp(48)), 10));
         page.addView(pairing, look.gap(look.wide(), 24));
 
         paired = look.box();
@@ -86,7 +115,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (HelpService.self == null) HelpService.start(this);
+        Meeting.open = adding || Store.keys(this).isEmpty();
+        if (HelpService.self == null) HelpService.start(this); else HelpService.self.hear();
         passed = HelpService.passed; at = SystemClock.elapsedRealtime();
         asked = listed = "";
         poll.run();
@@ -99,7 +129,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); }
 
-    @Override protected void onPause() { super.onPause(); main.removeCallbacks(poll); }
+    @Override protected void onPause() {
+        super.onPause();
+        main.removeCallbacks(poll);
+        if (Meeting.busy()) return;                         // a look at another app while the digits are compared
+        Meeting.open = false;
+        if (Store.keys(this).isEmpty()) stopService(new Intent(this, HelpService.class));       // it was only there to be found
+        else if (HelpService.self != null) HelpService.self.hear();
+    }
 
     private final Runnable poll = new Runnable() {
         @Override public void run() { draw(); main.postDelayed(this, 700); }
@@ -112,12 +149,49 @@ public class MainActivity extends Activity {
         List<Keys> known = Store.keys(this);
         boolean any = !known.isEmpty(), yes = Store.on(this), busy = speed > 20000 && HelpService.open.get() > 0;
         HelpService s = HelpService.self;
+        Meeting m = Meeting.now;
+        if (m != null && m.state >= Meeting.DONE) {
+            Meeting.now = null;
+            if (m.state == Meeting.FAILED) failed = now;
+            else {
+                adding = typed = false;
+                failed = 0;
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4);
+            }
+            Meeting.open = adding || Store.keys(this).isEmpty();
+            draw();
+            return;
+        }
+        boolean comparing = Meeting.busy();
+        long silent = Store.unanswered(this);
         String no = any && yes && !busy && s != null ? s.refusal() : null;
-        water.show(busy ? speed : 0, any && yes && no == null);
+        water.show(busy ? speed : 0, any && yes && no == null && silent < 0);
         title.setText(!any ? R.string.not_paired : !yes ? R.string.off : busy ? R.string.helping : no != null ? R.string.resting : R.string.waiting);
         sub.setText(!any ? R.string.not_paired_note : !yes ? R.string.off_note : busy ? R.string.helping_note : no == null ? R.string.waiting_note
                 : no.equals("low") ? R.string.no_battery : no.equals("metered") ? R.string.no_metered : R.string.no_wifi);
-        pairing.setVisibility(any && !adding ? View.GONE : View.VISIBLE);
+        if (comparing) {
+            title.setText(m.name.isEmpty() ? getString(R.string.computer) : m.name);
+            sub.setText(m.state == Meeting.WAIT ? R.string.wait : R.string.compare);
+            digits.setText(m.digits.substring(0, 3) + " " + m.digits.substring(3));
+            this.yes.setEnabled(m.state == Meeting.CODE);
+            this.yes.setAlpha(m.state == Meeting.CODE ? 1 : .4f);
+        } else if (failed > 0 && now - failed < 6000) {
+            title.setText(R.string.pair_failed);
+            sub.setText(R.string.pair_failed_note);
+        } else if (adding) {
+            title.setText(R.string.add_computer);
+            sub.setText(R.string.not_paired_note);
+        } else if (silent >= 0 && no == null && yes) {      // a code was typed in, and no computer has it so far
+            title.setText(silent < PATIENCE ? R.string.connecting : R.string.no_answer);
+            sub.setText(silent < PATIENCE ? R.string.connecting_note : R.string.no_answer_note);
+        }
+        meeting.setVisibility(comparing ? View.VISIBLE : View.GONE);
+        pairing.setVisibility(comparing || any && !adding ? View.GONE : View.VISIBLE);
+        type.setVisibility(typed ? View.GONE : View.VISIBLE);
+        typing.setVisibility(typed ? View.VISIBLE : View.GONE);
+        String at = s == null || s.wifi == null ? "" : s.wifi.address();
+        address.setText(Store.name(this) + (at.isEmpty() ? "" : getString(R.string.comma) + at));
 
         List<String> open = any && yes ? missing() : new ArrayList<>();
         org.json.JSONObject news = Update.news(this);
@@ -134,12 +208,21 @@ public class MainActivity extends Activity {
                 needs.addView(r);
             }
         }
-        needs.setVisibility(open.isEmpty() ? View.GONE : View.VISIBLE);
 
         StringBuilder now_ = new StringBuilder().append(adding).append(Store.links(this).size()).append(Store.total(this) / 10000000);
-        for (Keys k : known) now_.append(k.code).append(k.name);
+        for (Keys k : known) now_.append(k.code).append(k.name).append(state(k));
         if (!listed.contentEquals(now_)) { listed = now_.toString(); list(known, yes); }
-        paired.setVisibility(any ? View.VISIBLE : View.GONE);
+        paired.setVisibility(any && !comparing ? View.VISIBLE : View.GONE);
+        needs.setVisibility(open.isEmpty() || comparing ? View.GONE : View.VISIBLE);
+    }
+
+    private static final long PATIENCE = 40000;             // for a computer that has to answer to a code
+
+    /** How a computer is, in one word. */
+    private int state(Keys k) {
+        Long met = HelpService.met.get(Keys.hex(k.id));
+        if (k.name.isEmpty()) return Store.unanswered(this) < PATIENCE ? R.string.connecting : R.string.no_answer;
+        return met != null && SystemClock.elapsedRealtime() - met < 150000 ? R.string.connected : R.string.paired;
     }
 
     private View offer(String v) {
@@ -162,7 +245,7 @@ public class MainActivity extends Activity {
         paired.addView(first);
         for (Keys k : known) {
             String name = k.name.isEmpty() ? getString(R.string.computer) : k.name;
-            LinearLayout r = look.row(name, look.words(getString(R.string.paired), 15, Look.SOFT, look.text));
+            LinearLayout r = look.row(name, look.words(getString(state(k)), 15, Look.SOFT, look.text));
             r.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(getString(R.string.unpair_title, name))
                     .setPositiveButton(R.string.unpair, (d, i) -> { Store.unpair(this, k); HelpService.restart(this); draw(); })
                     .setNegativeButton(R.string.cancel, null).show());
@@ -176,7 +259,11 @@ public class MainActivity extends Activity {
             LinearLayout more = look.row("", null);
             ((TextView) more.getChildAt(0)).setText(R.string.add_computer);
             ((TextView) more.getChildAt(0)).setTextColor(Look.BLUE);
-            more.setOnClickListener(v -> { adding = true; draw(); code.requestFocus(); });
+            more.setOnClickListener(v -> {
+                adding = Meeting.open = true;
+                if (HelpService.self == null) HelpService.start(this); else HelpService.self.hear();
+                draw();
+            });
             paired.addView(more);
         }
     }
@@ -199,8 +286,11 @@ public class MainActivity extends Activity {
 
     private List<String> missing() {
         List<String> m = new ArrayList<>();
+        long silent = Store.unanswered(this);
         String[] r = rights();
-        if (r.length > (Arrays.asList(r).contains(Manifest.permission.POST_NOTIFICATIONS) ? 1 : 0)) m.add("rights");
+        if (!Store.radio(this) || silent >= 0 && silent < PATIENCE) r = null;       // an ordinary network needs none of these
+        if (r == null) { /* nothing to ask for */ }
+        else if (r.length > (Arrays.asList(r).contains(Manifest.permission.POST_NOTIFICATIONS) ? 1 : 0)) m.add("rights");
         else {
             if ("bluetooth".equals(HelpService.problem)) m.add("bluetooth");
             if (!always()) m.add("always");
@@ -236,11 +326,10 @@ public class MainActivity extends Activity {
         if (c == null) { Toast.makeText(this, R.string.bad_code, Toast.LENGTH_SHORT).show(); return; }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(), 0);
         code.setText("");
-        adding = false;
-        Store.pair(this, c);
+        adding = typed = Meeting.open = false;
+        Store.pair(this, c, true);
         HelpService.restart(this);
         main.postDelayed(() -> { HelpService h = HelpService.self; if (h != null) h.post.tell(Store.keys(this).get(0), Post.PAIRED); }, 1200);
-        if (rights().length > 0) fix("rights");
         draw();
     }
 }

@@ -8,7 +8,7 @@
     <string name="off">已停用</string>
     <string name="off_note">仅使用电脑下载</string>
     <string name="not_paired">未配对</string>
-    <string name="not_paired_note">在电脑端 PinDown 中选择“添加设备”</string>
+    <string name="not_paired_note">在电脑端 PinDown 中选择“添加设备 > Android”。两台设备须连接同一 Wi-Fi，请保持此页面打开。</string>
     <string name="pair">配对</string>
     <string name="paired">已配对</string>
     <string name="bad_code">配对码不完整</string>
@@ -47,4 +47,16 @@
     <string name="update_failed">更新失败</string>
     <string name="update_done">已更新至 PinDown %s</string>
     <string name="version">版本 %s</string>
+    <string name="type_code">输入配对码</string>
+    <string name="compare">请确认电脑显示相同的数字</string>
+    <string name="match">数字一致</string>
+    <string name="wait">等待电脑确认</string>
+    <string name="pair_failed">配对失败</string>
+    <string name="pair_failed_note">请在电脑上重新开始配对</string>
+    <string name="connecting">正在连接</string>
+    <string name="connecting_note">正在等待电脑响应</string>
+    <string name="no_answer">未收到响应</string>
+    <string name="no_answer_note">请核对配对码，并确认两台设备连接同一 Wi-Fi。如网络限制设备互访，请使用 USB 数据线。</string>
+    <string name="connected">已连接</string>
+    <string name="comma">，</string>
 </resources>

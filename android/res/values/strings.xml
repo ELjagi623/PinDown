@@ -8,7 +8,7 @@
     <string name="off">Disabled</string>
     <string name="off_note">Downloads on the computer only</string>
     <string name="not_paired">Not paired</string>
-    <string name="not_paired_note">In PinDown on the computer, select “Add a device”</string>
+    <string name="not_paired_note">In PinDown on the computer, select “Add a device” > “Android”. Both devices must use the same Wi-Fi. Keep this screen open.</string>
     <string name="pair">Pair</string>
     <string name="paired">Paired</string>
     <string name="bad_code">Incomplete pairing code</string>
@@ -47,4 +47,16 @@
     <string name="update_failed">Unable to update</string>
     <string name="update_done">Updated to PinDown %s</string>
     <string name="version">Version %s</string>
+    <string name="type_code">Enter a pairing code</string>
+    <string name="compare">Confirm that the computer shows the same code</string>
+    <string name="match">Codes match</string>
+    <string name="wait">Waiting for confirmation on the computer</string>
+    <string name="pair_failed">Pairing failed</string>
+    <string name="pair_failed_note">Start again on the computer</string>
+    <string name="connecting">Connecting</string>
+    <string name="connecting_note">Waiting for the computer to respond</string>
+    <string name="no_answer">No response</string>
+    <string name="no_answer_note">Check the pairing code and that both devices use the same Wi-Fi. If the network blocks connections between devices, use a USB cable.</string>
+    <string name="connected">Connected</string>
+    <string name="comma">, </string>
 </resources>

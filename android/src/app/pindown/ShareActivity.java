@@ -104,7 +104,7 @@ public class ShareActivity extends Activity {
         sent = Store.add(this, k, link);
         since = SystemClock.elapsedRealtime();
         HelpService s = HelpService.self;
-        if (s != null) s.post.update(true); else HelpService.start(this);
+        if (s != null) s.news(); else HelpService.start(this);
         mark.state(1);
         title.setText(k.name.isEmpty() ? getString(R.string.share_sending) : getString(R.string.share_sending_to, k.name));
         sub.setText(short_(link));

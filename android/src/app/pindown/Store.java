@@ -28,6 +28,7 @@ final class Store {
                 for (int i = 0; i < a.length(); i++) {
                     Keys x = new Keys(a.getJSONObject(i).getString("code"));
                     x.name = a.getJSONObject(i).optString("name");
+                    x.radio = a.getJSONObject(i).optBoolean("radio", true);
                     k.add(x);
                 }
             } catch (JSONException e) { /* start fresh */ }
@@ -38,16 +39,19 @@ final class Store {
 
     private static void save(Context c, List<Keys> k) {
         JSONArray a = new JSONArray();
-        try { for (Keys x : k) a.put(new JSONObject().put("code", x.code).put("name", x.name)); } catch (JSONException e) { throw new IllegalStateException(e); }
+        try { for (Keys x : k) a.put(new JSONObject().put("code", x.code).put("name", x.name).put("radio", x.radio)); } catch (JSONException e) { throw new IllegalStateException(e); }
         all(c).edit().putString("computers", a.toString()).apply();
         keys = Collections.unmodifiableList(k);
     }
 
     /** The newest computer comes first. */
-    static synchronized void pair(Context c, String code) {
+    static synchronized void pair(Context c, String code, boolean radio) {
         List<Keys> k = new ArrayList<>(keys(c));
         k.removeIf(x -> x.code.equals(code));
-        k.add(0, new Keys(code));
+        Keys fresh = new Keys(code);
+        fresh.radio = radio;
+        k.add(0, fresh);
+        all(c).edit().putLong("asked", System.currentTimeMillis()).apply();
         save(c, k.size() > 8 ? k.subList(0, 8) : k);
     }
 
@@ -69,6 +73,26 @@ final class Store {
         for (Keys x : all) if (x.code.equals(k.code)) x.name = name;
         k.name = name;
         save(c, all);
+    }
+
+    static synchronized void radio(Context c, Keys k, boolean on) {
+        for (Keys x : keys(c)) if (x.code.equals(k.code) && x.radio != on) {
+            x.radio = k.radio = on;
+            save(c, new ArrayList<>(keys(c)));
+            return;
+        }
+    }
+
+    /** Bluetooth is only needed for a computer that may call this way, and to reach one that has not answered yet. */
+    static boolean radio(Context c) {
+        for (Keys k : keys(c)) if (k.radio) return true;
+        return false;
+    }
+
+    /** Milliseconds since a code was given that no computer has answered to, or -1. */
+    static long unanswered(Context c) {
+        for (Keys k : keys(c)) if (k.name.isEmpty()) return Math.max(0, System.currentTimeMillis() - all(c).getLong("asked", 0));
+        return -1;
     }
 
     // ---- links for a computer
