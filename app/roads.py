@@ -183,6 +183,19 @@ class _Tunnel:
             _hang_up(s)
 
 
+def _door():
+    """A port on this computer for libtorrent to call, over TCP and over UDP."""
+    for attempt in range(10):
+        door, bell = socket.create_server(("127.0.0.1", 0)), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            bell.bind(door.getsockname())
+            return door, bell
+        except OSError:                             # somebody else has the one over UDP
+            door.close()
+            bell.close()
+    raise OSError("no port")
+
+
 def _answer(door, bell, seconds):
     """Wait until libtorrent calls. It tries its own protocol over UDP (uTP) first, and would wait for seconds before it takes
     TCP, so tell it at once that nobody is there: a packet of the kind "reset", see BEP 29."""
@@ -273,9 +286,8 @@ class Team:
         try:
             far = t.hold(self.road(*t.address))
             self.worked = time.time()
-            door = t.hold(socket.create_server(("127.0.0.1", 0)))
-            bell = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            bell.bind(door.getsockname())
+            door, bell = _door()
+            t.hold(door)
             self.ours.add(door.getsockname())
             self.call(door.getsockname())
             for attempt in range(3):                # libtorrent calls again when the peer wants no encryption, or insists on it
