@@ -109,7 +109,8 @@ class GuideTests(unittest.TestCase):
 
     def test_calls(self):
         api = self.open()
-        with mock.patch.object(guide.webview, "create_window"), mock.patch.object(guide, "_corner", lambda: (0, 0)):
+        with mock.patch.object(guide.webview, "create_window"), mock.patch.object(guide, "_corner", lambda: (0, 0)), \
+                mock.patch.object(window, "_dress"):
             api.guide_open()
         self.assertIsNone(api.guide_done("edge"))
         api._from_browser("ping", {"browser": "edge"})
