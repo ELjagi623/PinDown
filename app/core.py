@@ -1167,7 +1167,7 @@ class Download:
         speed = rate()
         while speed and not self.refused and not limit.holding() and len(threads) < WORKERS_MAX:
             s = self.snapshot()
-            if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * 4 * GROW_WAIT:
+            if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * ENDING:
                 break
             enough = threading.Event()
             threads.extend(self._spawn("pc", enough) for _ in range(WORKERS))
@@ -1386,7 +1386,7 @@ class Download:
         needs = self._seconds(job, size)
         if not needs or needs - self._together(device, size, needs) < max(GAIN, self.delay.get(device, 0) / 2):
             return False
-        if self.idle_since and time.time() - self.idle_since > 1:
+        if needs > size * 1e6 or self.idle_since and time.time() - self.idle_since > 1:       # one that has stopped gets no faster
             return True
         jobs = [self.jobs[i] for a in self.active.values() for i in a]
         speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
