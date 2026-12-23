@@ -531,7 +531,7 @@ $("#link").onpaste = async (e) => {                      // only the links of a 
   fitLink();
   consider(0);
 };
-const startTime = () => $("#start").value ? $("#start-time").value || null : null;
+const startTime = () => $("#start").value ? $("#start-time").value : null;
 $("#start").onchange = () => { const later = !!$("#start").value; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
 $("#paste").onclick = async () => { useLink(await api.paste()); $("#link").focus(); };
 $("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
@@ -543,7 +543,6 @@ $("#take").onclick = async () => {
   const all = lines($("#link").value), value = all[0];
   if (!value) { $("#link").focus(); return; }
   clearTimeout(typing);
-  if ($("#start").value && !$("#start-time").value) { $("#start-time").focus(); return; }
   if (all.length > 1 && !relink) {
     if (check.link !== all.join("\n") || check.state !== "ok") { inspectAll(all); return; }       // let the user see them first
     added(await api.add_all(check.all.filter((o) => o.on).map((o) => o.link), folder, startTime()));
@@ -835,6 +834,7 @@ whenReady(async () => {
   $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
   $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
   $("#limit").replaceChildren(...["0", "0.5", "1", "2", "5", "10", "20", "50"].map((v) => new Option("", v, false, v === settings.limit)));
+  $("#start-time").replaceChildren(...Array.from({ length: 48 }, (_, i) => { const v = `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`; return new Option(v, v, false, v === "01:00"); }));
   $(`[name=language][value=${lang}]`).checked = true;
   ($(`[name=at_once][value="${settings.at_once}"]`) || $("[name=at_once][value='3']")).checked = true;
   $(`[name=helpers][value=${settings.helpers}]`).checked = true;

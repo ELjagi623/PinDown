@@ -93,9 +93,10 @@
     <label class="line" id="category-line"><span data-text="type"></span><select id="category"></select></label>
     <div class="line"><div class="grow"><span data-text="save_to"></span><small id="new-folder"></small></div>
       <button class="text" id="new-change" data-text="change"></button></div>
-    <div class="line"><div class="grow"><span data-text="start"></span><small id="start-note" data-text="start_note" hidden></small></div>
-      <input id="start-time" type="time" value="01:00" required hidden>
+    <div class="line" id="start-line"><span class="grow" data-text="start"></span>
+      <select id="start-time" data-label="start" hidden></select>
       <select id="start"><option value="" data-text="start_now"></option><option value="later" data-text="scheduled"></option></select></div>
+    <small id="start-note" data-text="start_note" hidden></small>
   </div></div>
   <div class="row"><button class="quiet" data-close data-text="cancel"></button><button id="take"></button></div>
 </dialog>
