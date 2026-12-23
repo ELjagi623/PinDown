@@ -71,7 +71,9 @@ def available():
 class _User:
     """What a session hears about one torrent."""
 
-    def __init__(self):
+    def __init__(self, handle):
+        self.handle = handle
+        self.alone, self.gap, self.next = True, 8, 0.0      # has no peers, so the DHT is asked again; how soon and when
         self.resume = None                      # the newest notes about what has arrived
         self.asked = self.answered = 0          # how often they were asked for, and came
         self.flushed = threading.Event()        # its files are closed
@@ -107,8 +109,8 @@ class _Session:
 
     def add(self, params):
         with self.lock:
-            handle, user = self.lib.add_torrent(params), _User()
-            self.users[hash(handle)] = user
+            handle = self.lib.add_torrent(params)
+            user = self.users[hash(handle)] = _User(handle)
         return handle, user
 
     def leave(self, handle):
@@ -118,10 +120,15 @@ class _Session:
             self.lib.remove_torrent(handle)
 
     def _listen(self):
-        lt = _lt
+        lt, counted = _lt, 0.0
         while not self.over.is_set():
             self.lib.wait_for_alert(500)
+            now = time.time()
+            if now - counted > 2:
+                counted = now
+                self.lib.post_session_stats()
             with self.lock:
+                self._ask_again(now)
                 for a in self.lib.pop_alerts():         # they are gone after the next call
                     if isinstance(a, lt.session_stats_alert):
                         self.nodes = a.values.get("dht.dht_nodes", 0)
@@ -153,9 +160,15 @@ class _Session:
                 pass
         self.lib = None                                 # says goodbye to the trackers
 
+    def _ask_again(self, now):
+        """libtorrent asks the DHT once and then every 15 minutes. At the first time we may not know anybody there yet."""
+        for user in self.users.values():
+            if self.nodes >= 8 and user.alone and now > user.next:
+                user.next, user.gap = now + user.gap, min(user.gap * 1.5, 900)
+                user.handle.force_dht_announce()
+
     def why(self, user, status):
         """The reason why nothing comes."""
-        self.lib.post_session_stats()                   # for the next time
         if status.num_peers:
             whole = status.num_seeds or status.distributed_copies >= 1 or not status.has_metadata
             return "torrent_busy" if whole else "torrent_incomplete"
@@ -294,12 +307,10 @@ def _recall(hash):
 
 def _keep(source):
     try:
-        folder = os.path.dirname(_kept(source.hash))
-        os.makedirs(folder, exist_ok=True)
-        for f in list(os.scandir(folder)):
+        _write(_kept(source.hash), source.data)
+        for f in list(os.scandir(os.path.dirname(_kept(source.hash)))):
             if time.time() - f.stat().st_mtime > KEEP_DAYS * 86400:
                 core._remove(f.path)
-        _write(_kept(source.hash), source.data)
     except OSError:
         pass
 
@@ -386,12 +397,11 @@ def _ask(link, params, patience):
     over = _asking[link] = threading.Event()
     session, handle, user = _join(params)
     try:
-        end, asked = time.time() + patience, 0.0
-        while not handle.status().has_metadata:
-            now = time.time()
-            if now - asked > 2 or now > end:
-                asked, why = now, session.why(user, handle.status())
-            if now > end or over.is_set():
+        end = time.time() + patience
+        while not (status := handle.status()).has_metadata:
+            user.alone = not status.num_peers
+            if time.time() > end or over.is_set():
+                why = session.why(user, status)
                 raise UserError("torrent_nobody" if why == "torrent_busy" else why)
             over.wait(0.1)
         params.ti = handle.torrent_file()
@@ -527,7 +537,7 @@ class TorrentDownload:
         with self.lock:
             self.handle = handle
             handle.set_download_limit(self.limit)
-        moved, saved, checking, complete, room = time.time(), time.time(), True, False, False
+        moved, saved, checking, complete, room, flushing = time.time(), time.time(), True, False, False, False
         try:
             while not self.halt.wait(TICK):
                 if user.trouble:
@@ -541,6 +551,7 @@ class TorrentDownload:
                     self.stage = "checking" if checking else "downloading"
                     self.done, self.received, self.sent = done, s.total_payload_download, s.total_payload_upload
                     self.peers, self.seeds = s.num_peers, s.num_seeds
+                user.alone = not s.num_peers
                 if checking:
                     continue
                 if not room:
@@ -560,21 +571,29 @@ class TorrentDownload:
                     self.last_fail = None
                 if now - saved > SAVE_EVERY and user.answered >= user.asked:
                     saved = now
-                    self._note(handle, user)
+                    flushing = True             # what waits in memory would not be noted
+                    user.flushed.clear()
+                    handle.flush_cache()
+                if flushing and user.flushed.is_set():
+                    flushing = False
+                    user.asked += 1
+                    handle.save_resume_data(_lt.save_resume_flags_t.only_if_modified)
                 self._write_note(user)
             return False
         finally:
             with self.lock:
                 self.handle, self.peers, self.seeds = None, 0, 0
             handle.pause()
-            clean = complete
-            if complete:
+            if complete or not checking:
                 user.flushed.clear()
                 handle.flush_cache()
-                user.flushed.wait(30)
+                user.flushed.wait(30 if complete else 4)
+            if complete:
+                clean = True
             elif not checking:                  # else the check has to begin anew
-                self._note(handle, user)
-                end = time.time() + 6
+                user.asked += 1
+                handle.save_resume_data(0)
+                end = time.time() + 3
                 while user.answered < user.asked and time.time() < end:
                     time.sleep(0.02)
                 clean = user.answered >= user.asked and self._write_note(user)
@@ -583,12 +602,6 @@ class TorrentDownload:
             session.leave(handle)
             if clean:
                 core._remove(self._at("open"))
-
-    def _note(self, handle, user):
-        """Ask libtorrent what has reached the disk."""
-        user.asked += 1
-        flags = _lt.save_resume_flags_t
-        handle.save_resume_data(flags.flush_disk_cache | flags.only_if_modified)
 
     def _write_note(self, user):
         data, user.resume = user.resume, None
@@ -642,6 +655,7 @@ def _long(path):
 
 
 def _write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".new", "wb") as f:
         f.write(data)
     _move(path + ".new", path)
