@@ -1,0 +1,155 @@
+"""Addresses and file names as people paste them and servers send them. Pure text work: nothing here opens a connection."""
+import base64
+import binascii
+import email.header
+import re
+import unicodedata
+import urllib.parse
+
+_PARTS = re.compile(r"(https?)://([^/?#\\]*)(.*)", re.I | re.S)
+_BARE = re.compile(r"(?:(?:[\w-]+\.)+[^\W\d_]{2,24}|\d{1,3}(?:\.\d{1,3}){3}|localhost(?=:))(?::\d{1,5})?/\S*", re.I)
+_NEAR = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}[:/]|localhost:", re.I)       # addresses in a building rarely have https
+
+
+# ---------------------------------------------------------------- addresses
+
+def _host(name):
+    """bücher.example -> xn--bcher-kva.example, as browsers do it."""
+    if name.isascii():
+        return name
+    out = []
+    for label in re.split("[.\u3002\uff0e\uff61]", name):
+        label = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", label).lower())
+        out.append(label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii"))
+    return ".".join(out)
+
+
+def _escape(text):
+    """Only what can't be sent as it is. Everything else stays: signed addresses don't survive changes."""
+    return re.sub(r"[^\x21-\x7e]+", lambda m: urllib.parse.quote(m[0].encode("utf-8", "replace")), text)
+
+
+def split(url):
+    """(address that can be sent as it is, (name, password) or None). Raises ValueError. The name and the password are never
+    part of the address again, so that they reach no list, no log and no other device."""
+    m = _PARTS.fullmatch(re.sub(r"[\t\r\n]", "", url).strip())
+    if not m:
+        raise ValueError("not a web address")
+    login, _, place = m[2].rpartition("@")
+    if place.startswith("["):
+        host, port = re.fullmatch(r"(\[[0-9a-f:.]+\])(:\d*)?", place, re.I).groups() if re.fullmatch(
+            r"\[[0-9a-f:.]+\](:\d*)?", place, re.I) else ("", "")
+    else:
+        host, colon, port = place.partition(":")
+        host, port = _host(urllib.parse.unquote(host)), colon + port
+    # NFKC can turn one sign into several, also into "/" or "@": nobody may be led to another place that way.
+    if not re.fullmatch(r"[\w.~!$&'()*+,;=\[\]:-]+", host, re.A) or not re.fullmatch(r"(:\d*)?", port or "") \
+            or int((port or "")[1:] or 0) > 65535:
+        raise ValueError("not a web address")
+    rest = _escape(m[3])
+    name, _, word = login.partition(":")
+    return f"{m[1].lower()}://{host}{port if port and port != ':' else ''}{rest if rest[:1] in ('/', '', chr(92)) else '/' + rest}", \
+        (urllib.parse.unquote(name), urllib.parse.unquote(word)) if login else None
+
+
+def redirect(url, location):
+    """Where a Location header leads. http.client hands it over byte by byte; servers send UTF-8, GBK or whatever they like."""
+    raw = location.strip().encode("latin-1", "replace")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = re.sub(rb"[^\x21-\x7e]", lambda m: b"%%%02X" % m[0][0], raw).decode("ascii")
+    return split(urllib.parse.urljoin(url, text))[0]
+
+
+def bare(text):
+    """Is this an address without https:// in front?"""
+    return bool(_BARE.fullmatch(text))
+
+
+def candidates(link):
+    """[(address, login), ...]: what to try for a link that was pasted, the likely one first. Raises ValueError."""
+    if link.lower().startswith("thunder://"):       # Xunlei wraps ordinary links like this
+        try:
+            link = decode(base64.b64decode(link[10:].rstrip("/") + "=="))
+        except (binascii.Error, ValueError):
+            raise ValueError("not a web address")
+        link = link[2:-2] if link.startswith("AA") and link.endswith("ZZ") else link
+    if re.match(r"[a-z][a-z0-9+.-]*://", link, re.I):
+        return [split(link)]
+    if not bare(link):
+        raise ValueError("not a web address")
+    return [split(f"{s}://{link}") for s in (("http", "https") if _NEAR.match(link) else ("https", "http"))]
+
+
+def hidden(link):
+    """The link without name and password, for showing it."""
+    return re.sub(r"^(\s*[a-z][a-z0-9+.-]*://)[^/?#\s]*@", r"\1", link, flags=re.I)
+
+
+# ---------------------------------------------------------------- names
+
+def _chinese(raw):
+    """Do these bytes look like GBK, not like a western alphabet? Ordinary signs and characters lie in A1-A9 and B0-D7."""
+    good = all = i = 0
+    while i < len(raw):
+        if raw[i] < 0x80:
+            i += 1
+            continue
+        if i + 1 >= len(raw) or raw[i + 1] < 0x40:
+            return False
+        all += 1
+        good += raw[i + 1] >= 0xa1 and (0xa1 <= raw[i] <= 0xa9 or 0xb0 <= raw[i] <= 0xd7)
+        i += 2
+    return good * 2 > all
+
+
+def decode(raw):
+    """Bytes of unknown writing as text: UTF-8, else GBK, else Western."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if _chinese(raw):
+        try:
+            return raw.decode("gb18030")
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1")
+
+
+def _repair(value):
+    """A name as it stood in a header, where http.client reads every byte as one letter."""
+    if re.search(r"=\?[\w-]+\?[bq]\?[^?]*\?=", value, re.I):
+        try:
+            return str(email.header.make_header(email.header.decode_header(value)))
+        except (ValueError, LookupError, email.header.HeaderParseError):
+            pass
+    raw = value.encode("latin-1", "replace")
+    if value.isascii() and re.search(r"%[0-9a-f]{2}", value, re.I):
+        raw = urllib.parse.unquote_to_bytes(raw)
+    return decode(raw)
+
+
+def header_name(disposition):
+    """The file name in a Content-Disposition header, or None."""
+    found = {}
+    for key, value in re.findall(r';\s*([\w.*-]+)\s*=\s*("(?:\\.|[^"\\])*"?|[^;]*)', ";" + disposition):
+        value = value.strip()
+        if value.startswith('"'):
+            value = re.sub(r'\\(["\\])', r"\1", value[1:-1] if value.endswith('"') and len(value) > 1 else value[1:])
+        found.setdefault(key.lower(), value)
+    star = re.fullmatch(r"([\w-]+)'[^']*'(.*)", found.get("filename*") or "")
+    if star:
+        raw = urllib.parse.unquote_to_bytes(star[2].encode("latin-1", "replace"))
+        try:
+            return raw.decode(star[1])
+        except (LookupError, UnicodeDecodeError):
+            return decode(raw)
+    value = found.get("filename*") or found.get("filename")
+    return _repair(value) if value else None
+
+
+def path_name(url):
+    """The last part of an address, readable."""
+    return decode(urllib.parse.unquote_to_bytes(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]))

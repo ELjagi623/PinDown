@@ -29,19 +29,26 @@ import urllib.request
 import zipfile
 from collections import deque
 
-PIECE_MIN, PIECE_MAX = 1024 * 1024, 16 * 1024 * 1024   # small files get small pieces
+from . import links
+
+PIECE_MIN, PIECE_MAX = 256 * 1024, 16 * 1024 * 1024    # small files get small pieces
+GRAIN = 64 * 1024                 # pieces are cut smaller at the end, but not smaller than this
+PIECES = 20000                    # and not into more than this
 WORKERS = 8                       # connections per device
 WORKERS_MAX = 32                  # for the computer, on sites that limit each connection
 GROW_WAIT = 3                     # seconds of measuring before and after adding connections
+SMALL = 8                         # small files of a repository at a time
 NET_PATIENCE = 15 * 60            # seconds without any success before giving up
 SITE_PATIENCE = 60
 PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
+ENDING = 4                        # in the last seconds, first see whether the others get faster by themselves
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
 LINKS, TEXT = 500, 1_000_000      # the most links taken from one text; how much of it is read
 LINK_LIFETIME = 40 * 60           # Hugging Face links live one hour; renew earlier
 UA = "PinDown/1.0"
 HF_HOSTS = ("huggingface.co", "www.huggingface.co", "hf.co")
+HF_MIRRORS = ("hf-mirror.com", "www.hf-mirror.com")          # the same pages and answers; never gets the token
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -84,13 +91,23 @@ def is_hf(url):
     return p.scheme == "https" and (p.hostname or "").lower() in HF_HOSTS
 
 
+def is_hub(url):
+    """Hugging Face, or a site that shows the same."""
+    return is_hf(url) or (urllib.parse.urlsplit(url).hostname or "").lower() in HF_MIRRORS
+
+
 class Visitor:
     """How the user's browser would ask for a file: with its cookies, the page it came from, and its name.
-    Cookies go only where the browser would send them. They are never saved and never given to a phone."""
+    Cookies go only where the browser would send them. They are never saved and never given to a phone.
+    The same holds for the name and password of an address like https://name:password@host/."""
 
     def __init__(self, cookies=(), referer="", agent=""):
         clean = lambda v: v if isinstance(v, str) and len(v) < 8000 and not re.search(r"[\x00-\x1f\x7f]", v) else ""
-        self.referer = clean(referer) if re.match(r"https?://", str(referer), re.I) else ""
+        self.login = None                       # (scheme, host and port, what to send)
+        try:
+            self.referer = clean(links.split(str(referer))[0])
+        except ValueError:
+            self.referer = ""
         self.agent = clean(agent) or UA
         self.cookies = []
         for c in list(cookies)[:500]:
@@ -108,14 +125,28 @@ class Visitor:
                 found.append(f"{name}={value}" if name else value)
         return "; ".join(found)
 
+    def sign_in(self, url, login):
+        """Use this (name, password) for the site of `url`, and only there."""
+        p = urllib.parse.urlsplit(url)
+        word = base64.b64encode(":".join(login).encode("utf-8")).decode("ascii")
+        self.login = p.scheme, p.netloc.lower(), "Basic " + word
+
+    def password(self, url):
+        p = urllib.parse.urlsplit(url)
+        return self.login[2] if self.login and self.login[:2] == (p.scheme, p.netloc.lower()) else ""
+
+    def secret(self, url):
+        """Does this address get something that only the user has?"""
+        return bool(self.cookie(url) or self.password(url))
+
     def headers(self, url, cookies=True):
-        cookie = self.cookie(url) if cookies else ""
+        cookie, password = (self.cookie(url), self.password(url)) if cookies else ("", "")
         # As browsers do: never tell a http site about a https page, and only the site name to others.
         a, b = urllib.parse.urlsplit(self.referer), urllib.parse.urlsplit(url)
         referer = "" if a.scheme == "https" and b.scheme != "https" else \
             self.referer if a.netloc == b.netloc else f"{a.scheme}://{a.netloc}/" if a.netloc else ""
         return {"User-Agent": self.agent, **({"Referer": referer} if referer else {}),
-                **({"Cookie": cookie} if cookie else {})}
+                **({"Cookie": cookie} if cookie else {}), **({"Authorization": password} if password else {})}
 
 
 def web_open(url, headers=None):
@@ -123,6 +154,7 @@ def web_open(url, headers=None):
     h = {"User-Agent": UA, "Accept-Encoding": "identity", **(headers or {})}
     if is_hf(url) and hf_token():
         h["Authorization"] = "Bearer " + hf_token()
+    h = {k: v.encode("utf-8", "replace").decode("latin-1") for k, v in h.items()}        # as browsers send other letters
     try:
         return _opener.open(urllib.request.Request(url, headers=h), timeout=30)
     except urllib.error.HTTPError as e:
@@ -136,9 +168,10 @@ def follow(url, headers=None, visitor=None):
     for _ in range(10):
         r = web_open(url, {**(visitor.headers(url) if visitor else {}), **(headers or {})})
         if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-            url = urllib.parse.urljoin(url, r.headers["Location"])
             r.close()
-            if not url.lower().startswith(("http://", "https://")):
+            try:
+                url = links.redirect(url, r.headers["Location"])
+            except ValueError:
                 raise UserError("bad_link")
             continue
         return url, r
@@ -160,6 +193,7 @@ def status_error(code, hf):
 # ---------------------------------------------------------------- what to download
 
 _BAD = re.compile(r'[<>:"|?*\x00-\x1f]')
+_UNSEEN = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")      # can make "exe.pdf" out of "fdp.exe"
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
 
 
@@ -171,13 +205,14 @@ def same_name(path):
 def safe_path(name):
     """Turn a name from the internet into a harmless relative path."""
     parts = []
-    for s in name.replace("\\", "/").split("/"):
+    for s in _UNSEEN.sub("", name).replace("\\", "/").split("/"):
         s = _BAD.sub("_", s).strip().rstrip(". ")
         if not s:
             continue
         if _RESERVED.match(s):
             s = "_" + s
-        parts.append(s[:180])
+        stem, ext = os.path.splitext(s)
+        parts.append(s if len(s) <= 180 else stem[:180 - len(ext)].rstrip() + ext if len(ext) < 20 else s[:180])
     if not parts:
         parts = ["download.bin"]
     return os.path.join(*parts)
@@ -189,11 +224,12 @@ class RemoteFile:
         self.visitor, self.private = visitor, private       # private: only works with the browser's cookies
         self.page_url, self.path, self.size = page_url, path, size
         self.sha256, self.git_sha1, self.etag, self.ranges = sha256, git_sha1, etag, ranges
+        self.release, self.mark = False, None               # one of many files to choose from; what it is known by
         self._link, self._when, self._lock = None, 0.0, threading.Lock()
 
     @property
     def identity(self):
-        return self.sha256 or self.git_sha1 or self.etag or self.page_url
+        return self.mark or self.sha256 or self.git_sha1 or self.etag or self.page_url
 
     def link(self, bad=None):
         """A direct link usable without login. Pass the link that failed to get a new one."""
@@ -228,8 +264,9 @@ def _hf_parse(url):
 def _hf_list(url):
     kind, prefix, repo, rev, sub, single = _hf_parse(url)
     q = urllib.parse.quote
+    site = "https://huggingface.co" if is_hf(url) else "https://hf-mirror.com"
     base = os.path.dirname(sub) if single else sub
-    api = f"https://huggingface.co/api/{kind}/{q(repo)}/tree/{q(rev, safe='')}"
+    api = f"{site}/api/{kind}/{q(repo)}/tree/{q(rev, safe='')}"
     api += ("/" + q(base) if base else "") + "?recursive=true"
     items = []
     while api:
@@ -240,14 +277,16 @@ def _hf_list(url):
             items += json.load(r)
             m = re.search(r'<([^>]+)>;\s*rel="next"', r.headers.get("Link") or "")
             api = m.group(1) if m else None
-        if api and not is_hf(api):
+        if api and not is_hub(api):
             break
+        if api:                                 # a mirror passes on the address of the original
+            api = site + "/" + api.split("/", 3)[3]
     files = []
     for it in items:
         if it.get("type") != "file" or (single and it["path"] != sub):
             continue
         lfs = it.get("lfs") or {}
-        page = f"https://huggingface.co/{prefix}{q(repo)}/resolve/{q(rev, safe='')}/{q(it['path'])}"
+        page = f"{site}/{prefix}{q(repo)}/resolve/{q(rev, safe='')}/{q(it['path'])}"
         files.append(RemoteFile(page, safe_path(os.path.basename(sub) if single else it["path"]),
                                 lfs.get("size", it["size"]), sha256=lfs.get("oid"),
                                 git_sha1=None if lfs else it["oid"],
@@ -285,6 +324,8 @@ def _torrents():
 def _direct(url, visitor=None):
     final, r = follow(url, {"Range": "bytes=0-0"}, visitor)
     with r:
+        if r.status == 401 and re.match(r"\s*basic\b", r.headers.get("WWW-Authenticate") or "", re.I):
+            raise UserError("password_wrong" if visitor and visitor.password(final) else "password_missing")
         if r.status not in (200, 206):
             raise status_error(r.status, False)
         h = r.headers
@@ -300,18 +341,21 @@ def _direct(url, visitor=None):
         disp = h.get("Content-Disposition") or ""
         if "text/html" in (h.get("Content-Type") or "").lower() and "attachment" not in disp.lower():
             raise UserError("web_page")
-        name = r.headers.get_filename() if disp else None
-        star = re.search(r"filename\*\s*=\s*utf-8''([^;]+)", disp, re.I)
-        if star:
-            name = urllib.parse.unquote(star.group(1))
+        name = links.header_name(disp) if disp else None
         if not name:
             for u in (final, url):
-                name = urllib.parse.unquote(urllib.parse.urlsplit(u).path.rsplit("/", 1)[-1])
+                name = links.path_name(u)
                 if "." in name:
                     break
+            if "." not in name or _SCRIPT.search(name):         # /download.php?file=lecture.pdf
+                values = [v for _, v in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query)]
+                name = next((re.split(r"[/\\]", v)[-1] for v in values if _FILE.search(v)), name)
         f = RemoteFile(url, os.path.basename(safe_path(name or "")), size, etag=h.get("ETag"), ranges=ranges,
-                       visitor=visitor, private=bool(visitor and visitor.cookie(final) and not _open_to_all(final, visitor, size)))
+                       visitor=visitor, private=bool(visitor and visitor.secret(final) and not _open_to_all(final, visitor, size)))
         f._link, f._when = final, time.time()
+        told = re.search(r"#sha256=([0-9a-f]{64})$", url, re.I)         # as Python's package index writes it
+        if told:
+            f.mark, f.sha256 = f.identity, told[1].lower()
         return "", [f]
 
 
@@ -327,39 +371,77 @@ def _open_to_all(url, visitor, size):
 
 def look_up(url, visitor=None):
     """Return (sub-folder name, [RemoteFile, ...]) for a link. `visitor` is set for links from the browser."""
-    url = url.strip().strip('"<>')
-    if url.lower().startswith("thunder://"):        # Xunlei wraps ordinary links like this
-        try:
-            url = base64.b64decode(url[10:].rstrip("/") + "==").decode("utf-8", "replace")
-        except (binascii.Error, ValueError):
-            raise UserError("bad_link")
-        url = url[2:-2] if url.startswith("AA") and url.endswith("ZZ") else url
-    if re.match(r"^(ed2k:|ftp:)", url, re.I):
+    return locate(url, visitor)[1:]
+
+
+def locate(link, visitor=None):
+    """(address, sub-folder name, [RemoteFile, ...]) for a link as people paste it. The address is what to remember: complete, in a
+    form that can be sent, and without name and password. Those are kept in the `visitor` of the files."""
+    link = link.strip().strip('"<>')
+    if re.match(r"^(ed2k:|ftp:)", link, re.I):
         raise UserError("not_web")
-    if _torrents().is_torrent(url):
-        return _torrents().look_up(url, visitor)
-    if re.match(r"^(www\.)?(huggingface\.co|hf\.co)/", url, re.I):
-        url = "https://" + url
-    if not re.match(r"^https?://[^/\s]+", url, re.I) or re.search(r"\s", url):
-        raise UserError("bad_link")
-    if not is_hf(url):
-        return _direct(url, visitor)
+    if not re.match(r"^https?:", link, re.I) and _torrents().is_torrent(link):
+        return link, *_torrents().look_up(link, visitor)
     try:
-        return _hf_list(url)
+        ways = links.candidates(link)
+    except ValueError:
+        raise UserError("bad_link")
+    for n, (url, login) in enumerate(ways, 1):
+        try:
+            return _locate(*signed(url, login, visitor))
+        except UserError as e:
+            if n == len(ways) or e.key != "no_connection":
+                raise
+
+
+def signed(url, login, visitor):
+    """(url, visitor), where the visitor knows this (name, password) if there is one."""
+    if login:
+        old, visitor = visitor, Visitor(referer=visitor.referer, agent=visitor.agent) if visitor else Visitor()
+        visitor.cookies = old.cookies if old else []
+        visitor.sign_in(url, login)
+    return url, visitor
+
+
+def _locate(url, visitor):
+    from . import sites
+    if _torrents().is_torrent(url):
+        return url, *_torrents().look_up(url, visitor)
+    if is_hub(url):
+        try:
+            return url, *_hf_list(url)
+        except UserError as e:
+            if visitor and e.key == "hf_denied":        # not logged in on this computer, but in the browser
+                return url, *_direct(url, visitor)
+            raise
+    given, url = url, sites.better(url)
+    try:
+        try:
+            found = sites.look_up(url, visitor)
+        except UserError as e:                          # the browser may be allowed to, or the list is out of order
+            try:
+                return url, *_direct(url, visitor)
+            except UserError:
+                raise e
+        return found or (url, *_direct(url, visitor))
     except UserError as e:
-        if visitor and e.key == "hf_denied":        # not logged in on this computer, but in the browser
-            return _direct(url, visitor)
+        page = sites.page(url)
+        if page and (e.key in ("web_page", "denied") or url == given and e.key in ("not_found", "site_error", "bad_link")):
+            raise UserError(page)
         raise
 
 
 _FILE = re.compile(r"\.(zip|7z|rar|gz|tgz|xz|bz2|zst|tar|exe|msi|msix|appx|dmg|pkg|deb|rpm|appimage|apk|xapk|iso|img|"
                    r"vhdx?|vmdk|ova|qcow2|bin|gguf|ggml|safetensors|pth?|ckpt|onnx|h5|npz|parquet|arrow|jar|whl|"
                    r"pdf|epub|mp4|mkv|mov|avi|webm|mp3|flac|wav|m4a|ttf|otf|csv|jsonl|sql|psd|blend|torrent)$", re.I)
+_SCRIPT = re.compile(r"\.(php\d?|aspx?|ashx|jsp|do|action|cgi|pl)$", re.I)
 _HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login", "pricing", "tasks", "learn",
              "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
 
 
-_LINK = re.compile(r"(?:https?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
+_LINK = re.compile(r"(?:https?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co|hf-mirror\.com)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
+_LINE = re.compile(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/)\S+", re.I)
+_WORDS = re.compile(r"(https?://\S+?" + _FILE.pattern[:-1] + r")[\u3400-\u9fff][^./]*$", re.I)       # "https://x.com/a.zip下载后解压"
 
 
 def find_link(text):
@@ -376,29 +458,50 @@ def links_in(text):
     """What the user wants when pasting this: every line if all are links, else what looks like a download,
     else the first link of any kind. One more than LINKS means that there are too many."""
     lines = list(dict.fromkeys(filter(None, (x.strip().strip('"') for x in text[:TEXT].splitlines()))))
-    if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or re.fullmatch(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co)/)\S+", x, re.I) for x in lines):
-        return lines[:LINKS + 1]
+    if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or _LINE.fullmatch(x) or links.bare(x) or _spaced(x) for x in lines):
+        return list(dict.fromkeys(_spaced(x) or _bare_end(x) for x in lines))[:LINKS + 1]
     return list(dict.fromkeys(_downloads(text)))[:LINKS + 1] or _LINK.findall(text[:TEXT])[:1]
+
+
+def _spaced(line):
+    """An address with blanks in its file name, made whole: "https://x.com/my file.zip"."""
+    return re.sub(r"\s", "%20", line) if re.match(r"https?://[^/\s]+/", line, re.I) and re.search(r"\s", line) and "://" not in line[8:] \
+        and _FILE.search(line) and not any(_FILE.search(w) for w in line.split()[:-1]) \
+        and not re.search(r"[.,;:!?\u3000-\u303f\uff00-\uff0f\uff1a-\uff1f]\s", line) else ""
+
+
+def _bare_end(url):
+    """Without the words that follow the file name directly, as in Chinese text."""
+    m = _WORDS.match(url)
+    return m[1] if m else url
 
 
 def _downloads(text):
     """Only such links are opened without being asked: opening any copied link could trigger something,
     like using up a one-time link."""
-    for url in _LINK.findall(text[:TEXT]):
-        url = url.rstrip(".,;:!)]}")
+    from . import sites
+    whole = []                                  # a line that is one address may hold signs that end it in other text
+    for line in text[:TEXT].splitlines():
+        line = line.strip()
+        whole += [line] if re.fullmatch(r"https?://\S+", line, re.I) and "://" not in line[8:] and _FILE.search(line) else _LINK.findall(line)
+    for url in whole:
+        url = _bare_end(url).rstrip(".,;:!)]}")
         if url.lower().startswith(("thunder://", "magnet:")):
             yield url
             continue
         full = url if url.lower().startswith("http") else "https://" + url
         try:
             p = urllib.parse.urlsplit(full)
+            hub, known = is_hub(full), sites.known(full)
         except ValueError:
             continue
         seg = [s for s in urllib.parse.unquote(p.path).split("/") if s]
-        if is_hf(full):
+        if hub:
             if len(seg) >= 2 and seg[0] not in _HF_PAGES and \
                     (seg[0] != "datasets" or len(seg) >= 3):
                 yield full
+        elif known:
+            yield full
         elif seg and p.hostname and not re.search(r"/(blob|tree)/", p.path):
             values = [v for _, v in urllib.parse.parse_qsl(p.query)]
             if _FILE.search(seg[-1]) or any(_FILE.search(v) for v in values) or \
@@ -659,8 +762,8 @@ def range_command(device, url, lo, hi, headers=None):
             "--speed-limit", "2000", "--speed-time", "15", "-r", f"{lo}-{hi}"]
     if headers.get("Referer"):
         args += ["-e", headers["Referer"]]
-    if device == "pc":                  # cookies come over stdin, where other programs cannot read them
-        return [CURL, *args, *(["-K", "-"] if headers.get("Cookie") else []), url]
+    if device == "pc":                  # cookies and passwords come over stdin, where other programs cannot read them
+        return [CURL, *args, *(["-K", "-"] if headers.get("Cookie") or headers.get("Authorization") else []), url]
     # Bound to the Wi-Fi address: if Wi-Fi drops, the transfer fails instead of moving to mobile data.
     args = ["curl", *args, "--interface", _wifi.get(device, "wlan0"), "--no-styled-output", "-o", "-", url]
     # "| cat": without it curl thinks it is writing to a screen and refuses to send binary data.
@@ -725,13 +828,14 @@ def open_range(device, remote, link, lo, hi):
         except Exception:
             raise UserError("no_connection")
     command = range_command(device, link, lo, hi, extra) if extra else range_command(device, link, lo, hi)
-    cookie = extra and extra.get("Cookie")
+    secrets = [f"{k}: {extra[k]}" for k in ("Cookie", "Authorization") if extra and extra.get(k)]
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.PIPE if cookie else subprocess.DEVNULL, creationflags=NO_WINDOW)
-    if cookie:
+                         stdin=subprocess.PIPE if secrets else subprocess.DEVNULL, creationflags=NO_WINDOW)
+    if secrets:
         try:
-            quoted = cookie.replace("\\", "\\\\").replace('"', '\\"')
-            p.stdin.write(f'header = "Cookie: {quoted}"\n'.encode("utf-8"))
+            for line in secrets:
+                quoted = line.replace("\\", "\\\\").replace('"', '\\"')
+                p.stdin.write(f'header = "{quoted}"\n'.encode("utf-8"))
             p.stdin.close()
         except OSError:
             pass
@@ -751,8 +855,11 @@ class _Entry:
         self.digest, self.asking = None, None       # a checksum the site publishes elsewhere
         self.spread = True                # may write anywhere in the file without delay
         self.have = {}                    # unfinished piece -> bytes already on disk from its start
-        self.piece = min(max(remote.size // 256, PIECE_MIN), PIECE_MAX)
-        self.count = max(1, (remote.size + self.piece - 1) // self.piece)
+        self.saved = 0.0                  # when the list of pieces was last written
+        self._cut(min(max(-(-remote.size // 256 // GRAIN) * GRAIN, PIECE_MIN), PIECE_MAX))
+
+    def _cut(self, piece):
+        self.piece, self.count = piece, max(1, (self.remote.size + piece - 1) // piece)
 
     def bounds(self, n):
         return n * self.piece, min((n + 1) * self.piece, self.remote.size) - 1
@@ -775,8 +882,11 @@ class _Entry:
         try:
             with open(self.state, encoding="utf-8") as f:
                 s = json.load(f)
-            if (s["size"], s["id"], s["piece"]) == (r.size, r.identity, self.piece) and r.identity \
-                    and os.path.getsize(self.part) == r.size:
+            # A begun download that had no checksum yet goes on: the one that is known now is compared at the end.
+            same = s["id"] == r.identity or bool(r.sha256) and not re.fullmatch(r"[0-9a-f]{64}", s["id"])
+            if s["size"] == r.size and same and r.identity and os.path.getsize(self.part) == r.size \
+                    and 16384 <= s["piece"] <= 4 * PIECE_MAX:
+                self._cut(s["piece"])
                 self.done = {n for n in s["done"] if 0 <= n < self.count}
                 self.by = {str(d): int(n) for d, n in s.get("by", {}).items()}
                 for n, got in s["have"]:
@@ -804,6 +914,7 @@ class _Entry:
                        "done": sorted(self.done), "have": sorted({**self.have, **(moving or {})}.items()),
                        "by": self.by}, f)
         os.replace(tmp, self.state)
+        self.saved = time.time()
 
     def bytes_done(self):
         """Bytes in finished pieces."""
@@ -813,20 +924,22 @@ class _Entry:
 class _Job:
     """One connection's work: pieces n to last. n moves forward as pieces are finished."""
 
-    def __init__(self, id, entry, n, last, start, device="pc"):
-        self.id, self.entry, self.n, self.last, self.start, self.device = id, entry, n, last, start, device
+    def __init__(self, id, entry, n, last, device="pc"):
+        self.id, self.entry, self.n, self.last, self.device = id, entry, n, last, device
         self.got, self.over = 0, False
         self.moved, self.file = time.time(), None       # when data last came; the open file
-        self.marks = deque([(time.time(), 0)], 3)       # (time, bytes) now and then, for the recent speed
+        self.marks = deque([(time.time(), 0)], 4)       # (time, bytes) now and then, for the recent speed
 
     def received(self, count):
         self.got += count
         self.moved = time.time()
-        if self.moved - self.marks[-1][0] > 1:
+        if self.moved - self.marks[-1][0] > 0.5:
             self.marks.append((self.moved, self.got))
 
     def seconds_for(self, size):
         """How long this connection needs for that many more bytes, going by the last few seconds."""
+        if self.got and time.time() - self.moved > 3:       # it has stopped; what it did before says nothing
+            return size * 1e9
         when, got = self.marks[0]
         return size * max(time.time() - when, 0.1) / max(self.got - got, 1)
 
@@ -898,6 +1011,10 @@ class Download:
         self.phone_note = "searching" if mode == "always" else "standby"
         self.looking = mode == "always"     # is this download looking for devices?
         self.settled = False                # the number of connections of the computer is found
+        self.starting = 0                   # connections that begin together and share the work out evenly
+        self.pace = {}                      # device -> bytes per second of one connection, when it ended last
+        self.delay = {}                     # device -> seconds until a new connection brings something
+        self.idle_since = None              # since when somebody finds nothing to do
         self.unfit = set()                  # (device, entry): it can't fetch that file
         self.refused = False
         self.turned_away = {}               # phone -> how often the site said no
@@ -951,13 +1068,19 @@ class Download:
             need = self.total - self.base - sum(sum(e.have.values()) for e in self.entries)
             if shutil.disk_usage(folder).free < need + 200 * 1024 * 1024:
                 raise UserError("disk_full", size=f"{need / 1e9:.1f} GB")
-            for e in self.entries:
-                if not e.remote.ranges and len(e.done) < e.count and not self.halt.is_set():
+            whole = [e for e in self.entries if not e.remote.ranges and len(e.done) < e.count]
+            small = deque(e for e in whole if e.remote.git_sha1 or e.remote.sha256)
+            helpers = [threading.Thread(target=self._small, args=(small,), daemon=True) for _ in range(min(SMALL, len(small)))]
+            for t in helpers:                   # next to the large files: they mostly wait for answers
+                t.start()
+            for e in whole:
+                if not (e.remote.git_sha1 or e.remote.sha256) and not self.halt.is_set():
                     self._whole(e)
             self.free = {e: {n for n in range(e.count) if n not in e.done} for e in self.entries
                          if e.remote.ranges and e.remote.size > 0}
             threads = []
             if any(self.free.values()):
+                self.starting = WORKERS
                 threads = [self._spawn("pc") for _ in range(WORKERS)]
                 grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
                 grower.start()
@@ -970,6 +1093,8 @@ class Download:
                 self._kill_all()
                 watcher.join()
                 grower.join()
+            for t in helpers:
+                t.join()
             if self.error:
                 self._save_all()
                 raise self.error
@@ -1010,7 +1135,8 @@ class Download:
         entry.digest = github_digest(entry.remote.page_url, entry.remote.size)
 
     def _grow(self, threads):
-        """Some sites limit every single connection. Add more while that makes the computer clearly faster."""
+        """Some sites limit every single connection. Add more while that makes the computer clearly faster. Those that
+        bring nothing leave when their work is done, and shortly before the end it is not tried any more."""
         def rate():
             before = self.bytes["pc"]
             over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
@@ -1020,15 +1146,20 @@ class Download:
             pass
         speed = rate()
         while speed and not self.refused and not limit.holding() and len(threads) < WORKERS_MAX:
-            threads.extend(self._spawn("pc", extra=True) for _ in range(WORKERS))
+            s = self.snapshot()
+            if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * 4 * GROW_WAIT:
+                break
+            enough = threading.Event()
+            threads.extend(self._spawn("pc", enough) for _ in range(WORKERS))
             self.arrived.wait(1.5)
             now = rate()
             if now < speed * 1.2:
+                enough.set()
                 break
             speed = now
         self.settled = True
 
-    def _spawn(self, device, extra=False):
+    def _spawn(self, device, extra=None):
         t = threading.Thread(target=self._worker, args=(device, extra), daemon=True)
         t.start()
         return t
@@ -1139,14 +1270,15 @@ class Download:
     # until it reaches work that is done or taken. Then it closes and takes over half of the largest gap.
 
     def _gaps(self, device):
-        """Runs of free pieces: (entry, first, last)."""
+        """Runs of free pieces: (entry, first, last). A run ends where the connection that is heading there will stop."""
+        stops = {(j.entry, j.last) for a in self.active.values() for i in a if (j := self.jobs[i])}
         for e, free in self.free.items():
             if (device, e) in self.unfit:
                 continue
             run = None
             for n in sorted(free):
                 # A piece with a saved beginning starts a new run: its bytes must not be fetched again.
-                if run and n == run[1] + 1 and n not in e.have:
+                if run and n == run[1] + 1 and n not in e.have and (e, run[1]) not in stops:
                     run[1] = n
                 else:
                     if run:
@@ -1155,40 +1287,125 @@ class Download:
             if run:
                 yield e, run[0], run[1]
 
-    def _take(self, device):
-        """The next stretch of work, or a slow piece someone else is still working on, or None."""
+    def _take(self, device, first=False):
+        """The next stretch of work, or a slow piece someone else is still working on, or None.
+        `first`: this connection is one of several that begin at the same time."""
         with self.lock:
-            best, most = None, 0
-            for e, a, b in self._gaps(device):
-                coming = [self.jobs[i] for i in self.active.get((e, a - 1), ()) if self.jobs[i].last >= a]
-                if not coming or a in e.have:
-                    first, gain = a, b - a + 1                   # nobody is heading here
-                elif coming[0].seconds_for(self._rest(coming[0]) + (b - a + 1) * e.piece) < PATIENCE:
-                    continue                                     # it is done sooner than a new connection
-                elif e.spread:
-                    first = a + (b - a + 1) // 2                 # leave the first half to the one who is
-                    gain = b - first + 1
-                else:
-                    first, gain = a, 0.5
-                if gain > most:
-                    best, most = (e, first, b), gain
-            if best:
-                e, n, last = best
-                self.free[e].discard(n)
-            else:
-                single = [k for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit
-                          and all(self.jobs[i].seconds_for(self._rest(self.jobs[i])) > PATIENCE for i in a)
-                          and not limit.holding()]          # fetching something twice would waste what is allowed
-                if not single:
-                    return None
-                e, n = min(single, key=lambda k: max(self.active[k].values()))
-                last = n
+            share, self.starting = (self.starting, self.starting - 1) if first and self.starting else (1, self.starting)
+            found = self._gap(device, share)
+            if not found and not limit.holding():       # doing something twice would waste what is allowed
+                self.idle_since = self.idle_since or time.time()
+                slow = [k for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit
+                        and all(self._slow(self.jobs[i], self._rest(self.jobs[i])) for i in a)]
+                if slow:
+                    last = {k: self.jobs[next(iter(self.active[k]))] for k in slow}
+                    e, n = max(slow, key=lambda k: self._seconds(last[k], self._rest(last[k])))
+                    if e.spread and self._refine(e, self._rest(last[e, n]) // 8):
+                        found = self._gap(device)       # take over a part of what is left
+                    else:                               # too little to share: both fetch it, and the faster one wins
+                        found = e, n, n
+            if not found:
+                return None
+            self.idle_since = None
+            e, n, last = found
+            self.free[e].discard(n)
             # Start where the bytes already on disk end, also when helping with someone's slow piece.
             start = max([e.have.get(n, 0), *self.active.get((e, n), {}).values()])
             self.next_id += 1
             self.active.setdefault((e, n), {})[self.next_id] = start
-            job = self.jobs[self.next_id] = _Job(self.next_id, e, n, last, start, device)
+            job = self.jobs[self.next_id] = _Job(self.next_id, e, n, last, device)
             return job
+
+    def _gap(self, device, share=1):
+        """The stretch that would otherwise be fetched last, or None. With `share`, only that part of everything free."""
+        best, most, mine, open_ = None, (0, 0), None, 0
+        for e, a, b in self._gaps(device):
+            coming = [self.jobs[i] for i in self.active.get((e, a - 1), ()) if self.jobs[i].last >= a]
+            size = (b - a + 1) * e.piece
+            if not coming or a in e.have:                    # nobody is heading here
+                open_ += size
+                if (1, size) > most:
+                    best, most = (e, a, b), (1, size)
+                continue
+            job, whole = coming[0], self._rest(coming[0]) + size
+            needs = self._seconds(job, whole)
+            if (0, needs) <= most or not self._slow(job, whole):
+                continue                                     # it is done sooner than a new connection
+            first = a
+            if e.spread:                                     # both should be done at the same time
+                mine = mine or self._pace(device) or whole / needs
+                keep = (whole + self.delay.get(device, 0) * mine) / (1 + mine * needs / whole) - self._rest(job)
+                first = min(b, a + max(0, round(keep / e.piece)))
+            best, most = (e, first, b), (0, needs)
+        if best and most[0] and best[0].spread and share > 1:       # so that nobody has to be cut short later
+            e, a, b = best
+            best = e, a, min(b, a + max(1, -(-open_ // share // e.piece)) - 1)
+        return best
+
+    def _pace(self, device):
+        """Bytes per second of one connection of this device, as far as known, else 0."""
+        now = sorted(1 / j.seconds_for(1) for a in self.active.values() for i in a if (j := self.jobs[i]).device == device and j.got)
+        return now[len(now) // 2] if now else self.pace.get(device, 0)
+
+    def _seconds(self, job, size):
+        """How long this connection will need for that many bytes. A new one is taken for as fast as the others."""
+        if not job.got and time.time() - job.moved < 3:
+            others = sorted(j.seconds_for(1) for a in self.active.values() for i in a if (j := self.jobs[i]).got)
+            return size * others[len(others) // 2] if others else 0
+        return job.seconds_for(size)
+
+    def _slow(self, job, size):
+        """Is it worth taking work off this connection? Where the whole line is limited, the last ones get faster when the
+        others are done, and helping would only cost. So in the last seconds this is watched for a moment first."""
+        needs = self._seconds(job, size)
+        if needs < PATIENCE + min(self.delay.values(), default=0):
+            return False
+        if self.idle_since and time.time() - self.idle_since > 1:
+            return True
+        jobs = [self.jobs[i] for a in self.active.values() for i in a]
+        speed = sum(1 / max(self._seconds(j, 1), 1e-9) for j in jobs if j.got)
+        left = sum(map(self._rest, jobs)) + sum(len(f) * e.piece for e, f in self.free.items())
+        if speed and left / speed > ENDING:
+            return True
+        self.idle_since = self.idle_since or time.time()
+        return False
+
+    def _refine(self, e, size):
+        """Cut the pieces of a file into smaller ones, at most `size` long, so that the last of them can be shared out
+        instead of being fetched twice. Returns False if they are as small as they should be."""
+        least = max(GRAIN, e.remote.size // PIECES)
+        k = next((k for k in range(e.piece // least, 1, -1) if e.piece % k == 0 and e.piece // k >= max(size, least)), 0)
+        k = next((n for n in range(2, e.piece // least + 1) if e.piece % n == 0 and e.piece // n <= size), k)
+        if not k:
+            return False
+        old, count = e.piece, e.count
+        parts = lambda n: range(n * k, min((n + 1) * k, e.count))
+        done, have, free, was = e.done, e.have, self.free[e], {n: a for (x, n), a in self.active.items() if x is e}
+        e._cut(old // k)
+        e.done, e.have = {m for n in done for m in parts(n)}, {}
+        self.free[e] = {m for n in free for m in parts(n)}
+        for n in was:
+            del self.active[(e, n)]
+        for n in {*have, *was}:
+            tries = was.get(n, {})
+            got = max([have.get(n, 0), *tries.values()])                # so much is on disk from the start of the old piece
+            full, more = divmod(got, e.piece)
+            for m in parts(n)[:full]:
+                lo, hi = e.bounds(m)
+                e.done.add(m)
+                self.base += hi - lo + 1
+            self.free[e] -= set(parts(n)[:full])
+            if n in was:
+                self.free[e] |= set(parts(n)[full:])
+            if more and max(tries.values(), default=0) < got:
+                e.have[n * k + full] = more
+            for i, reached in tries.items():
+                job = self.jobs[i]
+                job.n, job.last = n * k + reached // e.piece, min(job.last * k + k, e.count) - 1
+                if job.n not in e.done:
+                    self.active.setdefault((e, job.n), {})[i] = reached % e.piece
+                    self.free[e].discard(job.n)
+        return True
 
     def _rest(self, job):
         """Bytes still missing in the piece this connection is working on."""
@@ -1197,30 +1414,51 @@ class Download:
 
     def _complete(self, job):
         """A piece is on disk. Returns True if this connection may go on with the next one."""
-        e, n = job.entry, job.n
-        with self.lock:
-            tries = self.active.get((e, n), {})
-            tries.pop(job.id, None)
-            if n not in e.done:
-                lo, hi = e.bounds(n)
-                e.done.add(n)
-                e.have.pop(n, None)
-                self.base += hi - lo + 1
-                for i in tries:
-                    if i in self.procs:
-                        _kill(self.procs[i])
-                self.active.pop((e, n), None)
-                self.fail_since, self.last_fail = None, None
+        e, n = job.entry, job.n                     # the caller holds the lock
+        tries = self.active.get((e, n), {})
+        tries.pop(job.id, None)
+        if n not in e.done:
+            lo, hi = e.bounds(n)
+            e.done.add(n)
+            e.have.pop(n, None)
+            self.base += hi - lo + 1
+            for i in tries:
+                if i in self.procs:
+                    _kill(self.procs[i])
+            self.active.pop((e, n), None)
+            self.fail_since, self.last_fail = None, None
+            if time.time() - e.saved > 1:
                 self._save(e)
-            elif not tries:
-                self.active.pop((e, n), None)
-            if n + 1 > job.last or n + 1 not in self.free[e] or n + 1 in e.have or self.halt.is_set():
-                job.over = True
-                return False
-            job.n = n + 1
-            self.free[e].discard(job.n)
-            self.active[(e, job.n)] = {job.id: 0}
-            return True
+        elif not tries:
+            self.active.pop((e, n), None)
+        if n + 1 > job.last or n + 1 not in self.free[e] or n + 1 in e.have or self.halt.is_set():
+            job.over = True
+            return False
+        job.n = n + 1
+        self.free[e].discard(job.n)
+        self.active[(e, job.n)] = {job.id: 0}
+        return True
+
+    def _advance(self, job, count):
+        """So many more bytes of this connection are in the file. Returns True if it may go on."""
+        e, device = job.entry, job.device
+        with self.lock:
+            job.received(count)
+            self.bytes[device] = self.bytes.get(device, 0) + count
+            while count:                    # the pieces may have been cut smaller in the meantime
+                tries = self.active.get((e, job.n))
+                if job.n in e.done or not tries or job.id not in tries:
+                    return False            # another device was faster
+                lo, hi = e.bounds(job.n)
+                step = min(count, hi - lo + 1 - tries[job.id])
+                new = max(0, min(tries[job.id] + step - max(tries.values()), step))
+                tries[job.id] += step
+                count -= step
+                self.useful[device] = self.useful.get(device, 0) + new
+                e.by[device] = e.by.get(device, 0) + new
+                if tries[job.id] == hi - lo + 1 and not self._complete(job):
+                    return False
+        return True
 
     def _give_back(self, job):
         """The connection ended early: keep what arrived and free the piece."""
@@ -1237,12 +1475,12 @@ class Download:
                 self.active.pop((e, n), None)
             return n in e.done
 
-    def _worker(self, device, extra=False):
-        bad = None
+    def _worker(self, device, extra=None):
+        bad, first = None, device == "pc" and not extra
         while not self.halt.is_set():
-            if device != "pc" and device not in self.phones:
+            if device != "pc" and device not in self.phones or extra and extra.is_set():
                 return
-            job = self._take(device)
+            job, first = self._take(device, first), False
             if not job:
                 if self._finished_all():
                     return
@@ -1263,6 +1501,8 @@ class Download:
                 why = UserError("file_error", detail=e.strerror or str(e))
                 if e.errno == errno.ENOSPC:
                     self._fatal(UserError("disk_full_now"))
+            except Exception as e:          # a connection that disappears without a word would leave the download standing
+                why = UserError("unexpected", detail=type(e).__name__)
             if not job.over and self._give_back(job):
                 why = None                  # another device finished this piece first
             if why and not self.halt.is_set():
@@ -1305,8 +1545,16 @@ class Download:
 
     def _fetch(self, device, job, link):
         """Download pieces over one connection. Returns None when it did its work, else the UserError."""
-        entry, size = job.entry, job.entry.remote.size
-        lo, hi = entry.bounds(job.n)[0] + job.start, entry.bounds(job.last)[1]
+        entry, size, began = job.entry, job.entry.remote.size, time.time()
+        with self.lock:
+            tries = self.active.get((entry, job.n), {})
+            if job.id not in tries:
+                return None                 # done by another one before it began
+            end = job.n
+            while end < job.last and end + 1 in self.free[entry] and end + 1 not in entry.have:
+                end += 1
+            job.last = end                  # a part of the work may be somebody else's by now
+            lo, hi = entry.bounds(job.n)[0] + tries[job.id], entry.bounds(end)[1]
         p = open_range(device, entry.remote, link, lo, hi)
         p.device = device
         with self.lock:
@@ -1330,10 +1578,9 @@ class Download:
             with open(entry.part, "r+b", buffering=0) as f:
                 job.file = f
                 f.seek(lo)
-                left = entry.bounds(job.n)[1] - lo + 1          # of the current piece
                 while True:
                     try:
-                        data = p.stdout.read1(min(left, limit.room(262144)))
+                        data = p.stdout.read1(limit.room(262144))
                     except (OSError, ValueError):
                         data = b""
                     if not data:
@@ -1343,36 +1590,40 @@ class Download:
                             return None     # another device was faster
                     if f.write(data) != len(data):
                         raise OSError(errno.ENOSPC, "short write")
-                    left -= len(data)
-                    job.received(len(data))
-                    with self.lock:         # count bytes only once they are in the file
-                        self.bytes[device] = self.bytes.get(device, 0) + len(data)
-                        tries = self.active.get((entry, job.n))
-                        if tries and job.id in tries:
-                            new = tries[job.id] + len(data) - max(tries.values())
-                            tries[job.id] += len(data)
-                            new = max(0, min(new, len(data)))
-                            self.useful[device] = self.useful.get(device, 0) + new
-                            entry.by[device] = entry.by.get(device, 0) + new
+                    if not job.got:
+                        self.delay[device] = min(time.time() - began, 3)
+                    more = self._advance(job, len(data))        # counted only once they are in the file
                     limit.take(len(data), self.halt)
-                    if not left:
-                        if not self._complete(job):
-                            return None
-                        a, b = entry.bounds(job.n)
-                        left = b - a + 1
+                    if not more:
+                        return None
         finally:
             job.file = None
             _end(p)
             with self.lock:
+                if job.got:
+                    self.pace[device] = 1 / job.seconds_for(1)
                 self.procs.pop(job.id, None)
+
+    def _small(self, entries):
+        """Fetches the small files of a repository, together with others who do the same."""
+        while not self.halt.is_set():
+            try:
+                self._whole(entries.popleft())
+            except IndexError:
+                return
+            except UserError as e:
+                self._fatal(e)
+            except OSError as e:
+                self._fatal(UserError("file_error", detail=e.strerror or str(e)))
+            except Exception as e:
+                self._fatal(UserError("unexpected", detail=f"{type(e).__name__}: {e}"))
 
     def _whole(self, entry):
         """Plain single download on the PC, for small files and for sites that cannot send parts."""
-        small = bool(entry.remote.git_sha1)
+        small = bool(entry.remote.git_sha1 or entry.remote.sha256)
         if not small:
             self.phone_note = "no_ranges"
         for attempt in range(4):
-            before = self.base
             try:
                 self._whole_once(entry)
                 break
@@ -1381,8 +1632,6 @@ class Download:
                     raise UserError("disk_full_now")
                 if self.halt.is_set():
                     return
-                with self.lock:
-                    self.base = before
                 if attempt == 3 or not small:
                     raise e if isinstance(e, UserError) else UserError("no_connection")
                 self.halt.wait(2 * (attempt + 1))
@@ -1392,25 +1641,31 @@ class Download:
                 entry.save()
 
     def _whole_once(self, entry):
-        _, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
-        got, entry.by = 0, {}
-        with r, open(entry.part, "wb") as f:
-            if r.status != 200:
-                raise status_error(r.status, is_hf(entry.remote.page_url))
-            while not self.halt.is_set():
-                data = r.read1(limit.room(262144))
-                if not data:
-                    break
-                limit.take(len(data), self.halt)
-                f.write(data)
-                got += len(data)
+        got, entry.by, good = 0, {}, False
+        try:
+            _, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
+            with r, open(entry.part, "wb") as f:
+                if r.status != 200:
+                    raise status_error(r.status, is_hf(entry.remote.page_url))
+                while not self.halt.is_set():
+                    data = r.read1(limit.room(262144))
+                    if not data:
+                        break
+                    limit.take(len(data), self.halt)
+                    f.write(data)
+                    got += len(data)
+                    with self.lock:
+                        self.base += len(data)
+                        self.bytes["pc"] += len(data)
+                        self.useful["pc"] += len(data)
+                        entry.by["pc"] = got
+            if not self.halt.is_set() and entry.remote.size >= 0 and got != entry.remote.size:
+                raise UserError("no_connection")
+            good = True
+        finally:
+            if not good:
                 with self.lock:
-                    self.base += len(data)
-                    self.bytes["pc"] += len(data)
-                    self.useful["pc"] += len(data)
-                    entry.by["pc"] = got
-        if not self.halt.is_set() and entry.remote.size >= 0 and got != entry.remote.size:
-            raise UserError("no_connection")
+                    self.base -= got
 
     # ---- finish
 

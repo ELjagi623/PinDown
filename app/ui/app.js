@@ -381,7 +381,7 @@ function added(r) {
 
 /* ---------- new download ---------- */
 let check = { link: "" }, typing = 0, folder = null, relink = null;
-const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^(www\.)?(huggingface\.co|hf\.co)\/[^/\s]+\/\S+/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null) {
   relink = replace;
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
@@ -439,11 +439,12 @@ function drawAll() {
   const all = check.all, box = $("#verdict"), ready = check.state === "ok";
   $("#choices").classList.add("on");
   for (const id of ["name", "quality", "sound", "category"]) $(`#${id}-line`).hidden = true;
+  $("#listed").hidden = true;
   $("#picker").hidden = false;
   box.dataset.state = $(".mark", box).dataset.state = !ready ? "busy" : all.some((o) => o.state === "ok") ? "ok" : "bad";
   put($("span", box), ready ? t("links", { n: all.length }) : t("check_link"));
   put($("small", box), "");
-  if (!folder) $("#new-folder").textContent = settings.folder;
+  if (!folder) $("#new-folder").textContent = settings.folder + (settings.sort === "on" ? comma() + t("by_type") : "");
   const list = $("#picker ul");
   all.forEach((o, i) => {
     let li = list.children[i];
@@ -458,7 +459,7 @@ function drawAll() {
     $("input", li).disabled = o.state !== "ok";
     $("input", li).checked = o.on;
     put($("span", li), o.title || o.link);
-    put($("small", li), o.state === "ok" ? contents(o) : o.state === "bad" ? problem(o.error) : "");
+    put($("small", li), o.state === "ok" ? contents(o) + (o.listed ? comma() + t("listed") : "") : o.state === "bad" ? problem(o.error) : "");
   });
   while (list.children.length > all.length) list.lastChild.remove();
   count();
@@ -482,6 +483,8 @@ function drawCheck() {
   box.dataset.state = $(".mark", box).dataset.state = check.state;
   put($("span", box), check.state === "busy" ? t(/^magnet:/i.test(check.link) ? "torrent_reading" : "check_link") : ok ? check.title : problem(check.error));
   put($("small", box), ok ? contents(check) : "");
+  $("#listed").hidden = !(ok && check.listed);
+  put($("#listed"), ok && check.listed ? t(`listed_${check.listed}`) : "");
   if (!ok) return;
   const many = check.files.length > 1;
   $("#picker").hidden = !many;

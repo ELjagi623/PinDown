@@ -236,7 +236,7 @@ class Api(guide.Guide):
             return
         if "error" in r:
             # Links that lead nowhere are only worth a line in the window, never a pop-up.
-            self._offer = {"link": link, "state": "bad", "error": r["error"]}
+            self._offer = {"link": core.links.hidden(link), "state": "bad", "error": r["error"]}
             return
         self._offer = {"link": link, "state": "ok", "title": r["title"], "count": len(r["files"]),
                        "size": sum(max(f["size"], 0) for f in r["files"]), "variants": r["variants"]}
@@ -491,7 +491,7 @@ class Api(guide.Guide):
                 self._pop("browser_keeps", PROGRESS, title=title)
             return {"take": False}
         sub, files = self._list.found[found["link"]]
-        if sub and (getattr(files[0], "torrent", "") or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
+        if sub and (getattr(files[0], "torrent", "") or getattr(files[0], "release", False) or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
             self._open_new(found["link"])
             return {"take": True}
         task = self._list.add(found["link"], media=media)
@@ -712,7 +712,8 @@ class Api(guide.Guide):
         return os.path.normpath(picked[0] if isinstance(picked, (list, tuple)) else picked) if picked else None
 
     def folder_for(self, category, link):
-        return os.path.normpath(os.path.join(self._list.folder_for(category), self._list.found.get(link, ("",))[0]))
+        sub, files = self._list.found.get(link, ("", ()))
+        return os.path.normpath(os.path.join(self._list.folder_for(category), "" if files and getattr(files[0], "release", False) else sub))
 
     def look_up(self, link):
         try:
@@ -723,11 +724,12 @@ class Api(guide.Guide):
             return {"error": {"key": "unexpected", "values": {"detail": f"{type(e).__name__}: {e}"}}}
         names = [f.path.replace(os.sep, "/") for f in files]
         kind = manager.category_of(files, sub)
-        bt = bool(getattr(files[0], "torrent", ""))
-        return {"title": (sub if bt else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
+        bt, release = bool(getattr(files[0], "torrent", "")), getattr(files[0], "release", False)
+        return {"title": (sub if bt or release else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
                 "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
                 "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
-                "size": sum(max(f.size, 0) for f in files), "variants": not bt and sum(n.lower().endswith(".gguf") for n in names) > 1}
+                "size": sum(max(f.size, 0) for f in files), "variants": release or not bt and sum(n.lower().endswith(".gguf") for n in names) > 1,
+                "listed": self._list.listed(link)}
 
     def look_up_end(self, link):
         """Nobody waits for the contents of this magnet link any more."""
