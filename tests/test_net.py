@@ -461,7 +461,7 @@ class Ways(Case):
                 before = len(T.Site.asked)
                 self.good(self.begin())
                 os.remove(os.path.join(self.dir, "file.bin"))
-                self.assertEqual(len(SEEN), len(T.Site.asked) - before, "every request goes the same way")
+                self.assertGreaterEqual(len(SEEN), len(T.Site.asked) - before, "none goes past it")      # one may end before it arrives
                 p.close()                       # the program is closed, the setting stays
                 time.sleep(1)
                 SEEN.clear()

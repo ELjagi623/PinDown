@@ -147,6 +147,9 @@ function when(seconds) {
 }
 const brief = (e) => t(text[lang][e.key + "_short"] ? e.key + "_short" : e.key, e.values);      // next to other words
 const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
+/** One line; a sentence loses its full stop when something follows. */
+const line = (x) => describe(x).filter(Boolean).map((t, i, all) => i < all.length - 1 ? t.replace(/[。.]$/, "") : t).join("  ·  ");
+
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
   if (x.status === "finished") return [size(x.size), when(x.ended), x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
@@ -177,7 +180,7 @@ function updateRow(x) {
   li.dataset.status = x.status;
   put($(".title", li), x.title);
   $(".title", li).title = x.title;
-  put($(".meta", li), describe(x).filter(Boolean).join("  ·  "));
+  put($(".meta", li), line(x));
   $(".bar i", li).style.transform = `translateX(${(f - 1) * 100}%)`;
   put($(".percent", li), x.status === "finished" || !total ? "" : Math.floor(f * 100) + "%");
   const button = $(".main", li);
@@ -337,7 +340,7 @@ function details(x) {
   if (!parts.length) parts = [{ kind: "pc", color: 0, bytes: l?.from_pc ?? x.pc }, { kind: "usb", color: 1, bytes: l?.from_phone ?? x.phone }].filter((d) => d.bytes);
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
-  const facts = [["state", describe(x).filter(Boolean).join("  ·  ")], ["save_to", x.folder], ["link_label", x.link],
+  const facts = [["state", line(x)], ["save_to", x.folder], ["link_label", x.link],
     took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)]];
   $("#details dl").replaceChildren(...facts.filter(Boolean).flatMap(([k, v]) => {
     const a = document.createElement("dt"), b = document.createElement("dd");
