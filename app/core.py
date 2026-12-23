@@ -38,7 +38,7 @@ SITE_PATIENCE = 60
 PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
-LINKS, TEXT = 200, 100_000        # the most links taken from one text; how much of it is read
+LINKS, TEXT = 500, 1_000_000      # the most links taken from one text; how much of it is read
 LINK_LIFETIME = 40 * 60           # Hugging Face links live one hour; renew earlier
 UA = "PinDown/1.0"
 HF_HOSTS = ("huggingface.co", "www.huggingface.co", "hf.co")
@@ -374,11 +374,11 @@ def find_links(text):
 
 def links_in(text):
     """What the user wants when pasting this: every line if all are links, else what looks like a download,
-    else the first link of any kind."""
+    else the first link of any kind. One more than LINKS means that there are too many."""
     lines = list(dict.fromkeys(filter(None, (x.strip().strip('"') for x in text[:TEXT].splitlines()))))
     if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or re.fullmatch(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co)/)\S+", x, re.I) for x in lines):
-        return lines[:LINKS]
-    return find_links(text) or _LINK.findall(text[:TEXT])[:1]
+        return lines[:LINKS + 1]
+    return list(dict.fromkeys(_downloads(text)))[:LINKS + 1] or _LINK.findall(text[:TEXT])[:1]
 
 
 def _downloads(text):
@@ -659,15 +659,16 @@ def range_command(device, url, lo, hi, headers=None):
 
 class Limiter:
     """The most that may come in per second, all downloads and devices together. Everybody who has received something
-    says so with `take` and waits there until it was allowed; the sender then slows down by itself."""
+    says so with `take` and waits there until it was allowed; the sender then slows down by itself. The clock is one that
+    nobody sets: with the other one, everything would stand still for an hour when it is put back by an hour."""
 
     def __init__(self):
         self.rate = 0                   # bytes per second, 0: no limit
-        self.lock, self.next, self.held = threading.Lock(), 0.0, 0.0
+        self.lock, self.next, self.held = threading.Lock(), 0.0, -9.0
 
     def set(self, rate):
         with self.lock:
-            self.rate, self.next, self.held = max(0, int(rate)), 0.0, 0.0
+            self.rate, self.next, self.held = max(0, int(rate)), 0.0, -9.0
 
     def room(self, most):
         """How much to read at once: little when it is slow, so that every connection keeps moving."""
@@ -675,13 +676,13 @@ class Limiter:
 
     def take(self, count, halt=None):
         with self.lock:
-            rate, now = self.rate, time.time()
+            rate, now = self.rate, time.perf_counter()
             if not rate:
                 return
             self.next = due = max(self.next, now - 0.1) + count / rate
             if due > now + 0.02:
                 self.held = now
-        while (wait := due - time.time()) > 0 and self.rate == rate:
+        while (wait := due - time.perf_counter()) > 0 and self.rate == rate:
             if halt is None:
                 time.sleep(min(wait, 0.2))
             elif halt.wait(min(wait, 0.2)):
@@ -691,11 +692,11 @@ class Limiter:
         """This much came in another way (torrents have a limit of their own), so the others have to wait for it."""
         with self.lock:
             if self.rate:
-                self.next = max(self.next, time.time() - 0.1) + count / self.rate
+                self.next = max(self.next, time.perf_counter() - 0.1) + count / self.rate
 
     def holding(self):
         """Is it the limit that decides the speed now? Then more connections or devices would change nothing."""
-        return bool(self.rate) and time.time() - self.held < 3
+        return bool(self.rate) and time.perf_counter() - self.held < 3
 
 
 limit = Limiter()

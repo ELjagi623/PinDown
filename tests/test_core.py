@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -372,7 +373,10 @@ class Tests(unittest.TestCase):
                             ("hf.co/a/b\nmagnet:?xt=urn:btih:abc", ["hf.co/a/b", "magnet:?xt=urn:btih:abc"]), ("Note: nothing here", []), ("", []),
                             ('"' + os.path.join(self.dir, "my file.torrent") + '"', [os.path.join(self.dir, "my file.torrent")])):
             self.assertEqual(core.links_in(text), links, text)
-        self.assertEqual(len(core.find_links("\n".join(f"https://x.com/{i}.zip" for i in range(500)))), core.LINKS)
+        many = "\n".join(f"https://x.com/{i}.zip" for i in range(core.LINKS + 50))
+        self.assertEqual((len(core.find_links(many)), len(core.links_in(many))), (core.LINKS, core.LINKS + 1))
+        long = "\n".join(f"magnet:?xt=urn:btih:{i:040}&tr={'x' * 1500}" for i in range(300))
+        self.assertEqual("\n".join(core.links_in(long)), long)
 
     def limited(self, rate):
         core.limit.set(rate)
@@ -397,6 +401,14 @@ class Tests(unittest.TestCase):
         d.thread.join(20)
         self.check(d)
         self.assertLess(time.time() - began, 15)
+
+    def test_the_limit_does_not_mind_when_the_clock_is_put_back(self):
+        self.limited(len(DATA) / 4)
+        real, back = time.time, time.time() + 1.5
+        with mock.patch.object(core.time, "time", lambda: real() - (3600 if real() > back else 0)):
+            d = self.get(sha=SHA, wait=0)
+            d.thread.join(20)
+        self.check(d)
 
     def test_the_limit_does_not_call_the_phone(self):
         self.fast()
