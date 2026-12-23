@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import deque
 
 from . import __version__, core, roads
 from .core import UserError
@@ -36,7 +37,8 @@ TICK = 0.25
 SETTLE = 10                       # seconds until enough peers are found to tell how fast this computer is alone
 CONNECTIONS = 200                 # to peers, from this computer
 KNOWN = 5000                      # addresses of peers to remember
-ENOUGH = 40                       # peers that send, for a device that helps; it finds more by itself
+FEW = 4                           # so many peers that send are no loss for the computer, whatever they bring
+GIFT = 12                         # seconds until it shows whether peers that were returned make the computer faster
 
 # Tests change these. No ports are opened on the router.
 SETTINGS = {
@@ -503,6 +505,8 @@ class TorrentDownload:
         self.bytes = {"pc": 0}              # bytes received per device, this session
         self.note, self.looking, self.hungry = "searching" if mode == "always" else "standby", mode == "always", False
         self.rate, self.first, self.trouble = 0, None, None         # first: when data began to come; trouble: for tests
+        self.marks = deque(maxlen=10)       # (time, bytes) of the last seconds
+        self.gave, self.full = (0.0, 0.0), 0.0          # when peers were returned, and the computer's speed then; it needs none until
         self.folder, self.source = folder, files[0].source
         self.entries = [_Entry(f, folder) for f in files]
         self.work = _work(self.source.hash, [f.path for f in files], folder)
@@ -814,11 +818,16 @@ class TorrentDownload:
             pass
 
     def _share_out(self, session, handle, user):
-        """Give the devices that help peers to call: those nobody is connected to, and some of the computer's, until everybody
-        has about the same number that send, or enough."""
+        """Give the devices that help peers to call: those nobody is connected to, and some of the computer's. Whoever brings
+        more than the computer has enough and even returns some, unless the computer has shown that more peers do not make it
+        any faster."""
         teams = list(self.teams.values())
         if not teams:
+            self.marks.clear()
             return
+        self.marks.append((time.time(), dict(self.bytes)))
+        (began, first), (now, last) = self.marks[0], self.marks[-1]
+        speed = lambda d: (last.get(d, 0) - first.get(d, 0)) / max(now - began, 1)
         info = handle.get_peer_info()
         mine = {p.ip: p for p in info if p.ip not in user.ours}
         back = []
@@ -836,11 +845,23 @@ class TorrentDownload:
         send = sorted((p for p in mine.values() if p.down_speed > roads.ALIVE and p.flags & _lt.peer_info.local_connection and ":" not in p.ip[0]
                        and p.connection_type == _lt.peer_info.standard_bittorrent and roads.public(*p.ip)), key=lambda p: -p.down_speed)
         self.hungry = False
-        for i, t in enumerate(sorted(teams, key=lambda t: len(t.tunnels))):
+        for i, t in enumerate(sorted(teams, key=lambda t: speed(t.device))):
             can = [a for a in fresh if t.can(a)]
             t.look(bool(can))
             room, has = t.room(), t.sending() + t.starting()
-            more = [p.ip for p in send if t.can(p.ip)][:max(0, min((len(send) - 1 - has) // 2, 2, ENOUGH - has, room))]
+            if has >= FEW and speed(t.device) > speed("pc") * 1.1 and now > self.full:
+                room, (when, before) = 0, self.gave
+                if when and now - when > GIFT:              # what became of the last ones?
+                    self.gave = 0.0, 0.0
+                    if speed("pc") < before * 1.1:
+                        self.full = now + 8 * GIFT
+                        continue
+                if not self.gave[0] and has > FEW and speed(t.device) > speed("pc") * 1.25:
+                    self.gave = now, speed("pc")
+                    t.give_back(2 if has > 2 * FEW else 1)
+            more = [p.ip for p in send if t.can(p.ip)][:max(0, min((len(send) - 1 - has) // 2, 2, room))]
+            if has >= FEW and speed(t.device) > speed("pc") * 0.7:
+                more = []
             send = [p for p in send if p.ip not in more]
             give = more + can[:min(room - len(more), -(-len(can) // (len(teams) - i)))]
             self.hungry = self.hungry or len(can) < room

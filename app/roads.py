@@ -246,6 +246,13 @@ class Team:
         for t in lazy[:3] if waiting and full else ():
             t.close()
 
+    def give_back(self, count):
+        """Let go of the fastest: the computer needs them more."""
+        with self.lock:
+            tunnels = sorted(self.tunnels.values(), key=lambda t: -t.rate)[:count]
+        for t in tunnels:
+            t.close()
+
     def free(self):
         """The addresses this device has done with since the last call: [(address, was it any good), ...]"""
         with self.lock:
