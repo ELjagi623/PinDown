@@ -110,6 +110,26 @@ class Network:
 IPHONE = ipaddress.ip_network("172.20.10.0/28")         # what a computer gets from an iPhone's hotspot
 
 
+def adapters():
+    """What Windows knows about its adapters for IPv4: (_Adapter, MIB_IF_ROW2 as bytes) of each."""
+    helper, size = ctypes.windll.iphlpapi, ctypes.c_uint32(32768)
+    room = ctypes.create_string_buffer(size.value)
+    code = helper.GetAdaptersInfo(room, ctypes.byref(size))
+    if code == 111:                         # more room needed
+        room = ctypes.create_string_buffer(size.value)
+        code = helper.GetAdaptersInfo(room, ctypes.byref(size))
+    if code:
+        return
+    a = ctypes.cast(room, ctypes.POINTER(_Adapter))
+    while a:
+        d = a.contents
+        a = d.next
+        row = ctypes.create_string_buffer(1352)
+        struct.pack_into("<I", row, 8, d.index)
+        if not helper.GetIfEntry2(row):
+            yield d, row
+
+
 def networks(phones=None):
     """The networks a phone can be in together with this computer, the likeliest first. Real adapters with a router only:
     no VPN, no virtual machines, no network that this computer has opened itself, no phone that shares its mobile data.
@@ -129,21 +149,9 @@ def networks(phones=None):
             return []
         finally:
             s.close()
-    helper, size = ctypes.windll.iphlpapi, ctypes.c_uint32(32768)
-    room = ctypes.create_string_buffer(size.value)
-    code = helper.GetAdaptersInfo(room, ctypes.byref(size))
-    if code == 111:                         # more room needed
-        room = ctypes.create_string_buffer(size.value)
-        code = helper.GetAdaptersInfo(room, ctypes.byref(size))
-    if code:
-        return []
-    found, a = [], ctypes.cast(room, ctypes.POINTER(_Adapter))
-    while a:
-        d = a.contents
-        a = d.next
-        row = ctypes.create_string_buffer(1352)                 # MIB_IF_ROW2
-        struct.pack_into("<I", row, 8, d.index)
-        if d.type not in (6, 71) or helper.GetIfEntry2(row) or struct.unpack_from("<I", row, 1156)[0] != 1:
+    found = []
+    for d, row in adapters():
+        if d.type not in (6, 71) or struct.unpack_from("<I", row, 1156)[0] != 1:
             continue
         real = row.raw[1152] & 1
         words = row.raw[542:1056].decode("utf-16-le", "replace").split("\0")[0]

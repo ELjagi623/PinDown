@@ -54,6 +54,8 @@ def _optional(name):
             from . import web as part
         elif name == "peers":
             from . import peers as part
+        elif name == "adapters":
+            from . import adapters as part
         else:
             from . import ios as part
         return part
@@ -140,12 +142,13 @@ class Api(guide.Guide, sending.Sending):
         self._find_helpers()
 
     def _find_helpers(self):
-        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns.
+        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns, and the
+        other connections of this computer.
 
         The app helps over the cable and in the same network; by Bluetooth and a private network only when the user has
         switched that on (`set_air`)."""
         core.helpers.clear()
-        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan")):
+        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan"), ("adapters", "nic")):
             try:
                 self._ways[prefix] = _helper(_optional(name))
                 core.helpers.append(self._ways[prefix])
@@ -164,10 +167,12 @@ class Api(guide.Guide, sending.Sending):
         return self._list.busy() or bool(self._moves and self._moves.busy())
 
     def _tell_iphone(self):
-        """The words for the page on an iPhone at the cable, in the user's language."""
+        """The words that others show, such as the page on an iPhone at the cable, in the user's language."""
         core.started = self._t("started")
         if "ios" in self._ways:
             self._ways["ios"].words = self._t("ios_here"), self._t("ios_here_note")
+        if "nic" in self._ways:
+            self._ways["nic"].words = self._t("nic_wifi"), self._t("nic_cable")
 
     def _t(self, key):
         return self._text[self._settings["language"]][key]
@@ -737,7 +742,8 @@ class Api(guide.Guide, sending.Sending):
         if hasattr(self._ways.get("air"), "watched"):
             self._ways["air"].watched = time.time()         # somebody is looking: keep the list of devices fresh
         shown = {d["id"] for d in devices}
-        s.update(absent=[{k: d[k] for k in ("id", "name", "kind", "note")} for d in self._known() if d["own"] and not d["here"] and d["id"] not in shown]
+        s.update(absent=[{k: d[k] for k in ("id", "name", "kind", "note", "network", "title") if k in d} for d in self._known()
+                         if (d["note"] == "network_confirm" or d["own"] and d["kind"] != "net" and not d["here"]) and d["id"] not in shown]
                  if self._settings["helpers"] != "off" else [])
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
@@ -989,8 +995,19 @@ class Api(guide.Guide, sending.Sending):
                 f["note"] = "phone_ready" if f["here"] else "web_away" if f["kind"] == "web" else "phone_away"
         found += [{"id": i, **core.about(i), "here": True, "own": False, "note": "phone_ready"} for i in sorted(here)
                   if i not in known and "air:" + (core.phone_id(i) or "?") not in known]
+        nic = self._ways.get("nic")                 # other connections of this computer, and what the user said about their networks
+        if nic:
+            found += [{**w, "kind": "nic", "color": -1, "here": False, "own": False, "note": "network_confirm"} for w in nic.waiting()]
+            found += [{"id": "net:" + i, "kind": "net", "name": n["name"], "color": 99, "here": False, "own": True, "note": "network_confirmed"}
+                      for i, n in list(nic.confirmed.items())]
         found.sort(key=lambda f: (not f["here"], f["color"]))
         return found
+
+    def confirm_network(self, network):
+        """The user states that this network of another adapter is not a mobile network."""
+        good = "nic" in self._ways and self._ways["nic"].confirm(str(network))
+        self._looked = 0.0
+        return good
 
     def pairing(self, way=""):
         """Asked every second while the sheet is open. `way`: the page that is shown, such as "web" or "cable"."""
@@ -1084,6 +1101,10 @@ class Api(guide.Guide, sending.Sending):
             return {"error": _error(e)}
 
     def forget(self, device):
+        if device.startswith("net:"):
+            self._ways["nic"].withdraw(device[4:])
+            self._looked = 0.0
+            return
         way = self._ways[device[:3]]
         if self._moves:                     # the devices are looked for in the background, after the window is there
             self._moves.forget(device)

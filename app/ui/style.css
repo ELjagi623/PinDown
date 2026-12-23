@@ -125,6 +125,8 @@ dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .speed dd { flex: none; text-align: right; }
 .speed dt:has(+ .word) { flex: none; max-width: 75%; }
 .speed dd.word { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 400; color: var(--soft); }
+.speed [role="button"] { cursor: pointer; }
+.speed [role="button"] dd { color: var(--link); }
 .speed .many { gap: 2px; font-size: 13px; }
 
 /* main side */
@@ -290,7 +292,7 @@ option { background: var(--card); color: var(--ink); }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; }
 .facts dd { font-weight: 500; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
 #details h2 { overflow-wrap: anywhere; }
-#quit p, #ending p { color: var(--soft); margin-top: -8px; font-variant-numeric: tabular-nums; }
+#quit p, #ending p, #network p { color: var(--soft); margin-top: -8px; font-variant-numeric: tabular-nums; }
 
 /* the small card in the corner of the screen */
 .card-window {

@@ -653,6 +653,20 @@ class TorrentTests(unittest.TestCase):
         self.assertEqual(friend.told, ["big.bin"])
 
     @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
+    def test_another_connection_of_this_computer_helps(self):
+        from app import adapters
+        cable = adapters.Facts("cable", 1, "127.0.0.9", "127.0.0.1", medium="cable")
+        nic, data = adapters.Adapters(lambda confirmed: ({cable.device: cable}, {}), os.path.join(self.dir, "networks.json")), self.make("big.bin", {"": 24 * MB})
+        self.crowd(data)
+        with mock.patch.object(adapters, "LOCAL_OK", True), mock.patch.object(nic, "_probe", lambda *a: True), \
+                mock.patch.object(net, "proxy", lambda url: None):
+            self.wait(lambda: nic.look()[0])
+            job = self.helped(self.put(data), nic)
+            s = self.checked(job, "", "big.bin")
+        self.assertGreater(s["by"].get(cable.device, 0), 3 * MB, s["by"])
+        nic.close()
+
+    @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
     def test_the_other_device_leaves_and_comes_back(self):
         data = self.make("big.bin", {"": 40 * MB})
         self.crowd(data)

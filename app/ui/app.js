@@ -125,14 +125,14 @@ function drawDevices(lines) {
   lines.forEach(([id, color, name, value], i) => {
     let row = box.children[i];
     if (!row) { row = document.createElement("div"); row.innerHTML = "<dt><i></i><span></span></dt><dd></dd>"; box.append(row); }
-    if (row.dataset.id !== id) { row.dataset.id = id; $("i", row).innerHTML = icon(/^(pc$|lan:)/.test(id) ? "computer" : "phone"); }
+    if (row.dataset.id !== id) { row.dataset.id = id; $("i", row).innerHTML = icon(/^(pc$|lan:)/.test(id) ? "computer" : id.startsWith("nic:") ? "network" : "phone"); }
     $("i", row).style.setProperty("--tone", color < 0 ? "var(--track)" : tone(color));
     $("i", row).classList.toggle("off", color < 0);
     put($("span", row), name);
     row.title = `${name}  ${value}`;
     put($("dd", row), value);
     $("dd", row).classList.toggle("word", !/\d/.test(value));
-    if (id === "none") { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
+    if (id === "none" || value === t("network_confirm")) { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
   });
   while (box.children.length > lines.length) box.lastChild.remove();
   fadeNav();
