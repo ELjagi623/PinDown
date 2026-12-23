@@ -93,6 +93,8 @@ class Gate:
 
     def listen(self):
         self.ear = socket.socket()
+        if not core.WINDOWS:                    # there the port stays taken for a while after the last connection
+            self.ear.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.ear.bind(("127.0.0.1", self.port))
         self.ear.listen(64)
         self.port = self.ear.getsockname()[1]
@@ -303,6 +305,7 @@ class Gone(Case):
         """No part of a login page may get into it, whether its size is known or not, and a break is not the end."""
         for size in (len(T.DATA), -1):
             with self.subTest(size):
+                net._begun = float("-inf")      # a fast computer is here again while the last answer still counts
                 files = core.look_up(self.base + "/norange")[1]
                 files[0].size = size
                 self.turn("page")
