@@ -11,10 +11,11 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_core as T
-from app import core, peers as P
+from app import core, peers as P, roads
 
 P.LOCAL_OK = True
 HOME = {"127.0.0.1": "127.0.0.1"}
@@ -139,8 +140,85 @@ class PeersTests(unittest.TestCase):
             self.ready(b, a)
             self.assertGreater(self.download(a).bytes.get("lan:" + b.id, 0), 0)
             self.assertGreater(self.download(b, "back").bytes.get("lan:" + a.id, 0), 0)
+            for x, y in ((a, b), (b, a)):                       # the connections for torrents take the same way
+                self.echo(x.road("lan:" + y.id))
         finally:
             P._connect = real
+
+    def echo(self, road, size=3_000_000):
+        """What goes there comes back, in both directions at the same time."""
+        with mock.patch.object(roads, "LOCAL_OK", True), socket.create_server(("127.0.0.1", 0)) as server:
+            def serve():
+                s = server.accept()[0]
+                while data := s.recv(65536):
+                    s.sendall(data)
+                s.close()
+            threading.Thread(target=serve, daemon=True).start()
+            s, data, got = road(*server.getsockname()), secrets.token_bytes(size), b""
+            s.settimeout(20)
+            threading.Thread(target=lambda: (s.sendall(data), s.shutdown(socket.SHUT_WR)), daemon=True).start()
+            while more := s.recv(1 << 20):
+                got += more
+            s.close()
+            self.assertTrue(got == data)
+
+    def test_connections_for_torrents(self):
+        a, b = self.make("Desk"), self.make("Laptop")
+        self.meet(a, b)
+        self.ready(a, b)
+        road = a.road("lan:" + b.id)
+        self.echo(road)
+        until(lambda: not b.helping() and not any(b.ways.values()))
+        self.assertGreaterEqual(b.brought[a.id], 3_000_000)
+        with socket.create_server(("127.0.0.1", 0)) as there:       # nobody may look into the home network of another
+            for where in (there.getsockname(), ("192.168.1.1", 80), ("10.0.0.1", 5000), ("localhost", 5000), ("::1", 5000), ("224.0.0.1", 5000),
+                          ("1.1.1.1", 25), ("1.1.1.1", "80"), (None, 80), ("100.64.0.1", 5000), ("1.1.1.1", 0)):
+                self.assertRaises(OSError, road, *where)
+        with mock.patch.object(roads, "LOCAL_OK", True):
+            with socket.create_server(("127.0.0.1", 0)) as s:
+                closed = s.getsockname()
+            self.assertRaises(OSError, road, *closed)
+            for off in ("share", "cost", "gone"):
+                with self.subTest(off), socket.create_server(("127.0.0.1", 0)) as server:
+                    near = road(*server.getsockname())
+                    far, _ = server.accept()
+                    far.sendall(b"hello")
+                    self.assertEqual(near.recv(9), b"hello")
+                    self.assertEqual(until(b.helping)[0]["name"], "Desk")
+                    if off == "share":
+                        b.share = False
+                    elif off == "cost":
+                        b.cost = lambda here: "metered"
+                        b.costs = {h: (w, 0) for h, (w, _) in b.costs.items()}
+                    else:
+                        b.close()
+                        for c in list(a.contacts):
+                            c.line.close()
+                    end, over = time.time() + 12, False
+                    near.settimeout(1)
+                    while time.time() < end and not over and off != "gone":
+                        try:
+                            far.sendall(b"more")
+                            over = not near.recv(99)
+                        except OSError:
+                            over = True
+                        time.sleep(0.1)
+                    self.assertTrue(over or off == "gone", "it goes on")
+                    if off == "gone":
+                        until(lambda: not a.road("lan:" + b.id))
+                    self.assertRaises(OSError, road, *server.getsockname())
+                    b.share, b.cost = True, lambda here: ""
+                    b.costs.clear()
+                    far.close(), near.close()
+
+    def test_an_older_pindown_does_not_know_about_torrents(self):
+        real = P.Peers._hello
+        a, b = self.make("Desk"), self.make("Laptop")
+        b._hello = lambda line: {k: v for k, v in real(b, line).items() if k != "roads"}
+        self.meet(a, b)
+        self.ready(a, b)
+        self.assertIsNone(a.road("lan:" + b.id))
+        self.assertIsNotNone(b.road("lan:" + a.id))
 
     def test_they_find_each_other_again(self):
         a, b = self.make("Desk"), self.make("Laptop")

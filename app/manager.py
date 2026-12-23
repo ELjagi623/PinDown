@@ -359,7 +359,7 @@ class Manager:
         for run in self.jobs.values():
             if not hasattr(run.job, "set_limit") or not run.snap:
                 continue
-            got = run.snap["bytes"].get("pc", 0)
+            got = sum(run.snap["bytes"].values())
             core.limit.charge(max(got - run.charged, 0))
             run.charged = got
             share = self.fair_share()
@@ -484,7 +484,8 @@ class _Running:
                 job = _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             elif t["torrent"]:
                 names = [t["renamed"] or t["names"][0]] if len(files) == 1 else t["names"]
-                job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], limit=self.manager.fair_share(), done=t["done"])
+                job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),
+                                                       self.manager.fair_share(), t["done"])
             elif t["renamed"] or f.path != t["names"][0]:
                 files = [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag, f.ranges,
                                          f.visitor, f.private)]

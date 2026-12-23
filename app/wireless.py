@@ -408,6 +408,14 @@ class Wireless:
         request = {"do": "fetch", "url": url, "lo": lo, "hi": hi, "headers": {k: v for k, v in (headers or {}).items() if k.lower() != "cookie"}}
         return Fetch(Channel(Keys(phone["code"]) if phone else self.next, there["address"] if there else "", request, None if cable else self._arrived))
 
+    def road(self, device):
+        """For torrents, see roads.py. Only a phone on the cable can do that: the app itself has no such road."""
+        with self.lock:
+            serial = (self.cables.get(device[4:]) or {}).get("serial")
+        if serial and getattr(core, "plugged", {}).get(serial) == "phone_ready":
+            from . import roads
+            return roads.phone(serial)
+
     def begin(self, device, title):
         """Show on the phone that it begins to download."""
         with self.lock:

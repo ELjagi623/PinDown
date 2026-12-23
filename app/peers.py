@@ -10,6 +10,9 @@ Whoever reaches the other one first keeps a line open. It says who is there and 
 of a file then travels over a connection of its own, always opened by the side that has reached the other before: a
 firewall on one of the two computers does no harm. Requests are encrypted and every block of data carries a check value.
 
+For torrents, a computer can also open a connection to an address for the other one, see roads.py. It carries what both ends
+say, over a line of its own like the parts of a file, and under the same conditions.
+
 The core rule: nobody downloads over a line that costs by use, see `Peers.refusal`. Cookies never leave this computer."""
 import ctypes
 import hashlib
@@ -29,7 +32,7 @@ import threading
 import time
 import urllib.parse
 
-from . import core, qr, update, web
+from . import core, qr, roads, update, web
 from .wireless import Fetch, _cipher, _hang_up, _mac, _until_there
 
 PORTS = range(47360, 47364)
@@ -38,6 +41,8 @@ SHEET = 6                       # seconds that strangers may find this computer 
 DECIDE = 90                     # seconds to compare the digits
 SOON, LATER = 8, 40             # seconds between attempts to reach a device: when it matters, and otherwise
 WORKS, STRANGERS = 48, 24       # parts at the same time; connections that have not proven anything yet
+WAYS = 128                      # connections for torrents at the same time
+SLOW = 200                      # seconds without a word on such a connection; peers say something every two minutes
 LOW = 20                        # per cent of battery
 FAKE = ipaddress.ip_network("198.18.0.0/15")        # some proxy programs give every site an address from here
 REFUSED = {"low": "phone_low", "none": "phone_no_wifi", "metered": "phone_metered", "off": "peer_off"}
@@ -183,6 +188,7 @@ class _Contact:
         self.run, self.helps = str(hello.get("run"))[:32], hello.get("helps") is True
         self.dialer = me if line.dialed else self.run
         self.no = str(hello.get("no") or "")[:20]
+        self.roads = hello.get("roads") is True         # PinDown before 1.3 does not know about these
 
 
 class _Part(io.RawIOBase):
@@ -247,6 +253,31 @@ class _Part(io.RawIOBase):
         self.came.set()
         if line:
             line.close()
+
+
+def _carry(line, sock, count=lambda n: None, stay=lambda: True):
+    """Pass on what both ends say until both are done. `count` is told what comes in from `sock`."""
+    def out():
+        try:
+            while (got := line.read())[0] == b"D":
+                sock.sendall(got[1])
+            sock.shutdown(socket.SHUT_WR)
+        except (OSError, ValueError):
+            _hang_up(sock)
+    back = threading.Thread(target=out, daemon=True)
+    back.start()
+    try:
+        while data := sock.recv(65536):
+            if not stay():
+                raise OSError("not any more")
+            count(len(data))
+            line.send(b"D", data)
+        line.send(b"E")
+        back.join()                             # it ends with the line, at the latest after SLOW seconds
+    except (OSError, ValueError):
+        pass
+    _hang_up(sock)
+    line.close()
 
 
 # ---------------------------------------------------------------- this computer
@@ -415,6 +446,7 @@ class Peers:
         self.costs, self.cost = {}, cost
         self.strangers = threading.BoundedSemaphore(STRANGERS)
         self.busy, self.brought, self.rates, self.titles = {}, {}, {}, {}       # peer -> parts, bytes, bytes per second, title
+        self.ways, self.asking = {}, threading.Lock()                           # peer -> connections for its torrents
         self.id, self.peers, self.keys, usual = secrets.token_hex(8), {}, {}, 0
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -483,6 +515,28 @@ class Peers:
         headers = {k: v for k, v in (headers or {}).items() if k.lower() in ("user-agent", "referer")}
         return Fetch(_Part(self, self.contact(device[4:]), {"do": "fetch", "url": url, "lo": lo, "hi": hi, "headers": headers}))
 
+    def road(self, device):
+        """For torrents, see roads.py."""
+        c = self.contact(device[4:])
+        return (lambda host, port: self.connect(device[4:], host, port)) if c and c.roads else None
+
+    def connect(self, peer, host, port):
+        """A connection to an address on the internet that leaves from the other computer. Returns a socket, or raises OSError."""
+        part = _Part(self, self.contact(peer), {"do": "connect", "host": host, "port": port})
+        try:
+            if part.over:
+                raise OSError("away")
+            part._start()
+            if not part.line.hear().get("ok"):
+                raise OSError("no connection")
+            part.line.sock.settimeout(SLOW)
+            near, far = socket.socketpair()
+        except (OSError, ValueError, KeyError, AttributeError):
+            part.stop()
+            raise OSError("no connection")
+        threading.Thread(target=_carry, args=(part.line, far), daemon=True).start()
+        return near
+
     def begin(self, device, title):
         c = self.contact(device[4:])
         try:
@@ -500,7 +554,7 @@ class Peers:
         """Whom does this computer help right now? [{"id", "name", "speed", "title"}]"""
         with self.lock:
             return [{"id": i, "name": self.peers[i]["name"], "speed": self.rates.get(i, 0), "title": self.titles.get(i, "")}
-                    for i, n in self.busy.items() if n > 0 and i in self.peers]
+                    for i in self.peers if self.busy.get(i, 0) + self.ways.get(i, 0) > 0]
 
     # ---- helping others
 
@@ -562,11 +616,66 @@ class Peers:
                 core._end(p)
                 core._keep_awake(False)
 
+    def _way(self, line, peer, request):
+        """Open a connection for a torrent of the other computer and pass on what both ends say."""
+        host, port = request.get("host"), request.get("port")
+        good = isinstance(host, str) and roads.public(host, port)
+        with self.lock:
+            free = sum(self.ways.values()) < WAYS
+            if free:
+                self.ways[peer] = self.ways.get(peer, 0) + 1
+        sock, asked = None, time.time()
+
+        def stay():
+            """These connections last long, so look again and again whether this computer may still help."""
+            nonlocal asked
+            if time.time() - asked > 5 and self.asking.acquire(blocking=False):     # one of them asks for all
+                try:
+                    asked = time.time()
+                    self.refusal(line)
+                finally:
+                    self.asking.release()
+            return self.share and not self.closed and peer in self.peers and not self._known_refusal(line)
+
+        def count(n):
+            core.limit.take(n)
+            with self.lock:
+                self.brought[peer] = self.brought.get(peer, 0) + n
+        try:
+            if not free or not good or self.refusal(line):
+                line.say({"no": self.refusal(line) or "link"})
+                return
+            core._keep_awake(True)
+            try:
+                sock = socket.create_connection((host, port), 8)
+            except OSError:
+                line.say({"no": "link"})
+                return
+            sock.settimeout(None)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            line.say({"ok": True})
+            line.sock.settimeout(SLOW)
+            _carry(line, sock, count, stay)
+        finally:
+            with self.lock:
+                if free:
+                    self.ways[peer] -= 1
+            if sock:
+                sock.close()
+                core._keep_awake(False)
+
+    def _known_refusal(self, line):
+        """Like refusal, without asking the system."""
+        try:
+            return self.costs.get(line.sock.getsockname()[0], ("none", 0))[0]
+        except OSError:
+            return "none"
+
     # ---- lines that stay open
 
     def _hello(self, line):
         return {"do": "hello", "id": self.id, "name": self.name, "kind": KIND, "run": self.run, "helps": not self.guest,
-                "no": self.refusal(line), "at": self.addresses(), "app": update.code()}
+                "no": self.refusal(line), "at": self.addresses(), "app": update.code(), "roads": not self.guest}
 
     def addresses(self):
         return [f"{a}:{self.port}" for a in self.caller.places()][:4] if self.port else []
@@ -610,7 +719,7 @@ class Peers:
                 elif do == "begin":
                     self.titles[peer] = _clean(what.get("title"))
                     self.changed("begin", self.names.get(peer, ""))
-                elif do == "fetch" and line.dialed:         # it cannot reach this computer, so bring it there
+                elif do in ("fetch", "connect") and line.dialed:        # it cannot reach this computer, so bring it there
                     threading.Thread(target=self._bring, args=(c, what), daemon=True).start()
                 elif do == "bye":
                     self._drop(peer)
@@ -626,7 +735,7 @@ class Peers:
         try:
             line = _dial(c.who, self.keys[c.peer])
             line.say({"do": "data", "n": request.get("n")})
-            self._work(line, c.peer, request)
+            (self._way if request["do"] == "connect" else self._work)(line, c.peer, request)
         except (OSError, ValueError, KeyError, TypeError):
             pass
         finally:
@@ -743,6 +852,8 @@ class Peers:
                 self._follow(line, peer, what, who)
             elif do == "fetch":
                 self._work(line, peer, what)
+            elif do == "connect":
+                self._way(line, peer, what)
             elif do == "data":
                 owner, part = self.expected.pop(what.get("n"), (None, None))
                 given = owner == peer and part.take(line)

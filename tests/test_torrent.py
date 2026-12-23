@@ -4,6 +4,7 @@ import json
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import urllib.parse
 from unittest import mock
 
 import test_core as T
-from app import core, manager, torrent
+from app import core, manager, roads, torrent
 
 try:
     import libtorrent as lt
@@ -31,7 +32,8 @@ MB = 1024 * 1024
 
 class Web(http.server.BaseHTTPRequestHandler):
     """A site with .torrent files that is the tracker as well."""
-    pages, peers = {}, []
+    pages, peers, at = {}, [], {}       # at: port -> address, for those who are not at 127.0.0.1
+    folder, asked = "", []              # files that a web server has as well, and who asked for them
 
     def log_message(self, *a):
         pass
@@ -41,7 +43,21 @@ class Web(http.server.BaseHTTPRequestHandler):
         kind, body = Web.pages.get(path, ("", None))
         if path == "/announce":
             kind, body = "text/plain", lt.bencode({b"interval": 1800, b"peers": [
-                {b"ip": b"127.0.0.1", b"port": p, b"peer id": b"x" * 20} for p in Web.peers]})
+                {b"ip": Web.at.get(p, "127.0.0.1").encode(), b"port": p, b"peer id": b"x" * 20} for p in Web.peers]})
+        part = core.re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range") or "")
+        if path.startswith("/mirror/") and part:
+            Web.asked.append(self.headers["User-Agent"])
+            with open(os.path.join(Web.folder, urllib.parse.unquote(path[8:])), "rb") as f:
+                whole = f.read()
+            lo, hi = int(part[1]), int(part[2])
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(whole)}")
+            self.send_header("Content-Length", str(hi - lo + 1))
+            self.end_headers()
+            for i in range(lo, hi + 1, 65536):
+                self.wfile.write(whole[i:min(i + 65536, hi + 1)])
+                time.sleep(0.05)
+            return
         self.send_response(200 if body is not None else 404)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body or b"")))
@@ -49,9 +65,53 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body or b"")
 
 
+class Friend:
+    """Another device that can open connections, as the program sees it."""
+    names = ("friend",)
+
+    def __init__(self, road=True, **about):
+        self.about, self.there, self.wanted, self.told, self.socks, self.called = about, True, 0, [], [], []
+        if road:
+            self.road = lambda device: self.open_road
+
+    def want(self):
+        self.wanted += 1
+
+    def look(self):
+        return (["test:friend"], "phone_ready") if self.there else ([], "peer_away")
+
+    def info(self, device):
+        return {"name": "Friend", "kind": "windows", "phone_id": "friend", **self.about}
+
+    def fits(self, device, link, remote):
+        return True
+
+    def begin(self, device, title):
+        self.told.append(title)
+
+    def open_road(self, host, port):
+        if not self.there:
+            raise OSError("gone")
+        self.called.append((host, port))
+        self.socks.append(s := socket.create_connection((host, port), 5, None if sys.platform == "darwin" else ("127.0.1.1", 0)))
+        return s
+
+    def open(self, device, url, lo, hi, headers=None):
+        return subprocess.Popen(T._real_range("pc", url, lo, hi, {"User-Agent": "Friend"}), stdout=subprocess.PIPE, creationflags=core.NO_WINDOW)
+
+    def leave(self):
+        self.there = False
+        for s in self.socks:
+            roads._hang_up(s)
+
+
 web = T.Quiet(("127.0.0.1", 0), Web)
 threading.Thread(target=web.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{web.server_port}"
+
+
+def job_ours():
+    return {a for s in torrent._sessions for u in s.users.values() for a in u.ours}
 
 
 @unittest.skipUnless(lt, "libtorrent is not installed")
@@ -59,10 +119,11 @@ class TorrentTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         core.HOME = os.path.join(self.dir, "home")
-        core.helpers[:] = []
+        core.helpers[:], core.together = [], False
         core.find_phones = lambda: ([], "phone_none")
         self.sharers, self.jobs, self.m = [], [], None
-        Web.pages, Web.peers = {}, []
+        Web.pages, Web.peers, Web.at, Web.asked = {}, [], {}, []
+        Web.folder, roads.LOCAL_OK = os.path.join(self.dir, "source"), True
 
     def tearDown(self):
         for j in self.jobs:
@@ -88,11 +149,14 @@ class TorrentTests(unittest.TestCase):
         lt.set_piece_hashes(new, source)
         if tracker:
             new.add_tracker(BASE + "/announce")
+        if "mirror" in k:
+            new.add_url_seed(BASE + "/mirror/" + k["mirror"])
         return lt.bencode(new.generate())
 
-    def share(self, data, speed=0, only=None):
+    def share(self, data, speed=0, only=None, at="127.0.0.1"):
         """Somebody who has it, or `only` this file of it."""
-        session = lt.session(lt.session_params(dict(LOCAL)))
+        session = lt.session(lt.session_params({**LOCAL, **({} if at == "127.0.0.1" else {
+            "listen_interfaces": at + ":0", "outgoing_interfaces": at, "allow_multiple_connections_per_ip": False})}))
         params = lt.load_torrent_buffer(data)
         params.save_path, params.trackers = os.path.join(self.dir, "source"), []
         params.flags &= ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused
@@ -113,6 +177,7 @@ class TorrentTests(unittest.TestCase):
             time.sleep(0.02)
         self.sharers.append((session, handle))
         Web.peers.append(session.listen_port())
+        Web.at[session.listen_port()] = at
         return session, handle
 
     def magnet(self, data, peer=True):
@@ -523,6 +588,167 @@ class TorrentTests(unittest.TestCase):
         job.start()
         self.assertIn(self.end(job, "error").error.key, ("file_error", "unexpected"))
 
+    # ---- together with other devices
+
+    def crowd(self, data, speed=700_000, count=6):
+        """People at different places who share it. Each accepts one connection from every place, as most programs do."""
+        return [self.share(data, speed, at=f"127.0.0.{i + 2}")[1] for i in range(count)]
+
+    def helped(self, link, friend, mode="always", **k):
+        core.helpers[:] = [friend]
+        return self.begin(link, mode=mode, **k)
+
+    def checked(self, job, name, folder="Some_Thing"):
+        self.end(job)
+        self.same(job.entries[0].target, name, folder)
+        s = job.snapshot()
+        self.assertEqual(sum(s["by"].values()), s["total"])
+        self.assertIsNone(job.trouble)
+        self.wait(lambda: not any(t.name == "tunnel" for t in threading.enumerate()), 10, "connections stay open")
+        self.assertEqual([(x.away, x.more) for x in torrent._sessions], [(set(), 0)] * len(torrent._sessions))
+        return s
+
+    @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
+    def test_another_device_helps(self):
+        data = self.make("big.bin", {"": 24 * MB})
+        self.crowd(data)
+        friend = Friend()
+        job = self.helped(self.put(data), friend)
+        self.wait(lambda: job.bytes.get("test:friend", 0) > 2 * MB)
+        s = job.snapshot()
+        self.assertEqual((s["phones"], s["looking"], s["note"]), (["test:friend"], True, "phone_ready"))
+        called = {p.ip[0] for p in job.handle.get_peer_info() if p.ip not in job_ours()}
+        self.assertFalse(called & torrent._sessions[0].away, "the same peer is called from both places")
+        s = self.checked(job, "", "big.bin")
+        self.assertGreater(min(s["by"].values()), 3 * MB, s["by"])
+        self.assertLess(sum(s["bytes"].values()), 24 * MB * 1.15, "much came twice")
+        self.assertEqual(friend.told, ["big.bin"])
+
+    @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
+    def test_the_other_device_leaves_and_comes_back(self):
+        data = self.make("big.bin", {"": 40 * MB})
+        self.crowd(data)
+        friend = Friend()
+        job = self.helped(self.put(data), friend)
+        self.wait(lambda: job.bytes.get("test:friend", 0) > 2 * MB)
+        friend.leave()
+        self.wait(lambda: not job.snapshot()["phones"], 10)
+        had, done = job.snapshot()["bytes"]["test:friend"], job.done
+        self.assertGreaterEqual(had, 2 * MB)
+        self.wait(lambda: job.done > done + 3 * MB, 20, "the computer does not go on alone")
+        self.wait(lambda: not torrent._sessions[0].away, 5)
+        self.assertEqual(job.snapshot()["bytes"]["test:friend"], had)
+        friend.there = True
+        self.wait(lambda: job.snapshot()["bytes"]["test:friend"] > had + MB, 30, "it was not taken back")
+        self.checked(job, "", "big.bin")
+
+    def test_the_only_way_is_another_device(self):
+        """Also: what the notes say about peers and web servers must not contain the ways through other devices."""
+        data = self.make("big.bin", {"": 12 * MB}, tracker=False)
+        _, sharer = self.share(data, speed=2 * MB)
+        link, friend = self.put(data), Friend()
+        job = self.helped(link, friend)
+        self.wait(lambda: torrent._sessions and torrent._sessions[0].users)
+        user = next(iter(torrent._sessions[0].users.values()))
+        user.known.add(("127.0.0.1", Web.peers[0]))
+        self.wait(lambda: job.done > 4 * MB)
+        ours = set(user.ours)
+        job.stop()
+        self.end(job, "paused")
+        s = job.snapshot()
+        self.assertEqual((s["by"], s["bytes"]["pc"] < 200_000), ({"test:friend": job.done}, True))
+        with open(os.path.join(job.work, "resume"), "rb") as f:
+            saved = lt.read_resume_data(f.read())
+        self.assertTrue(ours and not ours & set(saved.peers))
+        core.helpers[:] = []
+        sharer.set_upload_limit(0)
+        Web.pages.clear()
+        files = torrent.again(job.source.hash, link)[1]
+        more = torrent.TorrentDownload(files, os.path.join(self.dir, "got"))
+        self.assertEqual(more.by, s["by"])
+        self.jobs.append(more)
+        more.start()
+        self.wait(lambda: more.handle)
+        more.handle.connect_peer(("127.0.0.1", Web.peers[0]))
+        after = self.checked(more, "", "big.bin")
+        self.assertAlmostEqual(after["by"]["test:friend"], s["by"]["test:friend"], delta=MB)     # what came during the pause
+        self.assertEqual(after["useful"]["test:friend"], 0)
+
+    def test_web_servers_through_another_device(self):
+        for name, files, mirror in (("Some_Thing", {"a b.bin": 6 * MB, "sub/c.bin": 6 * MB}, ""), ("one file.bin", {"": 12 * MB}, ""),
+                                    ("one.bin", {"": 12 * MB}, "one.bin")):
+            with self.subTest(name):
+                Web.asked.clear()
+                data = self.make(name, files, tracker=False, mirror=mirror)
+                job = self.helped(self.put(data, f"/{len(name)}.torrent"), Friend())
+                self.wait(lambda: job.snapshot()["phones"], 10)
+                s = self.checked(job, "a b.bin" if len(files) > 1 else "", name)
+                self.assertGreater(s["bytes"]["test:friend"], MB, s)
+                self.assertGreater(s["bytes"]["pc"], 0)
+                self.assertEqual({a[:6] for a in Web.asked}, {"Friend", "PinDow"})
+
+    def test_when_others_are_called(self):
+        data = self.make("big.bin", {"": 30 * MB})
+        _, sharer = self.share(data, speed=3 * MB)
+        link, friend = self.put(data), Friend()
+        with mock.patch.multiple(core.Advisor, START=0.3, ALONE=1), mock.patch.object(torrent, "SETTLE", 1):
+            job = self.helped(link, friend, "auto")             # done soon anyway
+            self.wait(lambda: job.done > 12 * MB)
+            self.assertEqual((job.snapshot()["phones"], job.note, job.looking, friend.wanted), ([], "standby", False, 0))
+            sharer.set_upload_limit(200_000)
+            with mock.patch.object(core.Advisor, "LATER", 2):
+                self.wait(lambda: job.snapshot()["phones"], 20, "nobody was called")
+            sharer.set_upload_limit(0)                          # who has joined stays, also when it is fast again
+            self.end(job)
+            self.assertTrue(core.together and friend.told)
+            core.together = False
+            sharer.set_upload_limit(300_000)
+            job = self.helped(link, friend, "off")
+
+            time.sleep(4)
+            self.assertEqual((job.snapshot()["phones"], job.looking), ([], False))
+            job.mode = "always"                                 # changed in the settings while it runs
+            self.wait(lambda: job.snapshot()["phones"], 5)
+            job.mode = "off"
+            self.wait(lambda: not job.snapshot()["phones"], 5)
+            job.set_limit(100_000)                              # the limit is what makes it slow
+            job.mode = "auto"
+            job.advisor = core.Advisor()
+            core.together = False
+            time.sleep(4)
+            self.assertEqual(job.snapshot()["phones"], [])
+
+    def test_devices_that_cannot_help_with_torrents(self):
+        data = self.make("big.bin", {"": 6 * MB})
+        self.share(data, speed=MB)
+        job = self.helped(self.put(data), Friend(road=False))
+        self.wait(lambda: job.note == "torrent_alone", 10)
+        self.assertEqual((job.snapshot()["phones"], job.looking), ([], True))
+        self.assertIsNone(core.road("test:friend"))
+        self.end(job)
+
+    @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
+    def test_one_limit_for_all_devices(self):
+        data = self.make("big.bin", {"": 60 * MB})
+        self.crowd(data, 3 * MB)
+        job = self.helped(self.put(data), Friend(), limit=2_000_000)
+        self.wait(lambda: job.bytes.get("test:friend", 0) > MB)
+        before, began = job.received, time.time()
+        time.sleep(6)
+        self.assertLess((job.received - before) / (time.time() - began), 2_600_000)
+        job.set_limit(0)
+        self.checked(job, "", "big.bin")
+
+    def test_who_brought_it(self):
+        fit = torrent._fit
+        self.assertEqual(fit({"pc": 1, "a": 2}, 3), {"pc": 1, "a": 2})
+        self.assertEqual(fit({}, 5), {"pc": 5})
+        self.assertEqual(fit({"a": 5}, 0), {})
+        for by, done in (({"pc": 10, "a": 5, "b": 1}, 7), ({"a": 3, "b": 3}, 10 ** 12 + 1), ({"a": 1}, 3)):
+            new = fit(by, done)
+            self.assertEqual(sum(new.values()), done)
+            self.assertTrue(all(n > 0 for n in new.values()))
+
     # ---- in the list of downloads
 
     def test_one_limit_for_torrents_and_others(self):
@@ -562,7 +788,7 @@ class TorrentTests(unittest.TestCase):
         self.assertEqual((t["title"], t["category"], t["torrent"]), ("My_Film", "video", files[0].torrent))
         self.wait(lambda: 2 * MB < t["done"] < 6 * MB)
         self.assertGreater(m.state()["live"][id]["peers"], 0)
-        self.assertEqual(m.helpers()[1], "torrent_alone")
+        self.assertEqual(m.helpers()[1], "standby")
         m.pause(id)
         self.until(id, "paused")
         m.resume(id)

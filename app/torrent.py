@@ -2,6 +2,9 @@
 
 While a download runs, its files lie in a hidden folder next to where they belong, under numbers instead of names.
 Nothing is uploaded once it is complete.
+
+Other devices help by lending their way to the internet: a part of the peers is reached through them, see roads.py. To
+libtorrent these are peers like all others.
 """
 import atexit
 import copy
@@ -10,6 +13,7 @@ import errno
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -17,7 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import __version__, core
+from . import __version__, core, roads
 from .core import UserError
 
 UPLOAD = 256 * 1024               # bytes per second for all torrents together
@@ -29,6 +33,10 @@ LINGER = 60                       # seconds the connection to the network stays 
 TORRENT_MAX = 32 * 1024 * 1024    # a longer .torrent file is none
 KEEP_DAYS = 30                    # how long a torrent that was only looked at is remembered
 TICK = 0.25
+SETTLE = 10                       # seconds until enough peers are found to tell how fast this computer is alone
+CONNECTIONS = 200                 # to peers, from this computer
+KNOWN = 5000                      # addresses of peers to remember
+ENOUGH = 40                       # peers that send, for a device that helps; it finds more by itself
 
 # Tests change these. No ports are opened on the router.
 SETTINGS = {
@@ -73,12 +81,16 @@ class _User:
 
     def __init__(self, handle, peers):
         self.handle, self.peers = handle, peers # addresses that worked, to try them again
-        self.alone, self.gap, self.next = True, 8, 0.0      # has no peers, so we ask again; how soon and when
+        self.alone, self.gap, self.next = True, 8, 0.0      # has no peers that send, so we ask again; how soon and when
         self.resume = None                      # the newest notes about what has arrived
         self.asked = self.answered = 0          # how often they were asked for, and came
         self.flushed = threading.Event()        # its files are closed
         self.tracker = False                    # some tracker answered
         self.trouble = None
+        self.known = {p for p in peers if ":" not in p[0]}      # everybody we heard of, for the devices that help
+        self.ours = set()                       # addresses on this computer that lead to peers through other devices
+        self.good = set(peers)                  # peers that were connected
+        self.away, self.more = set(), 0         # peers that only other devices may call; how many connections those have
 
 
 class _Session:
@@ -97,7 +109,10 @@ class _Session:
             pass
         c = lt.alert_category
         params.settings = {**SETTINGS, "upload_rate_limit": UPLOAD, "alert_mask": c.error | c.status | c.storage | c.tracker,
-                           "user_agent": f"PinDown/{__version__} libtorrent/{lt.version}"}
+                           "user_agent": f"PinDown/{__version__} libtorrent/{lt.version}", "connections_limit": CONNECTIONS,
+                           # Peers that are reached through other devices all seem to be on this computer.
+                           "allow_multiple_connections_per_ip": True, "max_web_seed_connections": 16}
+        self.away, self.more = set(), 0
         self.dht = SETTINGS.get("enable_dht", True)
         self.lib = lt.session(params)
         everybody = lt.ip_filter()              # the limit is for computers of the same campus as well
@@ -119,6 +134,27 @@ class _Session:
             self.users.pop(hash(handle), None)
             self.idle = time.time()
             self.lib.remove_torrent(handle)
+            self._divide()
+
+    def divide(self, user, away, more):
+        """These peers are called through other devices, so not from here as well: most accept only one connection from the
+        same network. `more`: connections that the other devices need."""
+        with self.lock:
+            user.away, user.more = away - {"127.0.0.1"}, more
+            self._divide()
+
+    def _divide(self):
+        away = set().union(*(u.away for u in self.users.values()))
+        more = sum(u.more for u in self.users.values())
+        if away != self.away and self.lib:
+            rules = _lt.ip_filter()
+            for a in away:
+                rules.add_rule(a, a, 1)
+            self.lib.set_ip_filter(rules)
+            self.away = away
+        if more != self.more and self.lib:
+            self.lib.apply_settings({"connections_limit": CONNECTIONS + more})
+            self.more = more
 
     def _listen(self):
         lt, counted = _lt, 0.0
@@ -137,7 +173,11 @@ class _Session:
                     if not user:
                         continue
                     if isinstance(a, lt.save_resume_data_alert):
-                        user.resume = lt.write_resume_data_buf(a.params)
+                        params = a.params
+                        params.peers = [p for p in params.peers if p not in user.ours]
+                        if len(user.known) < KNOWN:
+                            user.known.update(p for p in params.peers if ":" not in p[0])
+                        user.resume = lt.write_resume_data_buf(params)
                         user.answered += 1
                     elif isinstance(a, lt.save_resume_data_failed_alert):       # nothing new
                         user.answered += 1
@@ -397,9 +437,10 @@ def _read(link, visitor):
     return data
 
 
-def _reachable(handle):
+def _reachable(handle, ours=()):
     """The peers that we called, so that we know their address."""
-    return [p.ip for p in handle.get_peer_info() if p.flags & _lt.peer_info.local_connection and ":" not in p.ip[0]]
+    return [p.ip for p in handle.get_peer_info() if p.flags & _lt.peer_info.local_connection and ":" not in p.ip[0] and p.ip not in ours
+            and p.connection_type == _lt.peer_info.standard_bittorrent]
 
 
 def _ask(link, params, patience):
@@ -440,17 +481,38 @@ def _work(hash, names, folder):
     return os.path.join(folder, hashlib.sha1("\n".join([hash, *names]).encode()).hexdigest()[:12] + ".parts")
 
 
+def _fit(by, done):
+    """Device -> bytes, so that it comes to `done` altogether. After a crash the notes may be a little older than the files."""
+    had = sum(by.values())
+    if had == done:
+        return dict(by)
+    by = {d: n * done // had for d, n in by.items()} if had else {}
+    by["pc"] = by.get("pc", 0) + done - sum(by.values())
+    return {d: n for d, n in by.items() if n}
+
+
 class TorrentDownload:
-    """Same surface as core.Download: start(), stop(), snapshot(), thread, entries, stage, error. Only this computer
-    takes part. `set_limit` may be called at any time."""
+    """Same surface as core.Download: start(), stop(), snapshot(), thread, entries, stage, error. `mode` may be changed and
+    `set_limit` called at any time."""
 
     def __init__(self, files, folder, mode="auto", limit=0, done=0):
         """`done`: what an earlier try is known to have brought, to show until its files were read."""
-        self.mode, self.advisor = mode, core.Advisor()
+        self.mode, self.advisor, self.plan = mode, core.Advisor(), "alone"
+        self.teams = {}                     # device -> roads.Team, those who help now
+        self.left = {}                      # device -> bytes it brought before it left
+        self.bytes = {"pc": 0}              # bytes received per device, this session
+        self.note, self.looking, self.hungry = "searching" if mode == "always" else "standby", mode == "always", False
+        self.rate, self.first, self.trouble = 0, None, None         # first: when data began to come; trouble: for tests
         self.folder, self.source = folder, files[0].source
         self.entries = [_Entry(f, folder) for f in files]
         self.work = _work(self.source.hash, [f.path for f in files], folder)
         self.total, self.done, self.begun = sum(f.size for f in files), done, None
+        self.by, self.before = {}, {}       # device -> bytes of the files it brought; the same when this session began
+        try:
+            with open(self._at("by"), encoding="utf-8") as f:
+                self.by = {str(d): int(n) for d, n in json.load(f).items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
         self.received = self.sent = self.peers = self.seeds = 0
         self.limit, self.handle = max(int(limit or 0), 0), None
         self.stage, self.error, self.checked, self.last_fail = "downloading", None, 0, None
@@ -472,10 +534,10 @@ class TorrentDownload:
 
     def snapshot(self):
         with self.lock:
-            return {"stage": self.stage, "error": self.error, "total": self.total, "done": self.done,
-                    "bytes": {"pc": self.received}, "useful": {"pc": max(self.done - self.begun, 0) if self.begun is not None else 0},
-                    "by": {"pc": self.done}, "phones": [], "looking": False, "note": "torrent_alone",
-                    "checked": self.checked, "last_fail": self.last_fail, "peers": self.peers, "seeds": self.seeds,
+            by = _fit(self.by, self.done)
+            return {"stage": self.stage, "error": self.error, "total": self.total, "done": self.done, "bytes": dict(self.bytes),
+                    "useful": {d: max(n - self.before.get(d, 0), 0) if self.begun is not None else 0 for d, n in {"pc": 0, **by}.items()},
+                    "by": by, "phones": list(self.teams), "looking": self.looking, "note": self.note, "checked": self.checked, "last_fail": self.last_fail, "peers": self.peers, "seeds": self.seeds,
                     "uploaded": self.sent}
 
     # ---- main thread
@@ -541,6 +603,7 @@ class TorrentDownload:
                     saved = _lt.read_resume_data(f.read())
                 if _hash(saved) == self.source.hash:
                     saved.ti, saved.trackers = params.ti, list(dict.fromkeys(saved.trackers + params.trackers))
+                    saved.url_seeds = params.url_seeds          # the others were other devices
                     saved.tracker_tiers, saved.peers = [], saved.peers + params.peers
                     params = saved
             except (OSError, RuntimeError):
@@ -562,6 +625,8 @@ class TorrentDownload:
             self.handle = handle
             handle.set_download_limit(self.limit)
         moved, saved, checking, complete, room, flushing, known = time.time(), time.time(), True, False, False, False, 0
+        over, asked = threading.Event(), 0
+        threading.Thread(target=self._watch, args=(session, handle, user, over), daemon=True).start()
         try:
             while not self.halt.wait(TICK):
                 if user.trouble:
@@ -574,15 +639,22 @@ class TorrentDownload:
                         moved = now
                     self.stage = "checking" if checking else "downloading"
                     self.done, self.received, self.sent = done, s.total_payload_download, s.total_payload_upload
-                    self.peers, self.seeds = s.num_peers, s.num_seeds
-                user.alone = not s.num_peers
+                    self.peers, self.seeds, self.rate = s.num_peers, s.num_seeds, s.download_payload_rate
+                    if not checking and room:
+                        self._credit()
+                user.alone = not s.num_peers or s.num_peers < 5 and s.download_payload_rate < 100_000      # so few and so slow is like nobody
                 if s.num_peers and now > known:
                     known = now + 10
-                    user.peers = _reachable(handle)[:50] or user.peers
+                    there = _reachable(handle, user.ours)
+                    user.peers = there[:50] or user.peers
+                    user.known.update(there)
+                    user.good.update(there)
                 if checking:
                     continue
                 if not room:
-                    room, self.begun = True, done
+                    with self.lock:
+                        self.by = _fit(self.by, done)
+                        room, self.begun, self.before = True, done, dict(self.by)
                     core._remove(self._at("check"))
                     need = self.total - done
                     if core.shutil.disk_usage(self.work).free < need + 200 * 1024 * 1024:
@@ -605,11 +677,17 @@ class TorrentDownload:
                     flushing = False
                     user.asked += 1
                     handle.save_resume_data(_lt.save_resume_flags_t.only_if_modified)
+                elif self.hungry and not flushing and now - asked > 3 and user.answered >= user.asked:
+                    asked = now                 # these notes also say which peers are known
+                    user.asked += 1
+                    handle.save_resume_data(0)
                 self._write_note(user)
             return False
         finally:
+            over.set()
             with self.lock:
-                self.handle, self.peers, self.seeds = None, 0, 0
+                self.handle, self.peers, self.seeds, self.looking = None, 0, 0, False
+            self._only({}, session, handle, user)
             handle.pause()
             if complete or not checking:
                 user.flushed.clear()
@@ -635,9 +713,148 @@ class TorrentDownload:
         try:
             if data:
                 _write(self._at("resume"), data)
+                _write(self._at("by"), json.dumps(self.by).encode())
             return True
         except OSError:                         # perhaps a virus scanner is looking at the file; next time
             return False
+
+    def _credit(self):
+        """Who brought it? Everybody a share of what is new in the files, as large as its share of what came in."""
+        got = dict(self.left)
+        for d, team in self.teams.items():
+            got[d] = got.get(d, 0) + team.got
+        got["pc"] = max(self.received - sum(got.values()), self.bytes["pc"])
+        new, came = self.done - sum(self.by.values()), {d: n - self.bytes.get(d, 0) for d, n in got.items()}
+        if new < 0:
+            self.by = _fit(self.by, self.done)
+        elif new:
+            if not sum(came.values()):
+                came = got if sum(got.values()) else {"pc": 1}
+            for d, n in _fit(came, new).items():
+                self.by[d] = self.by.get(d, 0) + n
+        self.bytes = got
+
+    # ---- other devices
+
+    def _watch(self, session, handle, user, over):
+        """Decides if other devices are needed, and lets everybody help who is there."""
+        looked, counted, lonely, woken = 0.0, 0.0, None, {}
+        while not over.wait(0.5):
+            try:
+                now = time.time()
+                if self.begun is None:                      # what is there is still being checked
+                    continue
+                if self.received and not self.first:
+                    self.first = now
+                if self.mode == "auto" and now - counted >= min(1, core.Advisor.ALONE / 5):
+                    counted, s = now, self.snapshot()
+                    self.advisor.helping = self.advisor.helping or core.together
+                    # While nothing comes at all there are no peers, and other devices would not find any either.
+                    self.plan = self.advisor.rest() if not self.first or core.limit.holding() or self.limit and self.rate > self.limit * 0.8 \
+                        else self.advisor.update(now, s["bytes"], s["total"] - s["done"], now - self.first > SETTLE)
+                plan = "help" if self.mode == "always" else self.plan if self.mode == "auto" else "alone"
+                if plan != "help":
+                    self._only({}, session, handle, user)
+                    self.note, self.looking, lonely = "standby", False, None
+                    if plan == "soon" and now - looked > 4:         # connecting takes a while, so begin early
+                        looked = now
+                        core.call_helpers()
+                    continue
+                if now - looked > 4 or not self.looking:
+                    looked = now
+                    # Calling a phone keeps the radio busy, so rest a while when nobody answers for a minute.
+                    good, note = core.find_devices(want=lonely is None or (now - lonely) % 240 < 60)
+                    lonely = None if good else lonely or now
+                    ways = {d: road for d in good if (road := core.road(d))}
+                    if over.is_set():
+                        return
+                    self._only(ways, session, handle, user)
+                    self.note, self.looking = note if ways or not good else "torrent_alone", True
+                    if ways:                                # from now on they stay
+                        self.advisor.helping = core.together = True
+                    for d in ways:
+                        if d not in woken:
+                            core.tell(d, self._title())
+                        if d not in woken or now - woken[d] > 60 and self.teams[d].tunnels and now - self.teams[d].worked > 30:
+                            core.wake(d, d in woken)
+                            woken[d] = time.time()
+                self._share_out(session, handle, user)
+            except Exception as e:                          # trouble with a helper must never reach the download
+                if not over.is_set():
+                    self.trouble = e
+
+    def _title(self):
+        names = [os.path.basename(e.remote.path) for e in self.entries]
+        return names[0] + (f" (+{len(names) - 1})" if len(names) > 1 else "")
+
+    def _only(self, ways, session, handle, user):
+        """From now on exactly these devices help: {device: its road}"""
+        with self.lock:
+            gone = [self.teams.pop(d) for d in list(self.teams) if d not in ways]
+            for t in gone:
+                self.left[t.device] = self.left.get(t.device, 0) + t.got
+            new = [] if self.halt.is_set() or not self.handle else [d for d in ways if d not in self.teams]
+            for d in new:
+                self.teams[d] = roads.Team(d, ways[d], lambda a: handle.connect_peer(a, _lt.peer_info.tracker, 1), user.ours)
+        back = [a for t in gone for a, tunnel in list(t.tunnels.items()) if tunnel.live] + [a for t in gone for a, _ in t.free() if a in user.good]
+        for t in gone:
+            t.close()
+        try:
+            for link in [link for t in gone if t.site for link in t.site.links]:
+                handle.remove_url_seed(link)
+            if gone:
+                session.divide(user, {a[0] for t in list(self.teams.values()) for a in list(t.tunnels)}, roads.PEERS * len(self.teams))
+                for a in back:                                      # now this computer may call them
+                    handle.connect_peer(a, _lt.peer_info.tracker)
+            params = self.source.params() if new else None
+            for d in new:
+                for link in self.teams[d].web(params.url_seeds, params.ti.name(), params.ti.num_files() == 1):
+                    handle.add_url_seed(link)
+        except RuntimeError:                                        # the torrent is over
+            pass
+
+    def _share_out(self, session, handle, user):
+        """Give the devices that help peers to call: those nobody is connected to, and some of the computer's, until everybody
+        has about the same number that send, or enough."""
+        teams = list(self.teams.values())
+        if not teams:
+            return
+        info = handle.get_peer_info()
+        mine = {p.ip: p for p in info if p.ip not in user.ours}
+        back = []
+        for t in teams:
+            for a, good in t.free():
+                if good:
+                    user.good.add(a)
+                if a in user.good:
+                    back.append(a)
+        taken = {a for t in teams for a in list(t.tunnels)}
+        fresh = [a for a in list(user.known) if a not in mine and a not in taken and roads.public(*a)]
+        random.shuffle(fresh)
+        fresh.sort(key=lambda a: a not in user.good)                # those that have worked first
+        # The fast ones: they have most to give, and the computer gets as much from the others when its network is the limit.
+        send = sorted((p for p in mine.values() if p.down_speed > roads.ALIVE and p.flags & _lt.peer_info.local_connection and ":" not in p.ip[0]
+                       and p.connection_type == _lt.peer_info.standard_bittorrent and roads.public(*p.ip)), key=lambda p: -p.down_speed)
+        self.hungry = False
+        for i, t in enumerate(sorted(teams, key=lambda t: len(t.tunnels))):
+            can = [a for a in fresh if t.can(a)]
+            t.look(bool(can))
+            room, has = t.room(), t.sending() + t.starting()
+            more = [p.ip for p in send if t.can(p.ip)][:max(0, min((len(send) - 1 - has) // 2, 2, ENOUGH - has, room))]
+            send = [p for p in send if p.ip not in more]
+            give = more + can[:min(room - len(more), -(-len(can) // (len(teams) - i)))]
+            self.hungry = self.hungry or len(can) < room
+            fresh = [a for a in fresh if a not in give]
+            taken.update(give)
+            user.good.update(more)
+            session.divide(user, {a[0] for a in taken}, roads.PEERS * len(teams))
+            for a in give:
+                t.take(a, a in more)
+        for a in back:                              # now that nobody else calls them, this computer may
+            if a not in taken:
+                handle.connect_peer(a, _lt.peer_info.tracker)
+
+    # ---- the end
 
     def _deliver(self):
         """Give the files their names. A crash in between does no harm: the plan is on the disk."""
@@ -702,7 +919,7 @@ def _move(old, new, patience=5):
 
 def _clear(work):
     """Remove what we put into the folder of an unfinished download, and only that."""
-    ours = re.compile(r"\d+$|(resume|open|check|moving|made|lock)(\.new)?$|\.[0-9a-f]+\.parts$")
+    ours = re.compile(r"\d+$|(resume|by|open|check|moving|made|lock)(\.new)?$|\.[0-9a-f]+\.parts$")
     made = os.path.exists(os.path.join(work, "made"))       # the folder around it was made for this torrent
     for attempt in range(50):
         try:

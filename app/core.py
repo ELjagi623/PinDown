@@ -630,6 +630,18 @@ def _fits(device, link, remote):
         return False
 
 
+def road(device):
+    """For torrents: a function open(host, port) that returns a socket whose connection leaves through this device, or None
+    if it cannot do that (iPhones and web pages)."""
+    try:
+        if device in _owner:
+            return _owner[device].road(device) if hasattr(_owner[device], "road") else None
+        from . import roads
+        return roads.phone(device)
+    except Exception:
+        return None
+
+
 _woken = {}
 
 
