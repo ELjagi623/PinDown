@@ -60,7 +60,7 @@
 
 ## 添加设备
 
-将设备连接至同一网络，然后在 PinDown 中打开**设置 > 设备 > 添加**。
+在主窗口中选择**添加设备**，或打开**设置 > 设备 > 添加**。使用数据线的连接方式均提供图示步骤。
 
 ### 电脑
 
@@ -74,11 +74,24 @@
 
 ### 安卓
 
-1. 在手机上启用 [USB 调试](https://developer.android.com/studio/debug/dev-options#enable)。
-2. 使用数据线连接电脑，并在手机上选择**允许**。
+**通过同一 Wi-Fi**，无需数据线和 USB 调试：
+
+1. 扫描**添加设备 > Android** 中的二维码，或从发布页面下载安卓 App 并安装。
+2. 将手机连接至与电脑相同的 Wi-Fi，然后打开 App。
+3. 在电脑上选择**配对**，并在两台设备上确认显示的六位数字相同。
+
+如果手机未显示，请选择**手机未显示**，并在 App 中输入配对码。
+
+**通过 USB 数据线**，适用于所有网络：
+
+1. 选择**使用 USB 连接**和手机品牌。PinDown 会图示开发者选项和 [USB 调试](https://developer.android.com/studio/debug/dev-options#enable)的位置。
+2. 连接手机，并在手机上选择**允许**。
 3. 选择**安装 App**。App 会在需要时唤醒手机，并在开始下载时显示通知。
 
-如果 PinDown 提示安装手机支持，将从 Google 下载 Android 平台工具。
+使用数据线时，PinDown 将从 Google 下载 Android 平台工具。不支持 HarmonyOS 5 及更高版本。
+
+> [!TIP]
+> 学校和酒店的网络通常会隔离设备。如果在此类网络中未找到手机，请使用 USB 数据线。
 
 ### iPhone 和 iPad
 
@@ -129,7 +142,8 @@ python pindown.py "magnet:?xt=..." -o 文件夹          # 同样支持磁力链
 | Windows 11 | 已测试 |
 | Windows 10 | 预计可用，尚未测试 |
 | 安卓（USB） | 已在 Android 12 上测试 |
-| 安卓（无线） | 实验性功能，默认关闭 |
+| 安卓（同一 Wi-Fi） | 已在 Android 12 上通过转发连接测试配对和下载，尚未在同一 Wi-Fi 的两台设备之间测试 |
+| 安卓（蓝牙和热点） | 实验性功能，默认关闭 |
 | iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
 | iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
 | 多台电脑 | 已在同一网络的多个 PinDown 之间测试 |
