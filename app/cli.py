@@ -25,7 +25,7 @@ def main():
         s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected Android "
                                 "phone and paired computers when it takes long. Run the same command again to resume.")
-    p.add_argument("link", help="direct file link, or a Hugging Face model, folder or file page")
+    p.add_argument("link", help="direct file link, a Hugging Face model, folder or file page, a magnet link, or a .torrent file")
     p.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
     p.add_argument("-i", "--include", action="append", metavar="PATTERN",
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
@@ -71,6 +71,9 @@ def run(files, folder, mode):
     kind = core.Download
     if getattr(files[0], "stream", False):
         from .stream import StreamDownload as kind
+    elif getattr(files[0], "torrent", ""):
+        from .torrent import TorrentDownload as kind
+        mode = "off"
     others = _others() if mode != "off" else None
     job, meter = kind(files, folder, mode), core.Meter()
     began, shown = time.time(), 0.0
@@ -84,7 +87,7 @@ def run(files, folder, mode):
                 shown = time.time()
                 pct = f"{100 * s['done'] / s['total']:.1f}%" if s["total"] else size(s["done"])
                 eta = (f", {left / 60:.0f} min left" if left >= 90 else f", {left:.0f} s left") if left else ""
-                who = "" if mode == "off" else f", other devices {phone / 1e6:.1f}" if s["phones"] else \
+                who = f", {s['peers']} peers" if "peers" in s else "" if mode == "off" else f", other devices {phone / 1e6:.1f}" if s["phones"] else \
                     ", other devices: " + TEXT.get(s["note"], "").lower()
                 print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
     except KeyboardInterrupt:

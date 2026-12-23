@@ -197,10 +197,11 @@ class ManagerTests(unittest.TestCase):
     def test_xunlei_links_and_torrents(self):
         wrapped = "thunder://" + base64.b64encode(f"AA{T.BASE}/file.bin?t=1ZZ".encode()).decode()
         self.assertEqual(core.look_up(wrapped)[1][0].path, "file.bin")
-        for link in ("magnet:?xt=urn:btih:abc", "https://x.com/a.torrent", "thunder://!!!"):
+        for link, keys in (("magnet:?xt=urn:btih:abc", ("torrent", "bad_link")), ("ed2k://|file|a|1|b|/", ("not_web",)),
+                           ("thunder://!!!", ("bad_link",))):
             with self.assertRaises(core.UserError) as c:
                 core.look_up(link)
-            self.assertIn(c.exception.key, ("torrent", "bad_link"))
+            self.assertIn(c.exception.key, keys)
 
     # ---- devices
 
