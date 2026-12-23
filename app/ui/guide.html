@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PinDown</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="guide.css">
+</head>
+<body class="guide">
+<div class="segment wide" id="which" role="radiogroup"></div>
+
+<section id="step">
+  <div id="progress" role="progressbar" aria-valuemin="1" aria-valuemax="4"><i></i><i></i><i></i><i></i></div>
+  <figure>
+    <img id="picture" alt="">
+    <div id="picker-drawn" aria-hidden="true">
+      <p><span data-text="guide_dialog"></span><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></p>
+      <div class="files"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="field"><span data-text="guide_dialog_field"></span><b></b></div>
+      <div class="buttons"><b data-text="guide_dialog_ok"></b><span data-text="guide_dialog_no"></span></div>
+    </div>
+    <em></em><em></em>
+  </figure>
+  <h2></h2>
+  <p id="what"></p>
+  <div id="copy"><span></span><button class="text"></button></div>
+  <p id="hint" role="status" hidden><span></span> <button class="text" id="folder" data-text="guide_folder"></button></p>
+  <div class="row"><button class="quiet" id="back" data-text="guide_back"></button><button id="next"></button>
+    <p id="wait" role="status"><i class="mark" data-state="busy"></i><span></span></p></div>
+</section>
+
+<section id="done" hidden>
+  <div class="both"><img alt=""><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="32"/><path d="M19.5 33.5l8.7 8.7 17-19"/></svg></div>
+  <h2 role="status"></h2>
+  <p></p>
+  <label class="line"><span data-text="ask_browser"></span><input type="checkbox" role="switch" id="ask"></label>
+  <div class="row"><button class="quiet" id="other"></button><button id="close" data-text="done"></button></div>
+</section>
+<script src="common.js"></script>
+<script src="guide.js"></script>
+</body>
+</html>

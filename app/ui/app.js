@@ -571,6 +571,7 @@ $("#add").onclick = () => openNew(offer?.state === "ok" ? offer.link : "");
 function closeSheet(d) {
   if (!d.open || d.classList.contains("leaving")) return;
   if (d.id === "pair") endPairing();
+  if (d.id === "welcome") welcomed();
   d.classList.add("leaving");
   setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
 }
@@ -594,7 +595,7 @@ function translate() {
   for (const o of $$("#limit option")) o.textContent = o.value === "0" ? t("unlimited") : o.value + " MB/s";
   $("#folder").textContent = settings.folder;
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
-  $("#extension-note").textContent = t(settings.browser_seen === "on" ? "connected" : "extension_note");
+  drawBrowsers();
   drawList(); drawSpeed(); drawOffer();
 }
 $("#open-settings").onclick = async () => {
@@ -618,7 +619,6 @@ function turnTo(d, page) {
   if (d.open && old !== d.offsetHeight && !calm.matches)
     d.animate([{ height: old + "px" }, { height: d.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
 }
-$("#show-extension").onclick = () => api.show_extension();
 for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawKnown(await api.pairing()); };
 for (const r of $$("[name=at_once]")) r.onchange = () => api.set("at_once", r.value);
 for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.value; api.set("helpers", r.value); translate(); };
@@ -844,5 +844,5 @@ whenReady(async () => {
   $("#background-line").hidden = b.system === "linux";
   $("#startup-line").hidden = !b.startup;
   $(".track").setAttribute("d", TRACK);
-  drawScale(); drawDial(); translate(); poll();
+  drawScale(); drawDial(); translate(); poll(); welcome();
 });

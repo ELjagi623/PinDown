@@ -208,7 +208,7 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(post(good, b"[]")[0], 400)
             self.assertEqual(asked, [])
             self.assertEqual(post(good)[:2], (200, b'{"take": true}'))
-            self.assertEqual(asked, [("download", {"url": "u"})])
+            self.assertEqual(asked, [("download", {"url": "u", "browser": "chrome"})])
         finally:
             server.shutdown()
             server.server_close()

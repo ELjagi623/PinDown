@@ -10,7 +10,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, manager, startup, update
+from . import __version__, after, bridge, core, guide, manager, startup, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -77,10 +77,11 @@ def _next(clock):
 
 
 def _load():
-    s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
+    s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on"}
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on",
+         "guide": "off", "browsers": ""}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -93,7 +94,7 @@ def _load():
     return s
 
 
-class Api:
+class Api(guide.Guide):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
@@ -116,6 +117,8 @@ class Api:
         self._list = manager.Manager(self._settings, self._ended)
         self._update = update.Updater(self._updated, lambda: self._settings["updates"] == "on")
         self._extension = _extension_version()
+        self._source, self._page = EXTENSION, os.path.join(HERE, "ui", "guide.html")
+        self._lay_out(only_if_there=True)       # after an update of PinDown the browsers get the new extension from there
         self._find_helpers()
 
     def _find_helpers(self):
@@ -414,6 +417,7 @@ class Api:
         """Answers the extension. {"take": True} means PinDown has the file and the browser may stop."""
         if self._settings["browser_seen"] != "on":
             self.set("browser_seen", "on")
+        self._browser_called(data.get("browser"))
         if self._leaving:
             return {"app": "PinDown", "take": False}
         id = data.get("id") if isinstance(data.get("id"), str) else None
@@ -784,10 +788,6 @@ class Api:
             return {"error": {"key": "file_error", "values": {"detail": ""}}}
         self._list.remove(id)
 
-    def show_extension(self):
-        """Open the folder that has to be loaded in the browser."""
-        _open(EXTENSION)
-
     def install_adb(self):
         try:
             core.install_adb()
@@ -978,7 +978,7 @@ class Api:
                 pass
         if self._tray:
             self._tray.remove()
-        for w in (self._corner, self._main):
+        for w in (self._small, self._corner, self._main):
             if w:
                 w.destroy()
 
