@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PinDown</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="guide.css">
 </head>
 <body>
 
@@ -167,7 +168,7 @@
     <section data-page="browser">
       <label class="line"><span data-text="ask_browser"></span><input type="checkbox" role="switch" data-setting="ask_browser"></label>
       <div class="line"><div class="grow"><span data-text="extension"></span><small id="extension-note"></small></div>
-        <button class="text" id="show-extension" data-text="show_folder"></button></div>
+        <button class="text" id="connect-browser" data-text="guide"></button></div>
     </section>
   </div>
 </dialog>
@@ -237,6 +238,14 @@
   </div>
 </dialog>
 
+<dialog id="welcome" tabindex="-1" autofocus>
+  <button class="text" id="welcome-language"></button>
+  <div class="link" aria-hidden="true"><span id="welcome-browsers"></span><i></i><i></i><i></i><img src="icon.png" alt=""></div>
+  <h2 data-text="welcome"></h2>
+  <p data-text="welcome_text"></p>
+  <div class="row"><button class="quiet" data-close data-text="not_now"></button><button id="welcome-yes" data-text="guide"></button></div>
+</dialog>
+
 <dialog id="ending">
   <h2></h2>
   <p></p>
@@ -251,5 +260,6 @@
 
 <script src="common.js"></script>
 <script src="app.js"></script>
+<script src="welcome.js"></script>
 </body>
 </html>

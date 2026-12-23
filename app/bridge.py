@@ -19,7 +19,7 @@ def extension_id(public_key):
 
 
 def start(answer, ports=PORTS):
-    """Call answer(action, data) -> dict for every request. Returns the server, or None if no port is free."""
+    """Call answer(action, data) -> dict for every request; data["browser"] says who asks: "edge" or "chrome". Returns the server, or None if no port is free."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -61,6 +61,7 @@ def start(answer, ports=PORTS):
                 data = json.loads(self.rfile.read(int(size)) or b"{}")
                 if not isinstance(data, dict):
                     raise ValueError
+                data["browser"] = "edge" if "Edg/" in (self.headers.get("User-Agent") or "") else "chrome"
             except (ValueError, OSError):
                 return self._reply(400)
             try:

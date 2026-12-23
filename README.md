@@ -94,9 +94,13 @@ The folder `ios` contains the source code of an iPhone app. It is not distribute
 
 ## Browser extension
 
-1. In PinDown, open **Settings > Browser** and select **Show in folder** next to *Browser extension*.
-2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
-3. Select **Load unpacked** and choose that folder.
+When PinDown is opened for the first time, it offers to connect Microsoft Edge or Google Chrome and shows each step with pictures. The same guide is available at any time in **Settings > Browser > Connect browser**:
+
+1. PinDown opens the browser and copies the address of its extensions page. Paste it into the address bar.
+2. Turn on **Developer mode** and select **Load unpacked**.
+3. Paste the path of the extension folder, which PinDown has copied, and select the folder. PinDown confirms the connection.
+
+Keep Developer mode turned on, otherwise the browser may disable the extension. PinDown keeps the extension in the folder `.pindown/extension` of your user account and updates it there.
 
 The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over.
 
