@@ -25,6 +25,9 @@ HERE = "127.0.0.1" if MAC else "127.0.0.2"      # a Mac has no second address wi
 DATA = random.Random(3).randbytes(6_000_000)
 CABLE = A.Facts("cable", 5, "10.8.0.20", "10.8.0.1", True, True, "cable", "PCI", "8086", "e1dexpress", "a0b1c2d3e4f5", "cc03d9603061", b"5\0\0\0", True)
 WIFI = dataclasses.replace(CABLE, key="wifi", index=6, address="10.9.0.20", gateway="10.9.0.1", medium="wifi", chip="14c3", driver="mtkwlex")
+CABLE.profile, CABLE.title = "p1", "Campus"
+HOME = dataclasses.replace(CABLE, key="wifi", index=6, address="10.8.0.21", medium="wifi", chip="14c3", driver="mtkwlex")     # in the network of the cable
+WIFI = dataclasses.replace(WIFI, profile="p2", title="Library", router="cc03d9603099")
 DONGLE = dataclasses.replace(CABLE, key="dongle", bus="USB", chip="0bda", driver="rtux64w10")
 _costs_nothing = bytes.fromhex("2b000000000000000000000000000000")
 
@@ -115,16 +118,49 @@ class Decision(unittest.TestCase):
             self.assertEqual(A.doubt(f), why, f)
 
     def test_the_way_out(self):
-        """The one that the system uses is the computer itself. With a VPN nobody takes part."""
+        """The one that the system uses is the computer itself. With a VPN nobody takes part, and nobody is asked for."""
         vpn = A.Facts("vpn", 9, "10.0.0.2", real=False, up=True)
-        phone = dataclasses.replace(DONGLE, key="phone", address="192.168.13.88", chip="04e8", driver="usbrndis6")
+        phone = dataclasses.replace(DONGLE, key="phone", address="192.168.13.88", router="3ae4c10b2277", chip="04e8", driver="usbrndis6")
         all = [CABLE, WIFI, vpn, phone]
-        names = lambda *outs: {f.key for f in A.others(all, set(outs)).values()}
+
+        def names(*outs):
+            joins, waits = A.sort(all, set(outs), {CABLE.network, WIFI.network})
+            self.assertFalse(waits)
+            return {f.key for f in joins.values()}
         self.assertEqual(names(CABLE.address), {"wifi"})
         self.assertEqual(names(WIFI.address), {"cable"})
         self.assertEqual(names(phone.address), {"cable", "wifi"})
         for outs in ((vpn.address,), (CABLE.address, vpn.address), (CABLE.address, WIFI.address), ("",), (CABLE.address, ""), ("198.18.0.1",), ()):
             self.assertEqual(names(*outs), set(), outs)
+            self.assertEqual(A.sort(all, set(outs)), ({}, {}))
+
+    def test_which_network(self):
+        """By itself only in the very network of the main connection. Otherwise the user is asked, or nobody if it is a bad one."""
+        change = dataclasses.replace
+
+        def sort(main, other, *confirmed):
+            joins, waits = A.sort([main, other], {main.address}, set(confirmed))
+            return "joins" if joins else "waits" if waits else "no"
+        self.assertEqual(sort(CABLE, HOME), "joins")
+        self.assertEqual(sort(CABLE, WIFI), "waits")
+        self.assertEqual(sort(CABLE, WIFI, WIFI.network), "joins")
+        self.assertEqual(sort(CABLE, WIFI, CABLE.network, HOME.network), "waits", "confirmed was another one")
+        self.assertEqual(sort(CABLE, change(HOME, gateway="10.8.4.1")), "waits")                    # the same router, another part of it
+        shared = "00005e000101"                                                                     # the same in many networks
+        self.assertEqual(sort(change(CABLE, router=shared), change(HOME, router=shared)), "waits")
+        for bad in (change(CABLE, free=False), change(CABLE, dhcp=b"ANDROID_METERED")):              # the main connection costs
+            for said in ((), (HOME.network,)):
+                self.assertEqual(sort(bad, HOME, *said), "no")
+            self.assertEqual((sort(bad, WIFI), sort(bad, WIFI, WIFI.network)), ("waits", "joins"))
+        self.assertEqual(sort(change(CABLE, chip="abcd"), HOME), "waits")                           # nobody knows what the main one is
+        phone = change(DONGLE, address="192.168.13.88", gateway="192.168.13.1", router="3ae4c10b2277", driver="usbrndis6", medium="")
+        self.assertEqual((sort(phone, WIFI), sort(phone, WIFI, WIFI.network)), ("waits", "joins"))
+        for f in (change(WIFI, free=False), change(WIFI, dhcp=b"ANDROID_METERED"), change(WIFI, router="3ae4c10b2277")):
+            self.assertEqual(sort(CABLE, f, f.network), "no", "what is known to cost cannot be confirmed")
+        self.assertEqual(sort(CABLE, change(WIFI, profile="")), "no", "an answer could not be remembered for this network only")
+        self.assertEqual(len({change(WIFI, **x).network for x in ({}, {"profile": "p3"}, {"router": "cc03d9603100"}, {"gateway": "10.9.0.2"},
+                                                                 {"medium": "cable"})}), 5)
+        self.assertEqual(change(WIFI, address="10.9.0.77", title="?").network, WIFI.network)
 
     @unittest.skipUnless(core.WINDOWS or MAC, "Windows and Mac")
     def test_this_computer(self):
@@ -138,7 +174,9 @@ class Decision(unittest.TestCase):
                 self.assertEqual(f.dhcp == "fixed", typed)
             if not why:
                 self.assertTrue(f.real and f.free and f.bus and f.router and f.gateway)
-        self.assertEqual({f.device for f in A.others(found, A._outs()).values()} - {f.device for f in found if not A.doubt(f)}, set())
+                self.assertTrue(f.network)
+        joins, waits = A.sort(found, A._outs())
+        self.assertEqual({*joins, *waits} - {f.device for f in found if not A.doubt(f)}, set())
 
     def test_what_a_mac_says(self):
         """In the form of `ifconfig -v`, `ipconfig getpacket` and `arp`."""
@@ -167,11 +205,11 @@ class Work(unittest.TestCase):
 
     def setUp(self):
         self.there = dataclasses.replace(WIFI, address=HERE, index=1)
+        self.tmp = tempfile.TemporaryDirectory()
         self.now = {self.there.device: self.there}
         self.name = self.there.device
-        self.nic = A.Adapters(lambda: dict(self.now))
+        self.nic = A.Adapters(lambda confirmed: (dict(self.now), {}), self.file())
         Site.asked, Site.turn, Site.page, Site.rate = {}, {}, (200, b"fine"), 1_500_000
-        self.tmp = tempfile.TemporaryDirectory()
         core.helpers[:], core.together = [self.nic], False
         for p in (mock.patch.object(A, "LOCAL_OK", True), mock.patch.object(A, "SETTLE", 0), mock.patch.object(net, "PROBES", [(BASE + "/probe", 200, b"fine")] * 3),
                   mock.patch.object(net, "proxy", lambda url: None), mock.patch.object(core, "find_phones", lambda: ([], "phone_none")),
@@ -183,6 +221,14 @@ class Work(unittest.TestCase):
         core.helpers.clear()
         self.nic.close()
         self.tmp.cleanup()
+
+    def decide(self, confirmed):
+        """As in the program, with a cable as the main connection. Only the address is that of this computer."""
+        f = dataclasses.replace(self.there, address=WIFI.address)
+        return tuple({d: self.there for d in found} for found in A.sort([CABLE, f], {CABLE.address}, confirmed))
+
+    def file(self):
+        return os.path.join(self.tmp.name, "pd", "networks.json")
 
     def begin(self, mode="always"):
         d = core.Download([core.RemoteFile(BASE + "/file.bin", "file.bin", len(DATA))], self.tmp.name, mode)
@@ -314,7 +360,7 @@ class Work(unittest.TestCase):
         self.assertIsNone(self.nic.road(self.name))
         p = self.nic.open(self.name, BASE + "/file.bin", 0, 9)
         self.assertEqual(p.stdout.read(), b"")
-        self.nic.ask = lambda: 1 / 0
+        self.nic.ask = lambda confirmed: 1 / 0
         self.nic.when = 0
         self.assertEqual(self.nic.allowed(0), {}, "trouble is no proof")
 
@@ -338,6 +384,42 @@ class Work(unittest.TestCase):
         core._end(p)
         self.assertTrue(wait(lambda: all(s.fileno() < 0 for s in list(self.nic.held)), 3))
 
+    def test_the_user_confirms(self):
+        """Nothing is sent before. The answer is remembered for this network, and taking it back ends the connections at once."""
+        Site.rate = 250_000
+        self.nic.ask = self.decide
+        self.assertEqual(self.nic.look()[0], [])
+        d = self.begin()
+        self.assertEqual(self.nic.waiting(), [{"id": self.name, "name": "Wi-Fi adapter", "network": self.there.network, "title": "Library"}])
+        with self.assertRaises(OSError):
+            self.nic.dial(self.name, "127.0.0.1", server.server_port, use=False)
+        time.sleep(1)
+        self.assertEqual((Site.turn.get("probes", 0), Site.asked.get("127.0.0.2", 0), self.nic.look()[0]), (0, 0, []))
+        self.assertFalse(self.nic.confirm("another"))
+        self.assertFalse(os.path.exists(self.file()))
+        self.assertTrue(self.nic.confirm(self.there.network))
+        self.assertEqual((self.nic.waiting(), self.nic.confirmed), ([], {self.there.network: {"name": "Library", "kind": "wifi"}}))
+        self.assertTrue(wait(lambda: d.snapshot()["bytes"].get(self.name, 0) > 50_000))
+        other = A.Adapters(self.nic.ask, self.file())       # after a restart, or next to it
+        self.assertIn(self.name, other.allowed())
+        self.there = dataclasses.replace(self.there, router="cc03d9603055")
+        self.assertEqual((other.allowed(0), len(other.waits)), ({}, 1), "another network")
+        self.there = dataclasses.replace(self.there, router=WIFI.router)
+        self.nic.withdraw(self.there.network)
+        self.assertEqual((self.nic.allowed(), other.allowed(0), self.nic.confirmed), ({}, {}, {}))
+        self.assertTrue(wait(lambda: not d.snapshot()["phones"] and all(s.fileno() < 0 for s in list(self.nic.held)), 6))
+        before = d.snapshot()["bytes"][self.name]
+        time.sleep(.5)
+        self.assertEqual(d.snapshot()["bytes"][self.name], before)
+        Site.rate = 8_000_000
+        self.check(d)
+        with open(self.file(), "w") as f:
+            f.write('{"' + self.there.network + '": 1')      # damaged
+        self.assertEqual(self.nic.allowed(0), {})
+        with mock.patch.object(net, "proxy", lambda url: "http://127.0.0.1:7890"):
+            self.nic.look()
+            self.assertEqual(self.nic.waiting(), [], "asked for nothing")
+
     def test_names(self):
         second = dataclasses.replace(self.there, key="wifi 2", index=9)
         self.nic.words = "无线网卡", "有线网卡"
@@ -354,6 +436,16 @@ class Work(unittest.TestCase):
         a = object.__new__(W.Api)
         a._ways, a._around, a._settings = {"nic": self.nic}, [self.name], {"helpers": "auto", "language": "en"}
         self.assertEqual([(d["id"], d["own"], d["here"], d["note"]) for d in a._known()], [(self.name, False, True, "phone_ready")])
+        a._around, self.nic.ask = [], self.decide
+        self.nic.allowed(0)
+        self.nic.look()
+        d = a._known()[0]
+        self.assertEqual((d["id"], d["here"], d["note"], d["title"]), (self.name, False, "network_confirm", "Library"))
+        self.assertTrue(a.confirm_network(d["network"]))
+        d = next(d for d in a._known() if d["kind"] == "net")
+        self.assertEqual((d["name"], d["own"], d["note"]), ("Library", True, "network_confirmed"))
+        a.forget(d["id"])
+        self.assertEqual([d["note"] for d in a._known()], ["network_confirm"])
 
 
 if __name__ == "__main__":

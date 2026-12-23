@@ -77,9 +77,11 @@ A computer never assists over a metered network, or when its battery is low.
 
 ### Several network connections on one computer
 
-If a computer is connected by network cable and Wi-Fi at the same time, or has a second Wi-Fi adapter, the additional connection appears as a device of its own and needs no setup. This increases the speed on networks that limit each connection separately. Establish both connections in the system settings, and sign in on each of them if the network requires it.
+If a computer is connected by network cable and Wi-Fi at the same time, or has a second Wi-Fi adapter, the additional connection appears as a device of its own. This increases the speed on networks that limit each connection separately. Establish both connections in the system settings, and sign in on each of them if the network requires it.
 
-A connection takes part only if the system confirms that it is a physical network cable or Wi-Fi adapter on an unmetered network. The following never take part: phones connected by USB or Bluetooth, mobile broadband modems, VPNs, virtual machines, and adapters that cannot be identified. Hotspots of iPhones and Android phones are recognized by their network settings and excluded as well. PinDown cannot tell whether a router itself uses a mobile network; set such a connection as metered in the system settings to exclude it.
+A connection takes part only if the system confirms that it is a physical network cable or Wi-Fi adapter on an unmetered network. The following never take part: phones connected by USB or Bluetooth, mobile broadband modems, VPNs, virtual machines, and adapters that cannot be identified. Hotspots of iPhones and Android phones are recognized by their network settings and excluded as well.
+
+Whether a router itself uses a mobile network cannot be determined by software. A connection therefore joins automatically only if it uses the same router and the same local network as the main connection. In any other network, the device list shows the adapter as **Unconfirmed**, and PinDown sends nothing through that connection until you select it and confirm that the network is not a mobile network. The confirmation applies to that network only and can be withdrawn in **Settings > Devices**. Campus networks may require it once for each building.
 
 While a VPN carries all traffic, or a proxy applies to the download, only the main connection is used. Files that require sign-in are also downloaded through the main connection only.
 
@@ -175,7 +177,7 @@ Pages of other cloud drives, ed2k links and FTP links are not supported; downloa
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
-- An additional network connection of the computer is used only for addresses on the internet. To confirm that it works, PinDown requests one of the addresses mentioned above through it.
+- An additional network connection of the computer is used only for addresses on the internet. To check that it works, PinDown requests one of the addresses mentioned above through it. The names of networks you have confirmed are stored on this computer only.
 - A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
 - During a BitTorrent download, the other participants can see the public IP address of this computer and of the devices that assist, as with any BitTorrent program.

@@ -124,7 +124,7 @@ function drawDevices(lines) {
     row.title = name;
     put($("dd", row), value);
     $("dd", row).classList.toggle("word", !/\d/.test(value));
-    if (id === "none") { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
+    if (id === "none" || value === t("network_confirm")) { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
   });
   while (box.children.length > lines.length) box.lastChild.remove();
   fadeNav();

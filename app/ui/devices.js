@@ -13,9 +13,13 @@ function drawKnown(p) {
 function fillKnown(list, known) {
   list.replaceChildren(...known.map((d) => {
     const li = deviceLine({ ...d, color: d.here ? d.color : -1 }, t(d.note));
-    if (!d.own) return li;
     const b = document.createElement("button");
-    b.className = "icon"; b.innerHTML = icon("close"); b.title = t("remove_device"); b.setAttribute("aria-label", b.title);
+    if (d.network) {
+      b.className = "text"; b.textContent = t("confirm"); b.onclick = () => askNetwork(d);
+      li.append(b);
+    }
+    if (!d.own) return li;
+    b.className = "icon"; b.innerHTML = icon("close"); b.title = t(d.kind === "net" ? "network_withdraw" : "remove_device"); b.setAttribute("aria-label", b.title);
     b.onclick = async () => { await api.forget(d.id); drawKnown(await api.pairing()); if ($("#pair").open) followPairing(); };
     li.append(b);
     return li;
@@ -28,6 +32,20 @@ setInterval(async () => {                               // devices come and go w
 }, 2000);
 $("#air-switch").onchange = (e) => api.set_air(e.target.checked);
 
+/* Another connection of this computer, in a network of its own: only the user knows whether that is a mobile network. */
+let asked = "";
+function askNetwork(d) {
+  asked = d.network;
+  put($("#network p"), t("network_text", { device: called(d), name: d.title }));
+  $("#network").showModal();
+}
+$("#network-yes").onclick = async () => {
+  const good = await api.confirm_network(asked);
+  closeSheet($("#network"));
+  if (!good) toast(t("network_changed"));
+  if ($("#settings").open) drawKnown(await api.pairing());
+};
+
 /* What PinDown is special for is said in the main window as long as nobody has been added. */
 function drawAlone() {
   const alone = settings.helpers !== "off" && now.devices.length === 1 && !(now.absent || []).length;
@@ -36,7 +54,11 @@ function drawAlone() {
 }
 
 /* ---------- the sheet ---------- */
-$("#devices").onclick = (e) => { if (e.target.closest("[data-id=none]")) openPair(); };
+$("#devices").onclick = (e) => {
+  const id = e.target.closest("[data-id]")?.dataset.id, d = (now.absent || []).find((x) => x.id === id && x.network);
+  if (id === "none") openPair(); else if (d) askNetwork(d);
+};
+$("#devices").onkeydown = (e) => { if (["Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); e.target.click(); } };
 for (const b of $$("#add-device, #add-other, #special-add")) b.onclick = () => openPair();
 function openPair() {
   before = null; way = 0; inside = ""; linked = "";

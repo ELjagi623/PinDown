@@ -9,12 +9,18 @@ which costs nothing, see `doubt`. What the system does not say counts as a no. T
 and every two seconds while there are any, and each of them is tied to its adapter: if that goes away, the connection ends
 and does not move to another one.
 
+All this cannot show what is behind a router: it may have a SIM card. So an adapter joins by itself only in the very network
+of the main connection, where the bytes take the same line either way, see `sort`. In any other network it waits until the user
+has confirmed that this is no mobile network. That counts for this network only and can be withdrawn.
+
 Nothing here changes a setting of the computer."""
 import ctypes
 import hashlib
 import http.client
 import io
 import ipaddress
+import json
+import os
 import re
 import socket
 import ssl
@@ -41,6 +47,8 @@ FAKE = ipaddress.ip_network("198.18.0.0/15")                # some proxy program
 HOTSPOTS = [ipaddress.ip_network(n) for n in ("172.20.10.0/28", "192.168.42.0/24", "192.168.43.0/24", "192.168.44.0/24", "192.168.49.0/24",
                                               "192.168.137.0/24")]
 SHARED = b"ANDROID_METERED"     # what every Android phone says over DHCP to those who use its connection
+# Addresses that several routers share. They are the same in many networks, so they prove nothing.
+STANDARD = ("00005e", "00000c07ac", "00000c9ff", "0007b4")
 VIRTUAL = ("000569", "000c29", "001c14", "005056", "080027", "0a0027", "00155d", "001c42", "00163e", "525400")       # virtual machines
 # Makers of chips for a network cable. A phone or a modem has a number of its own maker.
 CARDS = {"8086", "10ec", "14e4", "1969", "11ab", "1d6a", "15b3", "10de", "197b", "1f0a", "1106"}
@@ -66,10 +74,18 @@ class Facts:
     router: str = ""            # that of the router
     dhcp: object = None         # bytes: what the router said about the connection; "fixed": the address was typed in
     free: bool = False          # the system calls it unlimited
+    profile: str = ""           # by what the system recognises this network
+    title: str = ""             # and what it calls it
 
     @property
     def mark(self):
-        return self.key, self.address, self.gateway
+        return self.key, self.address, self.gateway, self.router, self.profile
+
+    @property
+    def network(self):
+        """The network it is in, "" if that is not certain. Another router or another name is another network."""
+        parts = self.medium, self.profile, self.router, self.gateway
+        return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24] if all(parts) else ""
 
     @property
     def device(self):
@@ -109,13 +125,25 @@ def doubt(f):
     return "" if f.free else "metered"
 
 
-def others(all, outs):
-    """device -> Facts of the adapters that can take part. `outs`: the addresses with which this computer goes out. If that is
-    a VPN, everything is meant to go through it."""
-    main = {next((f.key for f in all if f.address == o and f.real), None) for o in outs}
-    if len(main) != 1 or None in main:
-        return {}
-    return {f.device: f for f in all if f.key not in main and not doubt(f)}
+def sort(all, outs, confirmed=()):
+    """(device -> Facts of the adapters that take part, the same of those that wait for the user). `outs`: the addresses with which
+    this computer goes out. If that is a VPN, everything is meant to go through it. `confirmed`: networks that are not mobile."""
+    ways = {next((f.key for f in all if f.address == o and f.real), None) for o in outs}
+    if len(ways) != 1 or None in ways:
+        return {}, {}
+    main = next(f for f in all if f.key in ways)
+    joins, waits, bad = {}, {}, doubt(main)
+    for f in all:
+        if f is main or doubt(f):
+            continue
+        same = f.router == main.router
+        if same and bad not in ("", "device", "kind"):      # the same line as something that costs, whatever the user said
+            continue
+        if same and not bad and f.gateway == main.gateway and not f.router.startswith(STANDARD) or f.network and f.network in confirmed:
+            joins[f.device] = f
+        elif f.network:
+            waits[f.device] = f
+    return joins, waits
 
 
 def _outs():
@@ -153,8 +181,8 @@ def _call(p, number, *types):
     return lambda *a: ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[number])(p, *a)
 
 
-def _costs():
-    """{adapter: is it unlimited} for every connection that Windows knows."""
+def _connections():
+    """{adapter: (is it unlimited, number of the network, its name)} for every connection that Windows knows."""
     import uuid
     guid = lambda s: (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(s).bytes_le)
     ole, void, ref = ctypes.windll.ole32, ctypes.c_void_p, ctypes.byref
@@ -177,7 +205,12 @@ def _costs():
             key = "{" + str(uuid.UUID(bytes_le=bytes(adapter))).upper() + "}"
             good = not _call(one, 0, void, void)(guid("dcb0000a-570f-4a9b-8d69-199fdba5723b"), ref(price)) \
                 and not _call(price, 3, void)(ref(cost)) and cost.value == 1        # 1: unrestricted, and nothing else
-            found[key] = good and found.get(key, True)
+            network, number, name, title = new(), (ctypes.c_ubyte * 16)(), void(), ""
+            known = not _call(one, 7, void)(ref(network)) and not _call(network, 11, void)(ref(number))
+            if known and not _call(network, 7, void)(ref(name)) and name.value:
+                title = ctypes.wstring_at(name.value)
+                ctypes.windll.oleaut32.SysFreeString(name)
+            found[key] = good and found.get(key, (True,))[0], uuid.UUID(bytes_le=bytes(number)).hex if known else "", title
     finally:
         for p in reversed(held):
             if p.value:
@@ -215,10 +248,10 @@ def _windows(all):
                            mac=row.raw[1060:1060 + min(n(1056), 32)].hex()))
         found[-1].dhcp = b"" if d.dhcp else "fixed"
     # The rest takes longer, and most computers have only one connection.
-    ready = [f for f in found if f.real and f.up and f.medium and f.gateway not in ("", "0.0.0.0")]
+    ready = [f for f in found if f.real and f.up and f.gateway not in ("", "0.0.0.0")]
     if len(ready) < 2 and not all:
         return found
-    costs = _costs()
+    said = _connections()
     for f in ready:
         id = str(_value(r"Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}" + f"\\{f.key}\\Connection", "PnpInstanceID", ""))
         f.bus = id.partition("\\")[0].upper()
@@ -226,8 +259,8 @@ def _windows(all):
         f.chip, f.driver = m[1].lower() if m else "", str(_value(rf"Enum\{id}", "Service", "") if id else "")
         if f.dhcp != "fixed":
             f.dhcp = bytes(_value(rf"Services\Tcpip\Parameters\Interfaces\{f.key}", "DhcpInterfaceOptions") or b"")
-        f.free = costs.get(f.key, False)
-        f.router = _router(f.mark, lambda: _windows_router(f.address, f.gateway))
+        f.free, f.profile, f.title = said.get(f.key, (False, "", ""))
+        f.router = _router((f.key, f.address, f.gateway), lambda: _windows_router(f.address, f.gateway))
     return found
 
 
@@ -317,15 +350,18 @@ def _mac_router(f):
 
 def _mac(all):
     found = _mac_read(_run("ifconfig", "-v"))
-    ready = [f for f in found if f.real and f.up and f.medium and f.index]
+    ready = [f for f in found if f.real and f.up and f.index]
     for f in ready if len(ready) > 1 or all else ():
         m = re.search(r"gateway: ([\d.]+)", _run("route", "-n", "get", "-ifscope", f.key, "default"))
-        f.gateway, f.dhcp = m[1] if m else "", _mac_dhcp(_run("ipconfig", "getpacket", f.key))
+        packet = _run("ipconfig", "getpacket", f.key)
+        f.gateway, f.dhcp = m[1] if m else "", _mac_dhcp(packet)
+        # The name of a Wi-Fi network is only told to programs that may know where the Mac is.
+        f.profile = "|".join(re.findall(r"^(?:server_identifier|domain_name|subnet_mask) \(\w+\): *(\S+)", packet, re.M))
         if f.medium == "wifi":
             f.bus = "MAC"               # nothing but the built-in one is called so
         else:
             f.bus, f.chip = _mac_bus(f.key)
-        f.router = _router(f.mark, lambda: _mac_router(f)) if f.gateway else ""
+        f.router = _router((f.key, f.address, f.gateway), lambda: _mac_router(f)) if f.gateway else ""
     return found
 
 
@@ -470,8 +506,11 @@ class Adapters:
     names = {}                                  # nothing is added or removed by the user
     words = "Wi-Fi adapter", "Ethernet adapter"
 
-    def __init__(self, ask=lambda: others(system(), _outs())):
+    def __init__(self, ask=lambda confirmed: sort(system(), _outs(), confirmed), path=None):
         self.ask, self.lock = ask, threading.RLock()
+        self.path, self.stamp = path or os.path.join(core.HOME, "networks.json"), None
+        self.confirmed = {}                                 # network -> {"name", "kind"}: the user says that it is not mobile
+        self.waits, self.asks = {}, []                      # device -> Facts of those that wait; what the window shows of them
         self.found, self.when = {}, float("-inf")           # device -> Facts of those that may take part; when that was asked
         self.proof = {}                                     # device -> what is known about its internet
         self.held, self.watching = {}, False                # open connection -> (device, mark)
@@ -480,19 +519,72 @@ class Adapters:
     def allowed(self, fresh=FRESH):
         """device -> Facts. Whoever is not in it any more loses its connections at once."""
         with self.lock:
-            if time.monotonic() - self.when > fresh:
+            if time.monotonic() - self.when >= fresh:
                 try:
-                    found = self.ask()
+                    self._read()
+                    found, self.waits = self.ask(set(self.confirmed))
                 except Exception:                           # whatever it was: no proof
-                    found = {}
+                    found, self.waits = {}, {}
                 self.found, self.when = found, time.monotonic()
-                self.seen.update(found)
+                self.seen.update({**found, **self.waits})
                 for s, (device, mark) in list(self.held.items()):
                     if s.fileno() < 0:
                         del self.held[s]
                     elif device not in found or found[device].mark != mark:
                         _cut(s)
             return self.found
+
+    # ---- what the user has confirmed
+
+    def _read(self):
+        """Also when it was changed by another PinDown: a confirmation that was withdrawn counts nowhere any more."""
+        try:
+            at = os.stat(self.path)
+            stamp = at.st_mtime_ns, at.st_size
+            if stamp != self.stamp:
+                with open(self.path, encoding="utf-8") as f:
+                    self.confirmed = {str(i): {"name": str(n["name"]), "kind": str(n["kind"])} for i, n in json.load(f).items()}
+                self.stamp = stamp
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.confirmed, self.stamp = {}, None
+
+    def _write(self, networks):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + ".new", "w", encoding="utf-8") as f:
+            json.dump(networks, f, ensure_ascii=False, indent=1)
+        os.replace(self.path + ".new", self.path)
+        self.stamp = None
+
+    def waiting(self):
+        """The adapters that would take part if the user confirms their network: [{"id", "name", "network", "title"}]"""
+        return self.asks
+
+    def confirm(self, network):
+        """The user states that this network is not a mobile network. False if the adapter is in another one by now."""
+        with self.lock:
+            self.allowed(0)
+            f = next((f for f in self.waits.values() if f.network == network), None)
+            if not f:
+                return False
+            try:
+                self._write({**self.confirmed, network: {"name": f.title or f.gateway, "kind": f.medium}})
+            except OSError:
+                return False
+            self.allowed(0)
+        self.look()
+        return True
+
+    def withdraw(self, network):
+        """Its connections end at once."""
+        with self.lock:
+            self._read()
+            left = {i: n for i, n in self.confirmed.items() if i != network}
+            try:
+                self._write(left)
+            except OSError:                                 # at least for now
+                self.confirmed = left
+            self.allowed(0)
+        self.look()
 
     # ---- does it lead to the internet?
 
@@ -542,14 +634,17 @@ class Adapters:
         """([device, ...], status key)"""
         found = self.allowed()
         # A proxy is meant for everything that leaves this computer, and it decides the way itself.
-        if not found or net.proxy("https://www.example.com/"):
+        if not (found or self.waits) or net.proxy("https://www.example.com/"):
+            self.asks = []
             return [], "phone_none"
+        # Nothing is sent through those that wait, not even to see whether there is internet.
+        self.asks = [{"id": d, "name": self.info(d)["name"], "network": f.network, "title": f.title or f.gateway} for d, f in list(self.waits.items())]
         ready = [d for d, f in sorted(found.items(), key=lambda f: (f[1].medium, f[1].index, f[0])) if self._works(f)]
         return ready, "phone_ready" if ready else "phone_none"
 
     def info(self, device):
         f = self.seen[device]
-        same = sorted((g.index, d) for d, g in self.found.items() if g.medium == f.medium)
+        same = sorted((g.index, d) for d, g in {**self.found, **self.waits}.items() if g.medium == f.medium)
         place = next((i for i, (_, d) in enumerate(same) if d == device), 0)
         return {"name": self.words[f.medium == "cable"] + (f" {place + 1}" if place else ""), "kind": "nic"}
 
@@ -614,12 +709,14 @@ class Adapters:
 
     def close(self):
         with self.lock:
-            self.ask, self.when = dict, float("-inf")
+            self.ask, self.when = lambda confirmed: ({}, {}), float("-inf")
             self.allowed()
 
 
 if __name__ == "__main__":      # python -m app.adapters: what this computer says about its adapters
-    outs = _outs()
-    for f in system(all=True):
-        print(f"{f.key[:9]:<10}{'the way out ' if f.address in outs else ''}{doubt(f) or 'can take part'}: "
+    outs, all = _outs(), system(all=True)
+    joins, waits = sort(all, outs)
+    for f in all:
+        word = doubt(f) or ("joins" if f.device in joins else "waits for the user" if f.device in waits else "good")
+        print(f"{f.key[:9]:<10}{'the way out, ' if f.address in outs else ''}{word}: "
               + ", ".join(f"{k}={v!r}" for k, v in vars(f).items() if k in ("real", "up", "medium", "bus", "chip", "driver", "free")))

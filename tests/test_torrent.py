@@ -656,7 +656,7 @@ class TorrentTests(unittest.TestCase):
     def test_another_connection_of_this_computer_helps(self):
         from app import adapters
         cable = adapters.Facts("cable", 1, "127.0.0.9", "127.0.0.1", medium="cable")
-        nic, data = adapters.Adapters(lambda: {cable.device: cable}), self.make("big.bin", {"": 24 * MB})
+        nic, data = adapters.Adapters(lambda confirmed: ({cable.device: cable}, {}), os.path.join(self.dir, "networks.json")), self.make("big.bin", {"": 24 * MB})
         self.crowd(data)
         with mock.patch.object(adapters, "LOCAL_OK", True), mock.patch.object(nic, "_probe", lambda *a: True), \
                 mock.patch.object(net, "proxy", lambda url: None):
