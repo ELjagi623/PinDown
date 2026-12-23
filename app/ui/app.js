@@ -485,7 +485,7 @@ $(".list").onclick = (e) => { if (!putDown && e.target === $(".list") || !putDow
 /* Each entry: its words, what it does, and perhaps {danger, text, value, more, on}. null: a line. */
 function openMenu(all, left, top, alignRight) {
   const items = all.length > 1 ? forSeveral(all) : forOne(all[0]), waits = all.filter((x) => x.status !== "finished");
-  const at = items.findIndex((it) => it && ["pause", "resume", "start_now"].includes(it[0])) + 1, more = [];
+  const at = items.reduce((n, it, i) => it && ["pause", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
   if (waits.length && waits.every((x) => x.status !== "running") && ids(tasks.slice(0, waits.length)).some((id) => !waits.some((x) => x.id === id))) more.push(["first", () => { bringIn(tasks[0].id); api.first(ids(waits)); }]);
   if (waits.length) {
     const own = new Set(waits.map((x) => x.limit)), rate = own.size === 1 ? waits[0].limit : null;
