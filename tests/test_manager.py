@@ -358,7 +358,7 @@ class ManagerTests(unittest.TestCase):
                                      ("con.txt", "5"), ("s:stream", "6"), ("Same.txt", "7"), ("same.txt", "8"), (link, "C:/")])
         before = set(os.listdir(self.dir)) | {"evil"}
         folder = after.unpack(path)
-        self.assertEqual(set(os.listdir(self.dir)), before)
+        self.assertEqual(set(os.listdir(self.dir)) - {"home"}, before - {"home"})       # the list is saved there at any time
         found = self.inside(folder)
         self.assertEqual(len(found), 8, found)
         self.assertIn("out.txt", found)
