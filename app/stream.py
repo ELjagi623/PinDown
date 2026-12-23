@@ -100,7 +100,7 @@ class _Web:
         self.visitor = core.Visitor()
         if visitor:
             self.visitor.referer, self.visitor.agent = visitor.referer, visitor.agent
-            self.visitor.cookies = list(visitor.cookies)
+            self.visitor.cookies, self.visitor.login = list(visitor.cookies), visitor.login
         self.lock, self.idle, self.busy, self.closed = threading.Lock(), {}, set(), False
 
     def headers(self, url, cookies=True):
@@ -1649,7 +1649,7 @@ class StreamDownload:
     def _open_to_all(self):
         """Do the segments also work without the user's cookies? Cookies are never given to a phone."""
         s = self.plan.segments()[0][2]
-        if not self.web.visitor.cookie(s.url):
+        if not self.web.visitor.secret(s.url):
             return True
         try:
             c, r, _ = self.web.open(self._address(s), f"{s.lo}-{s.lo}", cookies=False)

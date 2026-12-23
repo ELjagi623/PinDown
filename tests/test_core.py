@@ -151,7 +151,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), [name], "leftover files")
 
     def test_both_devices_share_the_work(self):
-        Site.delay = 0.1
+        Site.slow = 0.02
         d = self.get(sha=SHA)
         self.check(d)
         self.assertGreater(d.useful["pc"], 0)
@@ -299,7 +299,7 @@ class Tests(unittest.TestCase):
             with self.assertRaises(core.UserError):
                 core.look_up(BASE + path)
             commands.clear()
-            Site.delay = 0.2
+            Site.slow = 0.02
             f = core.look_up(BASE + path, core.Visitor(**self.VISITOR))[1][0]
             self.assertEqual(f.private, not phone_helps)
             f.path, f.sha256 = "x.bin", SHA
@@ -663,7 +663,7 @@ class Tests(unittest.TestCase):
         helper = self.Helper("air:one")
         self.phones, core.helpers[:] = [], [helper]
         core.range_command = _real_range
-        Site.delay = 0.2
+        Site.slow = 0.02
         f = core.look_up(BASE + "/member", core.Visitor(**self.VISITOR))[1][0]
         d = core.Download([f], self.dir)
         d.start()

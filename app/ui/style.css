@@ -247,7 +247,8 @@ dialog.leaving::backdrop { animation: vanish .26s ease-in forwards; }
 #start-time { margin-left: auto; font-variant-numeric: tabular-nums; }
 #start-line { gap: 8px; }
 #start-note { display: block; margin-top: -4px; }
-#start-note[hidden] { display: none; }
+#listed { display: block; }
+#start-note[hidden], #listed[hidden] { display: none; }
 #new > .row { position: sticky; bottom: -22px; margin: -6px -22px -22px; padding: 6px 22px 22px; background: linear-gradient(transparent, var(--card) 6px); }      /* in a small window the rest moves below it */
 #name, select { height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--fill); outline-offset: 0; }
 select { appearance: none; -webkit-appearance: none; padding-right: 30px; font-weight: 500; background: var(--fill) var(--more) right 11px center / 10px 14px no-repeat; }

@@ -28,7 +28,7 @@ def category_of(files, sub):
     """`sub` is the folder name of a whole repository, empty for a single file."""
     if any(getattr(f, "stream", False) for f in files):
         return "video"
-    if sub and not any(getattr(f, "torrent", "") for f in files):
+    if sub and not any(getattr(f, "torrent", "") or getattr(f, "release", False) for f in files):
         return "models"
     name = max(files, key=lambda f: f.size).path.lower()
     return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
@@ -68,6 +68,7 @@ class Manager:
         self.over = threading.Event()
         self.visitors = {}              # link -> core.Visitor, for links from the browser; never saved
         self.found = {}                 # link -> (sub-folder, files), from recent look-ups
+        self.addresses = {}             # link as it was given -> as it is remembered: complete, without name and password
         self.expected = {}              # task id -> when the user opened its page, to begin it there once more
         self.unpacking = set()          # ids of finished downloads whose archive is being unpacked
         self.jobs = {}                  # task id -> _Running
@@ -119,30 +120,44 @@ class Manager:
     def look_up(self, link, visitor=None, name=None, media=False):
         """Find out what is behind a link. Raises UserError. `media`: it comes from a video on a page, which often
         is a list of many small parts that `stream` puts together."""
+        given, streams = link, _streams()
         if visitor:
-            self.visitors[link] = visitor
-        visitor, streams = visitor or self.visitors.get(link), _streams()
+            self.visitors[self.address(link)] = visitor
+        visitor = visitor or self.visitors.get(self.address(link))
         if streams and streams.is_stream(link):
+            try:
+                link, visitor = core.signed(*core.links.split(link), visitor)
+            except ValueError:
+                raise core.UserError("bad_link")
             sub, files = streams.look_up(link, visitor, name)
         else:
             try:
-                sub, files = core.look_up(link, visitor)
+                link, sub, files = core.locate(link, visitor)
             except core.UserError as e:
                 if not (media and streams and e.key == "web_page"):
                     raise
                 sub, files = streams.look_up(link, visitor, name)
+        visitor = getattr(files[0], "visitor", None) or visitor
         # The browser often knows the name better, but not that of what is in a torrent.
         if name and not sub and len(files) == 1 and not core.is_hf(link) and not getattr(files[0], "torrent", ""):
             f = files[0]                    # a stream ends as a video, whatever the page calls its list
             f.path = streams._name(link, name) + os.path.splitext(f.path)[1] if getattr(f, "stream", False) else \
                 os.path.basename(core.safe_path(name))
         with self.lock:
-            self.found = {**dict(list(self.found.items())[-core.LINKS:]), link: (sub, files)}
+            if visitor:
+                self.visitors[link] = visitor
+            if link != given:
+                self.addresses = {**dict(list(self.addresses.items())[-core.LINKS:]), given: link}
+            self.found = {**dict(list(self.found.items())[-2 * core.LINKS:]), given: (sub, files), link: (sub, files)}
         return sub, files
+
+    def address(self, link):
+        """How this link is remembered."""
+        return self.addresses.get(link) or core.links.hidden(link)
 
     def choose(self, link, quality=None, language=None):
         """Take another quality or sound of a video. Asks the site. Returns the link that stands for this choice."""
-        found = self.found[link]
+        found, link = self.found[link], self.address(link)
         f = found[1][0]
         f.choose(quality, language)
         chosen = f.link_for(quality, language)
@@ -169,14 +184,26 @@ class Manager:
     def same(self, link):
         """An unfinished download of this link, if there is one."""
         with self.lock:
+            link = self.address(link)
             return next((t for t in self.tasks if t["link"] == link and t["status"] != "finished"), None)
+
+    def listed(self, link):
+        """"active" or "finished" if the list has this link already, and what came is still there; else ""."""
+        with self.lock:
+            link = self.address(link)
+            mine = [t for t in self.tasks if t["link"] == link]
+            return "active" if any(t["status"] != "finished" for t in mine) else \
+                "finished" if any(t["paths"] and os.path.exists(after._long(t["paths"][0])) for t in mine) else ""
 
     def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None):
         """Put a link that was looked up on the list. `start`: not before this time. Returns the task."""
         sub, files = found or self.found[link]
         files = [files[i] for i in picks] if picks is not None else files
-        category = category or category_of(files, sub)
-        folder = os.path.normpath(os.path.join(folder or self.folder_for(category), sub))
+        category, link = category or category_of(files, sub), self.address(link)
+        release = getattr(files[0], "release", False)
+        if release and len(files) == 1:     # one of many: from here on it is a download like any other
+            link, sub = files[0].page_url, ""
+        folder = os.path.normpath(os.path.join(folder or self.folder_for(category), "" if release else sub))
         names, torrent = [f.path for f in files], getattr(files[0], "torrent", "")
         for id, (t, *_) in list(self.removed.items()):      # it was just taken off the list, and its pieces are still there
             if t["names"] == names and (t["link"] == link or torrent and t["torrent"] == torrent):
@@ -196,7 +223,7 @@ class Manager:
                 wanted = os.path.basename(core.safe_path(name)) if name else names[0]
                 renamed = self._free_name(folder, wanted)
                 renamed = None if renamed == names[0] else renamed
-            title = renamed or (names[0] if len(files) == 1 else sub if torrent else sub.replace("_", "/", 1))
+            title = renamed or (names[0] if len(files) == 1 else sub if torrent or release else sub.replace("_", "/", 1))
             task = {"id": f"{time.time_ns():x}", "link": link, "title": title.replace(os.sep, "/"), "names": names,
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
@@ -272,6 +299,7 @@ class Manager:
                     raise core.UserError("link_restarts")       # rather than throw away silently what is there
                 t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
                 t["names"] = [files[0].path]
+            link = self.address(link)
             visitor = self.visitors.get(link)
             t["link"], t["relinked"], t["signed"] = link, True, bool(visitor and visitor.cookie(link))
             if visitor and visitor.referer:
@@ -303,6 +331,7 @@ class Manager:
             if not new or old and old.cookie(t["link"]) == new:         # the user has not signed in yet
                 return False
             visitor.referer = visitor.referer or t["page"]
+            visitor.login = visitor.login or old and old.login
             self.visitors[t["link"]] = visitor
             self.found.pop(t["link"], None)
         if run:
@@ -625,8 +654,9 @@ class _Running:
                 job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),
                                                        self.manager.fair_share(), t["done"])
             elif t["renamed"] or f.path != t["names"][0]:
-                files = [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag, f.ranges,
-                                         f.visitor, f.private)]
+                mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag,
+                                                       f.ranges, f.visitor, f.private)]
+                files[0].mark = mark
             if not getattr(f, "stream", False) and not t["torrent"]:
                 job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
                 job.relinked = t["relinked"]

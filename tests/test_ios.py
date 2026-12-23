@@ -533,6 +533,9 @@ class Cable(unittest.TestCase):
         Site.open_to_all, Site.slow = True, 0.25
         helper, device = self.helper()
         self.download(helper, lambda: setattr(self.phone, "interfaces", [("en", 0), ("pdp_ip", 0)]))
+        end = time.time() + 4                       # the file may be finished before this is noticed
+        while helper.look()[0] and time.time() < end:
+            time.sleep(0.05)
         self.assertEqual(helper.look(), ([], "ios_mobile"))             # mobile data came on: it stopped, the file is whole
         self.phone.interfaces = [("en", 0)]
         helper.want(60)

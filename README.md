@@ -38,7 +38,8 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
 - **Speed limit and schedule**: limit the total speed of all downloads, or set a start time, such as during the night.
 - **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
-- **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
+- **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Files are checked against their published checksums, as are GitHub release files.
+- **Pages of files**: paste a GitHub release page and select its files, or paste the sharing link of a file on Google Drive or Dropbox.
 - **Everyday tools**: clipboard detection, sorting by file type, ZIP extraction, a floating speed indicator, and sleep or shutdown when all downloads are complete.
 - **Automatic updates** for the Windows program, the Android app and the browser extension. On a Mac, PinDown opens the download page.
 - **English and Chinese** interface.
@@ -154,7 +155,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |
 
-Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downloads need macOS 15 or later on a Mac; iPhones, iPads and phones without a cable do not take part in them. If a server does not support partial downloads, only the computer is used.
+Pages of other cloud drives, ed2k links and FTP links are not supported; downloads from cloud drives can be passed on by the browser extension. BitTorrent downloads need macOS 15 or later on a Mac; iPhones, iPads and phones without a cable do not take part in them. If a server does not support partial downloads, only the computer is used.
 
 ## Privacy
 
