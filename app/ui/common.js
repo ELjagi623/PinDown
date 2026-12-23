@@ -17,6 +17,11 @@ function time(s, exact) {
   const m = Math.round(s / 60);
   return m < 60 ? `${m} ${t("minute")}` : `${Math.floor(m / 60)} ${t("hour")} ${m % 60} ${t("minute")}`;
 }
+/* The time that other devices have saved, rounded down. */
+function gained(s) {
+  const m = Math.floor(s / 60);
+  return m < 1 ? t("seconds", { n: Math.floor(s / 10) * 10 }) : m < 60 ? t("minutes", { n: m }) : t("hours", { h: Math.floor(m / 60), n: m % 60 });
+}
 /* What a link holds, in a few words. */
 const contents = (o) => o.note ? o.note : o.count === 1 ? about(o.size, o.stream) : t("files", { n: o.count }) + (o.variants ? "" : comma() + size(o.size));
 const put = (el, value) => { if (el.textContent !== value) el.textContent = value; };

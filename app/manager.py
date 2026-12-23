@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from collections import deque
 
 from . import after, core, net
 
@@ -39,6 +40,64 @@ def later(task):
     return task["status"] == "waiting" and (task.get("start") or 0) > time.time()
 
 
+def _set(ids):
+    """One id, several, or None for all."""
+    return None if ids is None else {ids} if isinstance(ids, str) else set(ids)
+
+
+class Worth:
+    """How much time the other devices save: what they and this computer have brought together, against the time this
+    computer would have needed for it alone. How fast it is alone was measured on the same download, just before the first
+    of them brought something. Without such a measurement nothing is known, and nothing is said."""
+
+    SPAN, STEP = 3, 10              # seconds of measuring the computer alone; of each comparison afterwards
+    LEAST, SHARE = 30, 0.1          # less than this many seconds, or this part of the time it took, is not worth a word
+
+    def __init__(self, before=None):
+        self.before = before        # what an earlier part of this download has measured: like `alone`
+        self.alone = None           # (bytes per second of this download, of all, the others that ran), the computer alone
+        self.saved, self.marks, self.mark, self.held = 0.0, deque(), None, False
+
+    def update(self, now, snap, settled, held, others):
+        """`settled`: the computer has found its number of connections; `held`: a limit decides the speed, or the network is
+        gone, so that nothing can be compared; `others`: {id: bytes per second} of this computer for the other downloads."""
+        pc, helped = snap["bytes"].get("pc", 0), sum(n for d, n in snap["bytes"].items() if d != "pc")
+        over = snap["stage"] != "downloading"
+        if not helped:
+            if held or over or not pc:
+                self.marks.clear()
+                return
+            self.marks.append((now, pc))
+            while len(self.marks) > 2 and now - self.marks[1][0] >= self.SPAN:
+                self.marks.popleft()
+            when, had = self.marks[0]
+            if settled and now - when >= self.SPAN:         # the best that was seen: rather too little is promised than too much
+                speed = (pc - had) / (now - when)
+                if not self.alone or speed > self.alone[0]:
+                    self.alone = speed, speed + sum(others.values()), set(others)
+            return
+        if not self.alone and self.before:
+            self.alone, self.before = self.before, None
+        self.held = self.held or held
+        if not self.mark:
+            self.mark = (now, snap["done"], pc, helped)
+        when, done, mine, theirs = self.mark
+        if now - when < self.STEP and not over or now <= when:
+            return
+        came, took = snap["done"] - done, now - when
+        if self.alone and not self.held and came > 0 and helped > theirs:
+            speed, all, ran = self.alone
+            # When another download has ended in the meantime, this one could have had all of the network.
+            alone = max(all if ran - set(others) else speed, (pc - mine) / took)
+            self.saved += came / alone - took if alone else 0
+        self.mark, self.held = (now, snap["done"], pc, helped), False
+
+    @classmethod
+    def word(cls, saved, took):
+        """The seconds that can be told, or 0."""
+        return int(saved) if saved >= max(cls.LEAST, took * cls.SHARE) else 0
+
+
 def _mark_from_web(path):
     """What browsers do too: Windows then checks the file before it is run or opened."""
     if core.WINDOWS:
@@ -72,7 +131,9 @@ class Manager:
         self.expected = {}              # task id -> when the user opened its page, to begin it there once more
         self.unpacking = set()          # ids of finished downloads whose archive is being unpacked
         self.jobs = {}                  # task id -> _Running
-        self.removed = {}               # id -> (task, status before, timer): taken off the list, but `undo` is still possible
+        self.removed = {}               # id -> (task, status before, ids that came after it): taken off the list, but `undo` is still possible
+        self.undoing = None             # the timer that ends this
+        self.alone = {}                 # task id -> (when, Worth.alone)
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
         self.tasks = self._load()       # newest first
         self.set_limit(settings.get("limit", "0"))
@@ -99,6 +160,8 @@ class Manager:
             t.setdefault("page", "")
             t.setdefault("signed", False)
             t.setdefault("relinked", False)
+            t.setdefault("limit", "0")
+            t.setdefault("saved", 0)
             # What was active when PinDown closed carries on, also what earlier versions gave up for want of a network.
             if t["status"] == "running" or t["status"] == "error" and (t["error"] or {}).get("key") == "no_connection":
                 t["status"], t["error"] = "waiting", None
@@ -206,7 +269,7 @@ class Manager:
         folder = os.path.normpath(os.path.join(folder or self.folder_for(category), "" if release else sub))
         names, torrent = [f.path for f in files], getattr(files[0], "torrent", "")
         for id, (t, *_) in list(self.removed.items()):      # it was just taken off the list, and its pieces are still there
-            if t["names"] == names and (t["link"] == link or torrent and t["torrent"] == torrent):
+            if t["status"] != "finished" and t["names"] == names and (t["link"] == link or torrent and t["torrent"] == torrent):
                 self.undo(id)
         visitor = self.visitors.get(link)
         with self.lock:
@@ -228,7 +291,7 @@ class Manager:
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
-                    "missing": 0, "start": start, "media": media, "torrent": torrent, "source": "",
+                    "missing": 0, "limit": "0", "saved": 0, "start": start, "media": media, "torrent": torrent, "source": "",
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "stream": any(getattr(f, "stream", False) for f in files)}
@@ -242,7 +305,7 @@ class Manager:
         task = {"id": f"{time.time_ns():x}", "link": "", "title": title, "names": names, "renamed": None, "folder": folder,
                 "category": category_of([core.RemoteFile("", names[0], size)], "") if len(names) == 1 else "other", "status": "finished", "size": size,
                 "done": size, "added": time.time(), "ended": time.time(), "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None,
-                "paths": paths, "unpacked": None, "missing": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False,
+                "paths": paths, "unpacked": None, "missing": 0, "limit": "0", "saved": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False,
                 "page": "", "signed": False, "relinked": False}
         with self.lock:
             self.tasks.insert(0, task)
@@ -265,10 +328,13 @@ class Manager:
     def _task(self, id):
         return next((t for t in self.tasks if t["id"] == id), None)
 
-    def pause(self, id=None):
+    # `ids`: one, several, or None for all
+
+    def pause(self, ids=None):
         with self.lock:
+            ids = _set(ids)
             for t in self.tasks:
-                if id in (None, t["id"]) and t["status"] in ("waiting", "running"):
+                if (ids is None or t["id"] in ids) and t["status"] in ("waiting", "running"):
                     run = self.jobs.get(t["id"])
                     if run:
                         run.stop()
@@ -276,13 +342,42 @@ class Manager:
                         t["status"] = "paused"
                     self.rev += 1
 
-    def resume(self, id=None):
+    def resume(self, ids=None):
         with self.lock:
+            ids = _set(ids)
             for t in self.tasks:
-                if id in (None, t["id"]) and t["status"] in ("paused", "error") or id == t["id"] and later(t):
+                if (ids is None or t["id"] in ids) and (t["status"] in ("paused", "error") or ids and later(t)):
                     t["status"], t["error"] = "waiting", None
-                    if id:                      # "Resume all" does not start what is planned for the night
+                    if ids:                     # "Resume all" does not start what is planned for the night
                         t["start"] = None
+                    self.rev += 1
+
+    def move(self, ids, other=None, after=False):
+        """Put unfinished downloads before or after another one; without that one, before all. This is the order in which they
+        begin: the first one shown is the next one, and lies at the end of `tasks`."""
+        with self.lock:
+            ids = _set(ids)
+            moved = [t for t in self.tasks if t["id"] in ids and t["status"] != "finished"]
+            chosen = {t["id"] for t in moved}
+            rest = [t for t in self.tasks if t["id"] not in chosen]
+            at = next((i + (not after) for i, t in enumerate(rest) if t["id"] == other), None) if other else len(rest)
+            if moved and at is not None:
+                self.tasks = rest[:at] + moved + rest[at:]
+                self.rev += 1
+
+    def first(self, ids):
+        """These are the next to begin, also if they were paused or planned for later."""
+        with self.lock:
+            self.resume(ids)
+            self.move(ids)
+
+    def limit(self, ids, megabytes):
+        """The most that each of these may take per second, below the limit for all. "0": no limit."""
+        with self.lock:
+            ids = _set(ids)
+            for t in self.tasks:
+                if t["id"] in ids and t["status"] != "finished":
+                    t["limit"] = megabytes
                     self.rev += 1
 
     def relink(self, id, link):
@@ -360,9 +455,37 @@ class Manager:
                     return id
         return None
 
-    def remove(self, id, patience=0):
-        """Take a download off the list. Finished files stay; unfinished pieces are deleted, but only after `patience` seconds:
+    def remove(self, ids, patience=0):
+        """Take downloads off the list. Finished files stay; unfinished pieces are deleted, but only after `patience` seconds:
         until then `undo` brings everything back. Returns whether that is possible."""
+        with self.lock:
+            ids = _set(ids)
+            if not patience:
+                for id in ids:
+                    self._remove(id)
+                return False
+            gone = {}
+            for i, t in enumerate(self.tasks):
+                if t["id"] in ids:
+                    run = self.jobs.get(t["id"])
+                    if run:
+                        run.stop()
+                    earlier = {id for id, (*_, below) in self.removed.items() if t["id"] not in below}
+                    gone[t["id"]] = t, "waiting" if run else t["status"], earlier | {o["id"] for o in self.tasks[i + 1:]}
+            if not gone:
+                return False
+            self.removed.update(gone)
+            self.tasks = [t for t in self.tasks if t["id"] not in ids]
+            self.rev += 1
+            if self.undoing:                    # several one after the other come back together
+                self.undoing.cancel()
+            timer = self.undoing = threading.Timer(patience, lambda: self._forget(timer))
+            timer.daemon = True
+            timer.start()
+            return True
+
+    def _remove(self, id):
+        """Now, and for good."""
         with self.lock:
             t, run = self._task(id), self.jobs.get(id)
             if t:
@@ -370,21 +493,11 @@ class Manager:
                 self.rev += 1
                 if run:
                     run.stop()
-                if patience and t["status"] != "finished":
-                    self.removed[id] = t, "waiting" if run else t["status"], None
-                    for i, (task, status, timer) in list(self.removed.items()):     # several one after the other come back together
-                        if timer:
-                            timer.cancel()
-                        timer = threading.Timer(patience, self._forget, (i,))
-                        timer.daemon = True
-                        self.removed[i] = task, status, timer
-                        timer.start()
-                    return True
             elif id in self.removed:
-                t, _, timer = self.removed.pop(id)
-                timer.cancel()
+                t = self.removed.pop(id)[0]
             else:
-                return False
+                return
+            self.alone.pop(id, None)
             files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
         def clean():
@@ -397,22 +510,25 @@ class Manager:
         cleaning.start()
         if self.over.is_set():              # PinDown ends
             cleaning.join(8)
-        return False
 
-    def _forget(self, id):
+    def _forget(self, timer):
         """The time for `undo` is over. It may have come at the last moment: what is on the list again stays there."""
         with self.lock:
-            if id in self.removed:
-                self.remove(id)
+            if timer is self.undoing:           # else more was removed just now, and all of it has time again
+                for id in list(self.removed):
+                    self._remove(id)
 
-    def undo(self, id):
+    def undo(self, ids):
         """Put back what `remove` has just taken off the list. It goes on where it was."""
+        for id in _set(ids):
+            self._undo(id)
+
+    def _undo(self, id):
         with self.lock:
-            t, status, timer = self.removed.pop(id, (None, None, None))
+            t, status, below = self.removed.pop(id, (None, None, None))
             run = self.jobs.get(id)
         if not t:
             return
-        timer.cancel()
         if run:                             # two at once must not write the same file
             run.ended.wait(15)
         with self.lock:
@@ -420,12 +536,7 @@ class Manager:
                 self._measure(t, run)
                 self.jobs.pop(id, None)
             t["status"] = status
-            self.tasks.insert(next((i for i, o in enumerate(self.tasks) if o["added"] < t["added"]), len(self.tasks)), t)
-            self.rev += 1
-
-    def clear_finished(self):
-        with self.lock:
-            self.tasks = [t for t in self.tasks if t["status"] != "finished"]
+            self.tasks.insert(next((i for i, o in enumerate(self.tasks) if o["id"] in below), len(self.tasks)), t)
             self.rev += 1
 
     def close(self):
@@ -446,7 +557,7 @@ class Manager:
                 self._measure(t, run)
         self._save()                    # still "running": continues next time
         for id in list(self.removed):
-            self.remove(id)
+            self._remove(id)
 
     # ---- progress
 
@@ -458,7 +569,7 @@ class Manager:
                 if run:
                     live[t["id"]] = {"stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
-                                     "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry,
+                                     "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
                                      "devices": dict(run.meter.devices), "brought": t["devices"],
                                      "peers": run.snap.get("peers") if run.snap else None}
             speeds = [r.speed for r in self.jobs.values()]
@@ -517,22 +628,33 @@ class Manager:
         """The most that may come in per second, all downloads together. "0": no limit."""
         core.limit.set(float(megabytes) * 1e6)
 
-    def fair_share(self):
+    def fair_share(self, id=None):
+        """Bytes per second for a torrent, 0: no limit."""
         with self.lock:
-            return core.limit.rate // max(len(self.jobs), 1)
+            share, own = core.limit.rate // max(len(self.jobs), 1), self.own_limit(id)
+            return min(share or own, own) if own else share
 
-    def _limit_torrents(self):
+    def own_limit(self, id):
+        """Of a single download, in bytes per second. 0: none."""
+        t = self._task(id)
+        return int(float(t["limit"]) * 1e6) if t else 0
+
+    def _limit_each(self):
         """Torrents keep to the limit by themselves, so tell them how much the others leave. If those want more than they
         get, everybody gets the same."""
-        for run in self.jobs.values():
+        for id, run in self.jobs.items():
+            own = self.own_limit(id)
+            if hasattr(run.job, "cap") and run.job.cap.rate != own:
+                run.job.cap.set(own)
             if not hasattr(run.job, "set_limit") or not run.snap:
                 continue
             got = sum(run.snap["bytes"].values())
             core.limit.charge(max(got - run.charged, 0))
             run.charged = got
-            share = self.fair_share()
+            share = core.limit.rate // len(self.jobs)
             if share and not core.limit.holding():
                 share = max(share, core.limit.rate - sum(sum(r.speed[:2]) for r in self.jobs.values() if r is not run))
+            share = min(share or own, own) if own else share
             if abs(share - run.job.limit) > share / 20 or not share and run.job.limit:
                 run.job.set_limit(share)
 
@@ -556,6 +678,18 @@ class Manager:
             t["phone"] = sum(by.values()) - t["pc"]
             t["missing"] = s.get("missing", 0)
             t["took"] = run.before[0] + (run.ended_at or time.time()) - run.began
+            self._value(t, run)
+
+    def _value(self, t, run):
+        """What are the other devices worth? A torrent finds more and more peers, so how it was at first says nothing."""
+        if t["torrent"]:
+            return
+        job, w = run.job, run.worth
+        w.update(run.ended_at or time.time(), run.snap, getattr(job, "settled", False), bool(run.retry) or getattr(job, "cap", core.limit).holding(),
+                 {i: r.speed[0] for i, r in self.jobs.items() if r is not run and r.speed[0]})
+        t["saved"] = run.saved + w.saved
+        if w.alone and w.alone is not run.known:
+            self.alone[t["id"]] = run.began, w.alone
 
     def _loop(self):
         awake = False
@@ -574,6 +708,8 @@ class Manager:
                         continue
                     t["status"], t["error"] = run.outcome()
                     if t["status"] == "finished":
+                        t["saved"] = Worth.word(t["saved"], t["took"])
+                        self.alone.pop(id, None)
                         t["ended"], t["paths"] = time.time(), [e.target for e in run.job.entries]
                         t["done"] = t["size"] = t["size"] or t["done"]
                         if len(t["paths"]) == 1:
@@ -583,7 +719,7 @@ class Manager:
                                 threading.Thread(target=self._unpack, args=(t,), daemon=True).start()
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
-                self._limit_torrents()
+                self._limit_each()
                 for t in reversed(self.tasks):
                     if len(self.jobs) >= int(self.settings["at_once"]):
                         break
@@ -627,6 +763,9 @@ class _Running:
         self.offline = None                     # since when the network is gone, while the link is read
         self.asks, self.visited = False, threading.Event()      # it needs the browser's cookies; they have come
         self.meter, self.speed, self.charged = core.Meter(), (0, 0, None), 0
+        when, alone = manager.alone.get(task["id"], (0, None))      # after half an hour the network may be another
+        self.known = alone if time.time() - when < 1800 else None
+        self.worth, self.saved = Worth(self.known), task["saved"]
         self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
         self.began, self.ended_at = time.time(), None
         self.halt, self.ended = threading.Event(), threading.Event()
@@ -652,7 +791,7 @@ class _Running:
             elif t["torrent"]:
                 names = [t["renamed"] or t["names"][0]] if len(files) == 1 else t["names"]
                 job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),
-                                                       self.manager.fair_share(), t["done"])
+                                                       self.manager.fair_share(t["id"]), t["done"])
             elif t["renamed"] or f.path != t["names"][0]:
                 mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]
@@ -662,6 +801,8 @@ class _Running:
                 job.relinked = t["relinked"]
             if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
                 job.advisor.helping = True      # others helped before the pause, so they go on
+            if hasattr(job, "cap"):
+                job.cap.set(self.manager.own_limit(t["id"]))
             if not self.halt.is_set():
                 self.job = job
                 job.start()

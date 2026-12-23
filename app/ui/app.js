@@ -1,6 +1,6 @@
 "use strict";
 const NAV = ["all", "active", "finished"], TYPES = ["programs", "documents", "compressed", "video", "music", "models", "other"];
-let settings, tasks = [], live = {}, rev = 0, view = "all", chosen = null, offer = null, now = { devices: [], note: "searching" };
+let settings, tasks = [], live = {}, rev = 0, view = "all", offer = null, now = { devices: [], note: "searching" };
 const icon = (name) => `<svg><use href="#i-${name}"/></svg>`;
 const tone = (n) => `var(--d${n < 6 ? n : 1 + (n - 1) % 5})`;                // the colour of a device
 const called = (d) => d.name || t(d.kind === "pc" ? "computer" : "phone");
@@ -73,9 +73,11 @@ function setDial(devices, fitNow) {
   if (!dial.frame) { dial.before = at; dial.frame = requestAnimationFrame(step); }
 }
 
-let tested = null;
+/* While nothing is on its way there is nothing to measure: the dial makes room for the devices. */
+let tested = null, loaded = -9e9;
 function drawSpeed() {
   const s = now.test, running = Object.keys(live).length > 0, others = now.devices.length > 1;
+  if (running || tasks.some((x) => x.status === "waiting" && !planned(x))) loaded = performance.now();
   let status = "", lines;
   if (s?.stage === "testing") {
     tested = null;
@@ -106,9 +108,14 @@ function drawSpeed() {
   put($("#status"), status);
   drawDevices(lines);
   drawAlone();
-  $("#test").hidden = s?.stage !== "testing" && (!others || running);
-  put($("#test"), t(s?.stage === "testing" ? "stop" : "speed_test"));
+  const measured = s?.stage === "testing" || tested, idle = !measured && performance.now() - loaded > 3000;       // not between two files
+  $(".speed").classList.toggle("idle", idle);
+  $(".speed .head").hidden = !measured && !idle;
+  put($(".speed .head b"), t(measured ? "speed_test" : "devices"));
+  $("#test").hidden = !measured && !others;
+  put($("#test"), t(s?.stage === "testing" ? "stop" : tested ? "done" : "speed_test"));
 }
+$(".gauge").ontransitionend = () => fadeNav();
 /* The side bar fades out where more entries follow below. */
 function fadeNav() { const n = $("nav"); n.classList.toggle("more", n.scrollHeight - n.scrollTop - n.clientHeight > 6); }
 $("nav").onscroll = fadeNav;
@@ -118,10 +125,11 @@ function drawDevices(lines) {
   lines.forEach(([id, color, name, value], i) => {
     let row = box.children[i];
     if (!row) { row = document.createElement("div"); row.innerHTML = "<dt><i></i><span></span></dt><dd></dd>"; box.append(row); }
-    if (row.dataset.id !== id) row.dataset.id = id;
-    $("i", row).style.background = color < 0 ? "var(--track)" : tone(color);
+    if (row.dataset.id !== id) { row.dataset.id = id; $("i", row).innerHTML = icon(/^(pc$|lan:)/.test(id) ? "computer" : "phone"); }
+    $("i", row).style.setProperty("--tone", color < 0 ? "var(--track)" : tone(color));
+    $("i", row).classList.toggle("off", color < 0);
     put($("span", row), name);
-    row.title = name;
+    row.title = `${name}  ${value}`;
     put($("dd", row), value);
     $("dd", row).classList.toggle("word", !/\d/.test(value));
     if (id === "none") { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
@@ -146,10 +154,14 @@ function when(seconds) {
   if (ago < 2 && ago > -2) return `${t(["tomorrow", "today", "yesterday"][ago + 1])} ${d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
   return d.toLocaleDateString(loc, { month: "short", day: "numeric", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
 }
+/* In the order in which they begin, then what is finished, the latest first. */
+const inOrder = (all) => [...all.filter((x) => x.status !== "finished").reverse(), ...all.filter((x) => x.status === "finished").sort((a, b) => b.ended - a.ended)];
 const brief = (e) => t(text[lang][e.key + "_short"] ? e.key + "_short" : e.key, e.values);      // next to other words
 const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
+const stopped = (x) => ["paused", "error"].includes(x.status);
+const saved = (x) => x.status === "finished" && x.saved ? t("saved", { t: gained(x.saved) }) : "";
 /** One line; a sentence loses its full stop when something follows. */
-const line = (x) => describe(x).filter(Boolean).map((t, i, all) => i < all.length - 1 ? t.replace(/[。.]$/, "") : t).join("  ·  ");
+const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i, all) => i < all.length - 1 ? t.replace(/[。.]$/, "") : t).join("  ·  ");
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
@@ -162,14 +174,14 @@ function describe(x) {
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [brief(l.retry), part];
-  return [part, rate(l.pc + l.phone), l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
+  return [part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
 function makeRow(x) {
   const li = document.createElement("li");
   li.tabIndex = -1;
   li.dataset.id = x.id;
-  li.innerHTML = `<span class="tile">${icon(x.category)}</span><div class="grow"><p class="title"></p>
+  li.innerHTML = `<span class="tile" title="${t("select")}">${icon(x.category)}<i></i></span><div class="grow"><p class="title"></p>
     <div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
     <button class="icon main"></button><button class="icon more">${icon("more")}</button>`;
   return li;
@@ -181,7 +193,7 @@ function updateRow(x) {
   li.dataset.status = x.status;
   put($(".title", li), x.title);
   $(".title", li).title = x.title;
-  put($(".meta", li), line(x));
+  put($(".meta", li), line(x, saved(x)));
   $(".bar i", li).style.transform = `translateX(${(f - 1) * 100}%)`;
   put($(".percent", li), x.status === "finished" || !total ? "" : Math.floor(f * 100) + "%");
   const button = $(".main", li);
@@ -194,7 +206,8 @@ function updateRow(x) {
   $(".more", li).setAttribute("aria-label", t("more"));
 }
 function drawList() {
-  const show = visible(), list = $("#list"), fresh = rows.size > 0;
+  if (held) return;                                      // when it is put down
+  const show = visible(), list = $("#list"), fresh = rows.size > 0, focus = list.contains(document.activeElement) && document.activeElement;
   const keep = new Set(show.map((x) => x.id));
   for (const [id, li] of rows) if (!keep.has(id)) { li.remove(); rows.delete(id); }
   show.forEach((x, i) => {
@@ -203,6 +216,10 @@ function drawList() {
     if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
     updateRow(x);
   });
+  if (focus && focus.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });       // its row has moved
+  for (const id of picked) if (!keep.has(id)) picked.delete(id);
+  if (!picked.size) picking = false;
+  if (keep.has(coming)) { choose(coming); bringIn(coming); coming = null; }
   mark();
   $("#empty").hidden = show.length > 0;
   $("#empty").classList.toggle("first", !tasks.length);
@@ -212,10 +229,9 @@ function drawList() {
     put($("small", b), n ? String(n) : "");
     b.setAttribute("aria-current", b.dataset.view === view);
   }
-  put($("#heading"), t(view));
   $("#clear").hidden = view !== "finished" || !show.length;
-  const moving = tasks.some((x) => ["waiting", "running"].includes(x.status) && !planned(x)), stopped = tasks.some((x) => ["paused", "error"].includes(x.status));
-  $("#all-toggle").hidden = view === "finished" || !(moving || stopped) || tasks.filter((x) => x.status !== "finished").length < 2;
+  const moving = tasks.some((x) => ["waiting", "running"].includes(x.status) && !planned(x));
+  $("#all-toggle").hidden = view === "finished" || !(moving || tasks.some(stopped)) || tasks.filter((x) => x.status !== "finished").length < 2;
   $("#all-toggle").dataset.action = moving ? "pause" : "resume";
   put($("#all-toggle"), t(moving ? "pause_all" : "resume_all"));
 }
@@ -223,19 +239,141 @@ function drawList() {
 function mark() {
   const one = rows.has(chosen) ? chosen : $("#list li")?.dataset.id;
   for (const [key, li] of rows) {
-    li.setAttribute("aria-selected", key === chosen);
+    li.setAttribute("aria-selected", picked.has(key));
     li.tabIndex = key === one ? 0 : -1;
     for (const b of $$("button", li)) b.tabIndex = li.tabIndex;
   }
+  const all = pickedTasks(), can = resumable(all);
+  $("#list").classList.toggle("many", several());
+  $("header").classList.toggle("many", several());
+  put($("#heading"), several() ? t("chosen", { n: all.length }) : t(view));
+  $("#pick-resume").hidden = !can.length;
+  put($("#pick-resume"), t(can.length && planned(can[0]) ? "start_now" : "resume"));
+  $("#pick-pause").hidden = !all.some(pausable);
 }
+
+/* ---------- which ones are chosen ---------- */
+/* `chosen` has the keyboard, `picked` are all that are marked; with Shift everything from `anchor` on. `picking`: the marks
+   were set at the left edge of the rows, so they are shown for a single one as well. */
+let chosen = null, picked = new Set(), anchor = null, picking = false, coming = null;     // coming: to be chosen as soon as it is in the list
+const several = () => picking || picked.size > 1;
+const pickedTasks = () => visible().filter((x) => picked.has(x.id));
+const pausable = (x) => ["waiting", "running"].includes(x.status);
+/* What was planned for later only begins now when nothing else is meant. */
+const resumable = (all) => all.some(stopped) ? all.filter(stopped) : all.filter(planned);
+const ids = (all) => all.map((x) => x.id);
 function choose(id, focus) {
-  chosen = id;
+  chosen = anchor = id;
+  picked = new Set(id ? [id] : []);
+  picking = false;
   mark();
-  if (focus) {
-    const li = rows.get(id), box = $(".list");
-    li?.focus({ preventScroll: true });
-    if (li) box.scrollTop = Math.min(li.offsetTop - 8, Math.max(box.scrollTop, li.offsetTop + li.offsetHeight + 8 - box.clientHeight));
-  }
+  if (focus) goTo(id);
+}
+function bringIn(id) {
+  const li = rows.get(id), box = $(".list");
+  if (li) box.scrollTop = Math.min(li.offsetTop - 8, Math.max(box.scrollTop, li.offsetTop + li.offsetHeight + 8 - box.clientHeight));
+}
+function goTo(id) { chosen = id; mark(); rows.get(id)?.focus({ preventScroll: true }); bringIn(id); }
+function toggle(id, atEdge) {
+  if (atEdge && !several()) { picked = new Set([id]); picking = true; }
+  else if (!picked.delete(id)) picked.add(id);
+  if (!picked.size) picking = false;
+  chosen = anchor = id;
+  mark();
+}
+function pickTo(id) {
+  const all = ids(visible()), a = Math.max(0, all.indexOf(anchor)), b = all.indexOf(id);
+  picked = new Set(all.slice(Math.min(a, b), Math.max(a, b) + 1));
+  anchor = all[a]; chosen = id;
+  mark();
+}
+function pickAll() {
+  const all = ids(visible());
+  if (!all.length) return;
+  picked = new Set(all); picking = true;
+  if (!picked.has(chosen)) chosen = anchor = all[0];
+  mark();
+}
+$("#pick-resume").onclick = () => api.resume(ids(resumable(pickedTasks())));
+$("#pick-pause").onclick = () => api.pause(ids(pickedTasks().filter(pausable)));
+$("#pick-remove").onclick = () => takeOff(pickedTasks());
+$("#pick-end").onclick = () => choose(null);
+$("#pick-more").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(pickedTasks(), r.right, r.bottom + 4, true); };
+
+/* ---------- their order ---------- */
+/* Unfinished downloads begin in the order of the list, and can be dragged to another place in it. */
+let held = null, putDown = false;                         // held: what is being dragged
+const unfinished = () => visible().filter((x) => x.status !== "finished");
+function moveTo(some, other, after) {
+  const mine = new Set(ids(tasks.filter((x) => some.includes(x.id) && x.status !== "finished")));       // one may have finished on the way
+  const moved = tasks.filter((x) => mine.has(x.id)), rest = tasks.filter((x) => !mine.has(x.id));
+  const at = rest.findIndex((x) => x.id === other);
+  if (at < 0) return;
+  rest.splice(at + (after ? 1 : 0), 0, ...moved);
+  tasks = rest;
+  drawList();
+  api.move(some, other, after);
+}
+/* One step up or down. */
+function shift(step) {
+  const all = unfinished(), mine = all.filter((x) => picked.has(x.id)), rest = all.filter((x) => !picked.has(x.id));
+  if (!mine.length || !rest.length) return;
+  const edge = all.indexOf(step < 0 ? mine[0] : mine.at(-1)), other = step < 0 ? all.slice(0, edge).at(-1) : all[edge + 1];
+  if (other) moveTo(ids(mine), other.id, step > 0); else moveTo(ids(mine), (step < 0 ? rest[0] : rest.at(-1)).id, step > 0);
+  bringIn(chosen);
+}
+$("#list").onpointerdown = (e) => {
+  const li = e.target.closest("li"), x = li && byId(li.dataset.id);
+  if (!x || e.button || e.pointerType === "touch" || e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest("button") || x.status === "finished") return;
+  const from = [e.clientX, e.clientY];
+  const follow = (m) => {
+    if (!held && Math.hypot(m.clientX - from[0], m.clientY - from[1]) > 6 && !lift(x)) end();
+    if (held) { held.x = m.clientX; held.y = m.clientY; hover(); }
+  };
+  const end = () => { removeEventListener("pointermove", follow); removeEventListener("pointerup", drop); removeEventListener("pointercancel", cancel); removeEventListener("blur", cancel); };
+  const drop = () => { end(); if (held) letGo(true); };
+  const cancel = () => { end(); if (held) letGo(false); };
+  addEventListener("pointermove", follow); addEventListener("pointerup", drop); addEventListener("pointercancel", cancel); addEventListener("blur", cancel);
+};
+function lift(x) {
+  if (!byId(x.id) || !rows.has(x.id)) return false;
+  if (!picked.has(x.id)) choose(x.id);
+  const mine = unfinished().filter((y) => picked.has(y.id)), card = $("#held");
+  if (mine.length === unfinished().length) return false;       // nothing to pass
+  card.innerHTML = `<span class="tile">${icon(x.category)}</span><p class="title"></p>${mine.length > 1 ? `<b>${mine.length}</b>` : ""}`;
+  $("p", card).textContent = x.title;
+  card.hidden = $("#gap").hidden = false;
+  for (const y of mine) rows.get(y.id)?.classList.add("lifted");
+  held = { ids: ids(mine), all: ids(unfinished()).map((id) => rows.get(id)), at: 0, x: 0, y: 0 };
+  requestAnimationFrame(roll);
+  return true;
+}
+function hover() {
+  const card = $("#held"), box = $(".list"), top = box.getBoundingClientRect().top, all = held.all;
+  card.style.left = Math.min(held.x + 12, innerWidth - card.offsetWidth - 8) + "px";
+  card.style.top = Math.min(held.y - 12, innerHeight - card.offsetHeight - 8) + "px";
+  held.at = all.filter((li) => { const r = li.getBoundingClientRect(); return r.top + r.height / 2 < held.y; }).length;
+  const near = all[Math.min(held.at, all.length - 1)].getBoundingClientRect();
+  $("#gap").style.top = Math.max(2, (held.at < all.length ? near.top : near.bottom) - top + box.scrollTop) + "px";
+}
+/* The list moves on when something is held at its edge. */
+function roll() {
+  if (!held) return;
+  const box = $(".list"), r = box.getBoundingClientRect(), before = box.scrollTop;
+  const by = held.y < r.top + 36 ? held.y - r.top - 36 : held.y > r.bottom - 36 ? held.y - r.bottom + 36 : 0;
+  if (by) box.scrollTop += Math.max(-14, Math.min(14, by / 3));
+  if (box.scrollTop !== before) hover();
+  requestAnimationFrame(roll);
+}
+function letGo(here) {
+  const { ids: mine, all, at } = held, free = (li) => !mine.includes(li.dataset.id) && (byId(li.dataset.id)?.status || "finished") !== "finished";
+  held = null;
+  putDown = true;                                         // the click that follows means nothing
+  setTimeout(() => { putDown = false; });
+  $("#held").hidden = $("#gap").hidden = true;
+  for (const li of rows.values()) li.classList.remove("lifted");
+  const next = all.slice(at).find(free), last = all.slice(0, at).filter(free).at(-1);
+  if (here && (next || last)) moveTo(mine, (next || last).dataset.id, !next); else drawList();
 }
 
 /* Nothing is asked while the window is in the background or minimized. The moment it is seen again, everything is. */
@@ -245,7 +383,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) seen
 window.mayRest = () => !$("#new").open;                 // PinDown wants to let this page go: what was typed must stay
 async function poll() {
   const s = await api.state(rev);
-  if (s.tasks) { tasks = s.tasks; rev = s.rev; }
+  if (s.tasks) { tasks = inOrder(s.tasks); rev = s.rev; }
   live = s.live;
   if (now.test?.stage === "testing" && s.test?.stage !== "testing") {
     if (s.test?.result) tested = s.test.result;
@@ -286,26 +424,28 @@ function toast(message, button, seconds = 4) {
   e.classList.add("on");
   toastTimer = setTimeout(() => { e.classList.remove("on"); toastTimer = setTimeout(() => e.hidePopover?.(), 400); }, seconds * 1000);
 }
-/* Unfinished downloads are only gone for good after a while. */
+/* They are only gone for good after a while. */
 let taken = [], takenTimer = 0;
-async function takeOff(x) {
-  const list = visible(), i = list.indexOf(x), next = list[i + 1] || list[i - 1], here = rows.get(x.id)?.contains(document.activeElement) || document.activeElement === document.body;
-  if (chosen === x.id) { if (next) choose(next.id, here); else chosen = null; }          // the keyboard goes on from there
-  tasks = tasks.filter((y) => y !== x);
+async function takeOff(all) {
+  if (!all.length) return;
+  const gone = new Set(ids(all)), list = visible(), last = list.findLastIndex((x) => gone.has(x.id)), next = list.slice(last + 1)[0] || list.slice(0, Math.max(last, 0)).findLast((x) => !gone.has(x.id));
+  const here = $("#list").contains(document.activeElement) || document.activeElement === document.body || $("header").classList.contains("many");
+  if (gone.has(chosen) || several()) { if (next) choose(next.id, here); else choose(null); }          // the keyboard goes on from there
+  tasks = tasks.filter((x) => !gone.has(x.id));
   drawList();
-  if (!await api.remove(x.id)) return;
-  taken.push(x);
+  if (!await api.remove([...gone])) return;
+  taken.push(...all);
   clearTimeout(takenTimer);
   takenTimer = setTimeout(() => { taken = []; }, 10000);
-  toast(taken.length > 1 ? t("removed_many", { n: taken.length }) : t("removed", { name: x.title.length > 32 ? x.title.slice(0, 30) + "…" : x.title }), { text: t("undo"), press: putBack }, 10);
+  toast(taken.length > 1 ? t("removed_many", { n: taken.length }) : t("removed", { name: all[0].title.length > 32 ? all[0].title.slice(0, 30) + "…" : all[0].title }), { text: t("undo"), press: putBack }, 10);
 }
 async function putBack() {
   const back = taken.splice(0);
   clearTimeout(takenTimer);
   if (!back.length) return;
   $("#toast").classList.remove("on");
-  for (const x of back) await api.undo(x.id);
-  choose(back.at(-1).id);
+  coming = back.at(-1).id;
+  await api.undo(ids(back));
 }
 async function act(promise) {
   const r = await promise;
@@ -313,45 +453,87 @@ async function act(promise) {
 }
 function mainAction(x) {
   if (x.status === "finished") act(api.show_file(x.id));
-  else if (["paused", "error"].includes(x.status) || planned(x)) api.resume(x.id);
+  else if (stopped(x) || planned(x)) api.resume(x.id);
   else api.pause(x.id);
 }
 function openItem(x) { if (x.status === "finished") act(x.names.length > 1 ? api.show_file(x.id) : api.open_file(x.id)); else details(x); }
 
 $("#list").onclick = (e) => {
   const li = e.target.closest("li"), x = li && byId(li.dataset.id);
-  if (!x) return;
-  choose(x.id);
-  if (e.target.closest(".main")) mainAction(x);
-  else if (e.target.closest(".more")) { const r = e.target.closest(".more").getBoundingClientRect(); openMenu(x, r.right, r.bottom + 4, true); }
+  if (!x || putDown) return;
+  const button = e.target.closest("button"), more = e.target.closest(".more");
+  if (button) {
+    if (!(several() && picked.has(x.id))) choose(x.id);
+    if (!more) mainAction(x);
+    else { const r = more.getBoundingClientRect(); openMenu(pickedTasks(), r.right, r.bottom + 4, true); }
+  } else if (e.shiftKey) pickTo(x.id);
+  else if (e.ctrlKey || e.metaKey) toggle(x.id);
+  else if (e.target.closest(".tile")) toggle(x.id, true);
+  else choose(x.id);
 };
-$("#list").ondblclick = (e) => { const li = e.target.closest("li"); if (li && !e.target.closest("button")) openItem(byId(li.dataset.id)); };
-$("#list").oncontextmenu = (e) => { e.preventDefault(); const li = e.target.closest("li"); if (li) { choose(li.dataset.id); openMenu(byId(li.dataset.id), e.clientX, e.clientY); } };
-$(".list").onclick = (e) => { if (e.target === $(".list") || e.target === $("#list")) choose(null); };
+$("#list").ondblclick = (e) => { const li = e.target.closest("li"); if (li && !e.target.closest("button, .tile") && !several() && !(e.ctrlKey || e.metaKey || e.shiftKey)) openItem(byId(li.dataset.id)); };
+$("#list").oncontextmenu = (e) => {
+  e.preventDefault();
+  const li = e.target.closest("li");
+  if (!li || held) return;
+  if (!picked.has(li.dataset.id)) choose(li.dataset.id);
+  openMenu(pickedTasks(), e.clientX, e.clientY);
+};
+$(".list").onclick = (e) => { if (!putDown && e.target === $(".list") || !putDown && e.target === $("#list")) choose(null); };
 
 /* ---------- menu ---------- */
-function openMenu(x, left, top, alignRight) {
-  const finished = x.status === "finished", stopped = ["paused", "error"].includes(x.status), items = [];
+/* Each entry: its words, what it does, and perhaps {danger, text, value, more, on}. null: a line. */
+function openMenu(all, left, top, alignRight) {
+  const items = all.length > 1 ? forSeveral(all) : forOne(all[0]), waits = all.filter((x) => x.status !== "finished");
+  const at = items.findIndex((it) => it && ["pause", "resume", "start_now"].includes(it[0])) + 1, more = [];
+  if (waits.length && waits.every((x) => x.status !== "running") && ids(tasks.slice(0, waits.length)).some((id) => !waits.some((x) => x.id === id))) more.push(["first", () => { bringIn(tasks[0].id); api.first(ids(waits)); }]);
+  if (waits.length) {
+    const own = new Set(waits.map((x) => x.limit)), rate = own.size === 1 ? waits[0].limit : null;
+    more.push(["limit", () => showMenu(LIMITS.map((v) => ["", () => setLimit(waits, v), { text: limitText(v), on: v === rate }]), left, top, alignRight), { value: rate && rate !== "0" ? limitText(rate) : "", more: true }]);
+  }
+  items.splice(at, 0, ...more);
+  if (at === 0 && more.length) items.splice(more.length, 0, null);
+  showMenu(items, left, top, alignRight);
+}
+const LIMITS = ["0", "0.5", "1", "2", "5", "10", "20", "50"];
+const limitText = (v) => v === "0" ? t("unlimited") : v + " MB/s";
+function setLimit(all, v) { for (const x of all) x.limit = v; api.limit(ids(all), v); }
+function forSeveral(all) {
+  const can = resumable(all), items = [];
+  if (can.length) items.push([planned(can[0]) ? "start_now" : "resume", () => api.resume(ids(can))]);
+  if (all.some(pausable)) items.push(["pause", () => api.pause(ids(all.filter(pausable)))]);
+  items.push(null, [all.every((x) => x.status === "finished") ? "remove" : "remove_unfinished", () => takeOff(all)]);
+  return items[0] ? items : items.slice(1);
+}
+function forOne(x) {
+  const finished = x.status === "finished", halted = stopped(x), items = [];
   if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
-  else items.push(stopped ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
+  else items.push(halted ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
   if (finished) items.push(sendItem(x));
   items.push(["details", () => details(x)]);
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
   if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
-  if (stopped && x.page) items.push(["open_page", () => api.open_page(x.id)]);
-  if (stopped) items.push(["new_link", () => openNew("", x)]);
+  if (halted && x.page) items.push(["open_page", () => api.open_page(x.id)]);
+  if (halted) items.push(["new_link", () => openNew("", x)]);
   if (finished && x.link) items.push(["again", () => openNew(x.link)]);
-  items.push(null, [finished ? "remove" : "remove_unfinished", () => takeOff(x)]);
-  if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), true]);
+  items.push(null, [finished ? "remove" : "remove_unfinished", () => takeOff([x])]);
+  if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), { danger: true }]);
+  return items;
+}
+function showMenu(items, left, top, alignRight) {
   const menu = $("#menu");
   menu.replaceChildren(...items.map((it) => {
     if (!it) return document.createElement("hr");
     const b = document.createElement("button");
     b.setAttribute("role", "menuitem");
-    b.textContent = it[3] || t(it[0]);
-    if (it[2]) b.className = "danger";
+    const { danger, text: words, value, more, on } = it[2] || {};
+    b.textContent = words || t(it[0]);
+    if (danger) b.className = "danger";
+    if (on !== undefined) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", on); }
+    if (value) { const small = document.createElement("small"); small.textContent = value; b.append(small); }
+    if (more || on) b.insertAdjacentHTML("beforeend", icon(more ? "next" : "check"));
     b.onclick = () => { closeMenu(); it[1](); };
     return b;
   }));
@@ -359,7 +541,7 @@ function openMenu(x, left, top, alignRight) {
   const { offsetWidth: w, offsetHeight: h } = menu;
   menu.style.left = Math.max(8, Math.min(alignRight ? left - w : left, innerWidth - w - 8)) + "px";
   menu.style.top = (top + h + 8 > innerHeight ? Math.max(8, top - h - (alignRight ? 40 : 0)) : top) + "px";
-  $("button", menu).focus();
+  ($("[aria-checked=true]", menu) || $("button", menu)).focus();
 }
 function closeMenu() { $("#menu").hidden = true; }
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#menu")) closeMenu(); }, true);
@@ -385,7 +567,11 @@ function details(x) {
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
   const facts = [["state", line(x)], ["save_to", x.folder], x.link && ["link_label", x.link],
-    took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)]];
+    took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)],
+    (l?.saved || x.saved && x.status === "finished") && ["helpers", t("saved_short", { t: gained(l?.saved || x.saved) })]];
+  $("#own-limit").hidden = x.status === "finished";
+  $("#own-limit select").replaceChildren(...LIMITS.map((v) => new Option(limitText(v), v, false, v === x.limit)));
+  $("#own-limit select").onchange = (e) => setLimit([x], e.target.value);
   $("#details dl").replaceChildren(...facts.filter(Boolean).flatMap(([k, v]) => {
     const a = document.createElement("dt"), b = document.createElement("dd");
     a.textContent = t(k); b.textContent = v;
@@ -431,7 +617,7 @@ function added(r) {
   if (r.error) { toast(problem(r.error)); return; }
   if (!["all", "active"].includes(view)) view = "all";
   $("#search").value = "";
-  chosen = r.id;
+  coming = r.id;
   rev = 0;
 }
 
@@ -677,7 +863,8 @@ function translate() {
   for (const e of $$("[data-hint]")) { e.placeholder = t(e.dataset.hint); e.setAttribute("aria-label", e.placeholder); }
   for (const b of $$("nav button")) { put($("span", b), t(b.dataset.view)); b.title = t(b.dataset.view); }
   for (const o of $$("#category option")) o.textContent = t(o.value);
-  for (const o of $$("#limit option")) o.textContent = o.value === "0" ? t("unlimited") : o.value + " MB/s";
+  for (const o of $$("#limit option")) o.textContent = limitText(o.value);
+  for (const e of $$("#list .tile")) e.title = t("select");
   $("#folder").textContent = settings.folder;
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
   drawProxy();
@@ -765,15 +952,16 @@ window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").valu
 window.askToQuit = () => { if (!$("#quit").open) $("#quit").showModal(); };
 $("#quit-now").onclick = () => api.quit();
 
-$("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; $(".list").scrollTop = 0; drawList(); } };
+$("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; picking = false; if (picked.size > 1) choose(chosen); $(".list").scrollTop = 0; drawList(); } };
 $("#search").oninput = drawList;
-$("#clear").onclick = () => api.clear_finished();
+$("#clear").onclick = () => takeOff(tasks.filter((x) => x.status === "finished"));
 $("#all-toggle").onclick = (e) => e.target.dataset.action === "pause" ? api.pause(null) : api.resume(null);
-$("#test").onclick = () => now.test?.stage === "testing" ? api.stop_test() : api.test();
+$("#test").onclick = () => { if (now.test?.stage === "testing") api.stop_test(); else if (tested) { tested = null; drawSpeed(); } else api.test(); };
 
 /* ---------- keyboard, drag and drop ---------- */
 addEventListener("keydown", (e) => {
-  const key = e.key.toLowerCase(), menu = $("#menu");
+  const key = e.key.toLowerCase(), menu = $("#menu"), ctrl = e.ctrlKey || e.metaKey;
+  if (held) { if (key === "escape") letGo(false); e.preventDefault(); return; }
   if (!menu.hidden) {
     const all = $$("button", menu), i = all.indexOf(document.activeElement);
     if (key === "escape") closeMenu();
@@ -794,14 +982,23 @@ addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && key === "f") { e.preventDefault(); $("#search").focus(); return; }
   if (e.target.closest("input")) return;
   if ((e.ctrlKey || e.metaKey) && key === "v") { e.preventDefault(); openNew(); $("#paste").click(); return; }
+  if (ctrl && key === "a") { e.preventDefault(); pickAll(); return; }
+  if (key === "escape" && several()) { choose(chosen); return; }
   const list = visible(), i = list.findIndex((x) => x.id === chosen), x = list[i];
-  if (key === "arrowdown" || key === "arrowup") {
-    const next = list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + (key === "arrowdown" ? 1 : -1)))];
-    if (next) choose(next.id, true);
+  if (["arrowdown", "arrowup", "home", "end"].includes(key)) {
     e.preventDefault();
+    if (e.altKey) { if (key.startsWith("arrow")) shift(key === "arrowdown" ? 1 : -1); return; }
+    const next = key === "home" ? list[0] : key === "end" ? list.at(-1) : list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + (key === "arrowdown" ? 1 : -1)))];
+    if (!next) return;
+    if (e.shiftKey) { pickTo(next.id); goTo(next.id); }
+    else if (ctrl) { if (!several()) picking = picked.size > 0; goTo(next.id); }          // only the keyboard moves on
+    else choose(next.id, true);
   } else if (x && !e.target.closest("button")) {
-    if (key === "enter") openItem(x);
-    else if (key === "delete") { if (!e.repeat) takeOff(x); }
+    const all = pickedTasks(), can = resumable(all);
+    if (key === " " && ctrl) toggle(x.id);
+    else if (key === "enter" && !several()) openItem(x);
+    else if (key === "delete" || key === "backspace" && e.metaKey) { if (!e.repeat) takeOff(all.length ? all : [x]); }
+    else if (key === " " && several()) { if (all.some((y) => pausable(y) && !planned(y))) api.pause(ids(all.filter(pausable))); else api.resume(ids(can)); }
     else if (key === " " && x.status !== "finished") mainAction(x);
     else return;
     e.preventDefault();
@@ -842,7 +1039,7 @@ whenReady(async () => {
   lang = settings.language;
   $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
   $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
-  $("#limit").replaceChildren(...["0", "0.5", "1", "2", "5", "10", "20", "50"].map((v) => new Option("", v, false, v === settings.limit)));
+  $("#limit").replaceChildren(...LIMITS.map((v) => new Option("", v, false, v === settings.limit)));
   $("#start-time").replaceChildren(...Array.from({ length: 48 }, (_, i) => { const v = `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`; return new Option(v, v, false, v === "01:00"); }));
   $("#zoom").replaceChildren(...["0.8", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2"].map((v) => new Option(Math.round(v * 100) + "%", v, false, v === settings.zoom)));
   $(`[name=look][value=${settings.look}]`).checked = true;

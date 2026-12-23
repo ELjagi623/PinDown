@@ -190,12 +190,29 @@ class UndoTests(M.ManagerTests):
         self.m.close()
         self.assertEqual(self.files(), [])
 
-    def test_a_finished_one_needs_no_undo(self):
+    def test_a_finished_one_comes_back_and_its_file_stays(self):
         id = self.add()
         t = self.until(id, "finished")
-        self.assertFalse(self.m.remove(id, 30))
-        time.sleep(0.3)
+        self.assertTrue(self.m.remove(id, 0.5))
+        self.m.undo(id)
+        self.assertEqual(self.m._task(id)["status"], "finished")
+        self.assertTrue(self.m.remove(id, 0.2))
+        self.assertNotEqual(self.add(), id, "downloaded again, not put back")
+        time.sleep(0.6)
+        self.assertEqual(self.m.removed, {})
         self.assertTrue(os.path.exists(t["paths"][0]))
+
+    def test_many_at_once_return_to_their_places(self):
+        self.settings["at_once"] = "0"
+        ids = [self.add(f"/file.bin?{i}") for i in range(6)]
+        self.m.move(ids[4], ids[1])
+        before = [t["id"] for t in self.m.tasks]
+        self.assertTrue(self.m.remove([ids[1], ids[4]], 30))
+        self.assertTrue(self.m.remove([ids[2], ids[5]], 30))
+        self.assertEqual([t["id"] for t in reversed(self.m.tasks)], [ids[0], ids[3]])
+        self.m.undo([ids[5], ids[1], ids[2], ids[4]])
+        self.assertEqual([t["id"] for t in self.m.tasks], before)
+        self.assertFalse(self.m.remove(["nobody"], 30))
 
 
 for _name in [n for n in dir(M.ManagerTests) if n.startswith("test_")]:
