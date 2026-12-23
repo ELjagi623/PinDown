@@ -94,6 +94,23 @@ def ball_hide():
         _parts[0].Hide()
 
 
+def dark(on):
+    """The ball and its menu suit the look of the program. `on`: is it dark?"""
+    if WINDOWS:
+        try:                            # what Windows' own programs use for their menus; it has no name, only numbers
+            theme = ctypes.WinDLL("uxtheme")
+            if sys.getwindowsversion().build >= 18362:
+                theme[135](2 if on else 3)
+                theme[136]()
+        except (AttributeError, OSError):
+            pass
+    try:
+        if _native():
+            _parts[0].Dark = bool(on)
+    except Exception:                   # an older DLL
+        pass
+
+
 def ball_place(place):
     """Put the ball where the user left it: the setting `ball_place`, "x,y" or ""."""
     try:
