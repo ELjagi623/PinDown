@@ -115,7 +115,8 @@ class Manager:
                 if not (media and streams and e.key == "web_page"):
                     raise
                 sub, files = streams.look_up(link, visitor, name)
-        if name and not sub and len(files) == 1 and not core.is_hf(link) and not getattr(files[0], "torrent", ""):       # the browser often knows better
+        # The browser often knows the name better, but not that of what is in a torrent.
+        if name and not sub and len(files) == 1 and not core.is_hf(link) and not getattr(files[0], "torrent", ""):
             f = files[0]                    # a stream ends as a video, whatever the page calls its list
             f.path = streams._name(link, name) + os.path.splitext(f.path)[1] if getattr(f, "stream", False) else \
                 os.path.basename(core.safe_path(name))

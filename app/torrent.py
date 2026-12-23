@@ -71,9 +71,9 @@ def available():
 class _User:
     """What a session hears about one torrent."""
 
-    def __init__(self, handle):
-        self.handle = handle
-        self.alone, self.gap, self.next = True, 8, 0.0      # has no peers, so the DHT is asked again; how soon and when
+    def __init__(self, handle, peers):
+        self.handle, self.peers = handle, peers # addresses that worked, to try them again
+        self.alone, self.gap, self.next = True, 8, 0.0      # has no peers, so we ask again; how soon and when
         self.resume = None                      # the newest notes about what has arrived
         self.asked = self.answered = 0          # how often they were asked for, and came
         self.flushed = threading.Event()        # its files are closed
@@ -109,8 +109,9 @@ class _Session:
 
     def add(self, params):
         with self.lock:
+            peers = list(params.peers)[:50]
             handle = self.lib.add_torrent(params)
-            user = self.users[hash(handle)] = _User(handle)
+            user = self.users[hash(handle)] = _User(handle, peers)
         return handle, user
 
     def leave(self, handle):
@@ -161,11 +162,18 @@ class _Session:
         self.lib = None                                 # says goodbye to the trackers
 
     def _ask_again(self, now):
-        """libtorrent asks the DHT once and then every 15 minutes. At the first time we may not know anybody there yet."""
+        """libtorrent asks the DHT once and then every 15 minutes, and drops peers that failed three times. That is not
+        enough at the first start, when we know nobody in the DHT yet, and after the network was gone for a while."""
         for user in self.users.values():
-            if self.nodes >= 8 and user.alone and now > user.next:
-                user.next, user.gap = now + user.gap, min(user.gap * 1.5, 900)
-                user.handle.force_dht_announce()
+            if not user.alone:
+                user.gap, user.next = 8, now + 8
+            elif now > user.next and (self.nodes >= 8 or not self.dht or user.gap > 30):
+                user.next, user.gap = now + user.gap, min(user.gap * 1.5, 120)
+                if self.dht:
+                    user.handle.force_dht_announce()
+                user.handle.force_reannounce()
+                for peer in user.peers:
+                    user.handle.connect_peer(peer, _lt.peer_info.tracker)       # only then it gets another chance
 
     def why(self, user, status):
         """The reason why nothing comes."""
@@ -185,7 +193,7 @@ def _join(params):
     lt = _library()
     params.flags = (params.flags | lt.torrent_flags.duplicate_is_error) & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused
     with _pool:
-        for session in _sessions:
+        for session in [s for s in _sessions if not s.over.is_set()]:
             try:
                 return session, *session.add(params)
             except RuntimeError as e:
@@ -389,6 +397,11 @@ def _read(link, visitor):
     return data
 
 
+def _reachable(handle):
+    """The peers that we called, so that we know their address."""
+    return [p.ip for p in handle.get_peer_info() if p.flags & _lt.peer_info.local_connection and ":" not in p.ip[0]]
+
+
 def _ask(link, params, patience):
     """Ask those who have a torrent what is in it."""
     params.save_path = core.HOME                # nothing is written
@@ -405,7 +418,7 @@ def _ask(link, params, patience):
                 raise UserError("torrent_nobody" if why == "torrent_busy" else why)
             over.wait(0.1)
         params.ti = handle.torrent_file()
-        params.peers = params.peers + [p.ip for p in handle.get_peer_info() if ":" not in p.ip[0]]      # they answer at once
+        params.peers = params.peers + _reachable(handle)        # they answer at once
         return params
     finally:
         _asking.pop(link, None)
@@ -468,7 +481,7 @@ class TorrentDownload:
     # ---- main thread
 
     def _at(self, name):
-        return os.path.join(self.work, str(name))
+        return _long(os.path.join(self.work, str(name)))
 
     def _run(self):
         core._keep_awake(True)
@@ -478,7 +491,7 @@ class TorrentDownload:
             os.makedirs(_long(self.work), exist_ok=True)
             if core.WINDOWS:
                 ctypes.windll.kernel32.SetFileAttributesW(ctypes.c_wchar_p(self.work), 2)       # hidden
-            guard = core._lock(self._at("lock"))
+            guard = self._guard()
             if new:
                 _write(self._at("made"), b"")
             if os.path.exists(self._at("moving")) or self._fetch():
@@ -502,6 +515,17 @@ class TorrentDownload:
                 _clear(self.work)
                 _forget(self.source.hash)
             core._keep_awake(False)
+
+    def _guard(self):
+        """Nobody else may work in the folder. Windows needs a moment to let go of what a crashed program held."""
+        end = time.time() + 3
+        while True:
+            try:
+                return core._lock(self._at("lock"))
+            except UserError:
+                if time.time() > end:
+                    raise
+                time.sleep(0.1)
 
     def _params(self):
         """What to fetch, and what is there from an earlier try."""
@@ -537,7 +561,7 @@ class TorrentDownload:
         with self.lock:
             self.handle = handle
             handle.set_download_limit(self.limit)
-        moved, saved, checking, complete, room, flushing = time.time(), time.time(), True, False, False, False
+        moved, saved, checking, complete, room, flushing, known = time.time(), time.time(), True, False, False, False, 0
         try:
             while not self.halt.wait(TICK):
                 if user.trouble:
@@ -552,6 +576,9 @@ class TorrentDownload:
                     self.done, self.received, self.sent = done, s.total_payload_download, s.total_payload_upload
                     self.peers, self.seeds = s.num_peers, s.num_seeds
                 user.alone = not s.num_peers
+                if s.num_peers and now > known:
+                    known = now + 10
+                    user.peers = _reachable(handle)[:50] or user.peers
                 if checking:
                     continue
                 if not room:
@@ -630,7 +657,7 @@ class TorrentDownload:
                 targets.append(target)
             _write(self._at("moving"), json.dumps({e.remote.index: t for e, t in zip(self.entries, targets)}).encode())
         for e, target in zip(self.entries, targets):
-            here, there = _long(self._at(e.remote.index)), _long(target)
+            here, there = self._at(e.remote.index), _long(target)
             os.makedirs(os.path.dirname(there), exist_ok=True)
             if os.path.exists(here):
                 core._sparse(here, False)

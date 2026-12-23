@@ -19,5 +19,5 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($four), prodvers=($four)), kids=[
   VarFileInfo([VarStruct('Translation', [1033, 1200])])])
 "@ | Set-Content "$Work\version.txt" -Encoding utf8
 & $python -m PyInstaller --noconfirm --clean --windowed --log-level ERROR --name PinDown --icon app\ui\icon.ico --distpath $Dist --workpath $Work --version-file "$Work\version.txt" `
-  --add-data "app\ui;app\ui" --add-data "app\strings.json;app" --add-data "extension;app\extension" @native --exclude-module PIL --exclude-module tkinter pindown.py
+  --add-data "app\ui;app\ui" --add-data "app\strings.json;app" --add-data "app\libtorrent-license.txt;app" --add-data "extension;app\extension" @native --exclude-module PIL --exclude-module tkinter pindown.py
 exit $LASTEXITCODE

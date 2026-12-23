@@ -13,7 +13,7 @@ for s in 16 32 128 256; do
 done
 iconutil -c icns build/icon.iconset -o build/icon.icns
 .venv/bin/python -m PyInstaller --noconfirm --clean --windowed --log-level ERROR --name PinDown --icon build/icon.icns \
-  --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "extension:app/extension" \
+  --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "app/libtorrent-license.txt:app" --add-data "extension:app/extension" \
   --exclude-module PIL --exclude-module tkinter pindown.py
 app=dist/PinDown.app
 dmg="dist/PinDown-$version-mac-apple-silicon.dmg"

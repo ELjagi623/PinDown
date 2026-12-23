@@ -34,6 +34,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
+- **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Uploading is limited during the download and stops when it is complete.
 - **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
 - **Everyday tools**: clipboard detection, sorting by file type, ZIP extraction, a floating speed indicator, and sleep or shutdown when all downloads are complete.
 - **Automatic updates** for the Windows program, the Android app and the browser extension. On a Mac, PinDown opens the download page.
@@ -110,6 +111,7 @@ The command line needs only Python 3.10 or later and curl, which makes it suitab
 python pindown.py LINK -o FOLDER                      # download
 python pindown.py LINK --list                         # list files and sizes
 python pindown.py LINK --include "*Q4_K_M*.gguf"      # download selected files only
+python pindown.py "magnet:?xt=..." -o FOLDER          # magnet links and .torrent files work as well
 ```
 
 Computers that were paired in the PinDown window assist here as well. Run the same command again to resume. The exit code is `0` only when every file is complete.
@@ -129,7 +131,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |
 
-Torrents, magnet links and cloud drive pages are not supported. If a server does not support partial downloads, only the computer is used.
+Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downloads use this computer only and need macOS 15 or later on a Mac. If a server does not support partial downloads, only the computer is used.
 
 ## Privacy
 
@@ -140,6 +142,7 @@ Torrents, magnet links and cloud drive pages are not supported. If a server does
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
 - A computer that assists fetches only addresses on the internet, never devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
+- During a BitTorrent download, the other participants can see the public IP address of this computer, as with any BitTorrent program.
 - Update checks request a public file from GitHub and can be turned off in Settings.
 
 ## Building from source
@@ -162,4 +165,4 @@ Versions up to 1.2.0 were released under the MIT License. The bundled fonts rema
 
 ## Acknowledgements
 
-PinDown uses [pywebview](https://pywebview.flowrl.com), [Inter](https://github.com/rsms/inter) and [Source Han Sans](https://github.com/adobe-fonts/source-han-sans).
+PinDown uses [pywebview](https://pywebview.flowrl.com), [libtorrent](https://libtorrent.org), [Inter](https://github.com/rsms/inter) and [Source Han Sans](https://github.com/adobe-fonts/source-han-sans).

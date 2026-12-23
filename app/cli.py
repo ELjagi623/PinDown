@@ -87,8 +87,8 @@ def run(files, folder, mode):
                 shown = time.time()
                 pct = f"{100 * s['done'] / s['total']:.1f}%" if s["total"] else size(s["done"])
                 eta = (f", {left / 60:.0f} min left" if left >= 90 else f", {left:.0f} s left") if left else ""
-                who = f", {s['peers']} peers" if "peers" in s else "" if mode == "off" else f", other devices {phone / 1e6:.1f}" if s["phones"] else \
-                    ", other devices: " + TEXT.get(s["note"], "").lower()
+                who = f", {s['peers']} peers" if "peers" in s else "" if mode == "off" else \
+                    f", other devices {phone / 1e6:.1f}" if s["phones"] else ", other devices: " + TEXT.get(s["note"], "").lower()
                 print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
     except KeyboardInterrupt:
         job.stop()

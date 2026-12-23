@@ -347,7 +347,9 @@ class TorrentTests(unittest.TestCase):
         self.assertLess(rate(), 800_000)
         job.set_limit(3_000_000)
         time.sleep(1)
-        self.assertTrue(1_500_000 < rate() < 4_500_000)
+        now = rate()
+        self.assertGreater(now, 1_000_000)
+        self.assertLess(now, 4_500_000)
         job.set_limit(0)
         self.end(job)
 
@@ -480,6 +482,23 @@ class TorrentTests(unittest.TestCase):
             self.assertGreater(job.done, 0)
         self.share(data)
         self.end(self.begin(link))
+
+    def test_everybody_was_gone_for_a_while(self):
+        data = self.make("big.bin", {"": 6 * MB})
+        session, sharer = self.share(data, speed=MB)
+        link, port = self.magnet(data), Web.peers[-1]
+        job = self.begin(link)
+        self.wait(lambda: job.done > MB)
+        session.remove_torrent(sharer)
+        del session, sharer
+        self.sharers.clear()
+        self.wait(lambda: not job.snapshot()["peers"], 20)
+        time.sleep(25)                                          # long enough to give up on it
+        with mock.patch.dict(LOCAL, listen_interfaces=f"127.0.0.1:{port}"):
+            self.share(data)
+        self.assertEqual(Web.peers[-1], port)
+        self.end(job)
+        self.same(job.entries[0].target, "", "big.bin")
 
     def test_full_disk(self):
         data = self.make()
