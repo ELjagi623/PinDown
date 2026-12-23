@@ -30,6 +30,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Multi-device download**: several computers, Android phones, iPhones and iPads can take part in the same download. They join when a download is expected to take long and stay until it is finished.
 - **Pair once**: paired computers find each other again and help automatically. There is no fixed main device: the computer on which a download is started coordinates it.
 - **Runs in the background**: PinDown starts with the computer and waits in the system tray or menu bar.
+- **Cable and Wi-Fi together**: a computer connected in two ways, by network cable and Wi-Fi or with two Wi-Fi adapters, uses both for the same download.
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash. If the network is lost or requires sign-in, downloads wait and continue on their own.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
@@ -73,6 +74,14 @@ Select **Add a device** in the main window, or open **Settings > Devices > Add**
 From then on, each computer can download through the other whenever both are running PinDown. Windows Firewall may ask for permission the first time; select **Allow**. It is enough if one of the two computers can be reached. To stop sharing, turn off **Allow paired devices to download through this computer**, or remove the device.
 
 A computer never assists over a metered network, or when its battery is low.
+
+### Several network connections on one computer
+
+If a computer is connected by network cable and Wi-Fi at the same time, or has a second Wi-Fi adapter, the additional connection appears as a device of its own and needs no setup. This increases the speed on networks that limit each connection separately. Establish both connections in the system settings, and sign in on each of them if the network requires it.
+
+A connection takes part only if the system confirms that it is a physical network cable or Wi-Fi adapter on an unmetered network. The following never take part: phones connected by USB or Bluetooth, mobile broadband modems, VPNs, virtual machines, and adapters that cannot be identified. Hotspots of iPhones and Android phones are recognized by their network settings and excluded as well. PinDown cannot tell whether a router itself uses a mobile network; set such a connection as metered in the system settings to exclude it.
+
+While a VPN carries all traffic, or a proxy applies to the download, only the main connection is used. Files that require sign-in are also downloaded through the main connection only.
 
 ### Android
 
@@ -149,6 +158,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
+| Several connections on one computer | Selection and binding tested on Windows 11 with one physical adapter, and with a simulated second one; not yet with two physical adapters, nor on a Mac |
 | BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
 | Sending files | Tested in both directions with an Android 12 phone over USB, and between PinDown instances on one computer; not yet between two devices on one Wi-Fi, nor on a Mac |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
@@ -165,6 +175,7 @@ Pages of other cloud drives, ed2k links and FTP links are not supported; downloa
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
+- An additional network connection of the computer is used only for addresses on the internet. To confirm that it works, PinDown requests one of the addresses mentioned above through it.
 - A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
 - During a BitTorrent download, the other participants can see the public IP address of this computer and of the devices that assist, as with any BitTorrent program.

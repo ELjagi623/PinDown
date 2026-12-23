@@ -54,6 +54,8 @@ def _optional(name):
             from . import web as part
         elif name == "peers":
             from . import peers as part
+        elif name == "adapters":
+            from . import adapters as part
         else:
             from . import ios as part
         return part
@@ -140,12 +142,13 @@ class Api(guide.Guide, sending.Sending):
         self._find_helpers()
 
     def _find_helpers(self):
-        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns.
+        """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns, and the
+        other connections of this computer.
 
         The app helps over the cable and in the same network; by Bluetooth and a private network only when the user has
         switched that on (`set_air`)."""
         core.helpers.clear()
-        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan")):
+        for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan"), ("adapters", "nic")):
             try:
                 self._ways[prefix] = _helper(_optional(name))
                 core.helpers.append(self._ways[prefix])
@@ -164,10 +167,12 @@ class Api(guide.Guide, sending.Sending):
         return self._list.busy() or bool(self._moves and self._moves.busy())
 
     def _tell_iphone(self):
-        """The words for the page on an iPhone at the cable, in the user's language."""
+        """The words that others show, such as the page on an iPhone at the cable, in the user's language."""
         core.started = self._t("started")
         if "ios" in self._ways:
             self._ways["ios"].words = self._t("ios_here"), self._t("ios_here_note")
+        if "nic" in self._ways:
+            self._ways["nic"].words = self._t("nic_wifi"), self._t("nic_cable")
 
     def _t(self, key):
         return self._text[self._settings["language"]][key]

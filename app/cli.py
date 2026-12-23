@@ -64,6 +64,16 @@ def main():
         return 130
 
 
+def _adapters():
+    """The other connections of this computer, such as a cable next to Wi-Fi."""
+    try:
+        from .adapters import Adapters
+        core.helpers.append(Adapters())
+        core.helpers[-1].want()                 # looks for the internet there in the background
+    except Exception:                           # only an extra
+        pass
+
+
 def _others():
     """The computers that were paired in the window of PinDown help here as well. It may be running or not."""
     try:
@@ -85,6 +95,8 @@ def run(files, folder, mode):
     elif getattr(files[0], "torrent", ""):
         from .torrent import TorrentDownload as kind
     others = _others() if mode != "off" else None
+    if mode != "off":
+        _adapters()
     job, meter = kind(files, folder, mode), core.Meter()
     if hasattr(job, "set_limit"):               # torrents keep to it by themselves
         job.set_limit(core.limit.rate)
