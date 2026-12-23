@@ -897,8 +897,8 @@ class _Entry:
                             self.have[n] = got
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.done, self.have, self.by = set(), {}, {}
-        if not r.ranges:
-            return                          # fetched as a whole, which makes the file anew
+        if not r.ranges and (r.git_sha1 or r.sha256):
+            return                          # a small one of many, which is fetched as a whole and made then
         if not self.done and not self.have:
             open(self.part, "wb").close()
             self.spread = _sparse(self.part, True)
