@@ -3,6 +3,7 @@ Run: python tests/all.py [name of a file ...]"""
 import concurrent.futures
 import glob
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -24,15 +25,26 @@ def names(file):
     return r.stdout.split()
 
 
+def end(p):
+    """With everything it has started, such as a browser."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+    p.communicate()
+
+
 def run(test):
     file, name = test
     began = time.time()
     try:
-        r = subprocess.run([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), name], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=150)
-        print(f"{'ok ' if not r.returncode else 'BAD'} {time.time() - began:5.0f} s  {file} {name}", flush=True)
-        return test, r.returncode == 0, r.stdout + r.stderr, time.time() - began
+        p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), name], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", start_new_session=True)
+        words = p.communicate(timeout=150)[0]
+        print(f"{'ok ' if not p.returncode else 'BAD'} {time.time() - began:5.0f} s  {file} {name}", flush=True)
+        return test, p.returncode == 0, words, time.time() - began
     except subprocess.TimeoutExpired:
+        end(p)
         print(f"BAD no end  {file} {name}", flush=True)
         return test, False, "no end after 150 seconds", time.time() - began
 
