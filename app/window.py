@@ -1,4 +1,5 @@
 """The PinDown program: main window, small card in the corner, floating ball, tray icon, clipboard watcher."""
+import atexit
 import base64
 import concurrent.futures
 import ctypes
@@ -1200,13 +1201,12 @@ class _Tray:
     """The icon next to the clock (Windows)."""
 
     def __init__(self, api):
-        with core.dotnet:
-            import clr
-            clr.AddReference("System.Windows.Forms")
-            clr.AddReference("System.Drawing")
-            import System.Windows.Forms as Forms
-            from System import Action
-            from System.Drawing import Icon
+        clr = core.load_dotnet()
+        clr.AddReference("System.Windows.Forms")
+        clr.AddReference("System.Drawing")
+        import System.Windows.Forms as Forms
+        from System import Action
+        from System.Drawing import Icon
         self.api, self.act = api, Action
         self.icon = Forms.NotifyIcon()
         self.icon.Icon = Icon(os.path.join(HERE, "ui", "icon.ico"), Forms.SystemInformation.SmallIconSize)
@@ -1266,6 +1266,11 @@ def main():
     ref, hidden = [], startup.HIDDEN in sys.argv
     if _already_open(lambda: ref and ref[0]._main and ref[0]._show(), hidden):
         return 0
+    if WINDOWS:
+        try:
+            core.load_dotnet()
+        except Exception:                       # pywebview tries another .NET, or says what is missing
+            pass
     _say_running()
     api = Api()
     ref.append(api)
@@ -1328,3 +1333,22 @@ def main():
     webview.start()
     api._over.set()
     return 0
+
+
+def run():
+    """`main`, and then the end of the program."""
+    code = main()
+    if WINDOWS:
+        # Python.NET is taken down while threads that still use it are running, and that can end in a crash too. So everything
+        # else that wants to tidy up does so, and Windows ends the process with its threads.
+        for t in threading.enumerate():
+            if t is not threading.current_thread() and not t.daemon:
+                t.join(5)
+        if "pythonnet" in sys.modules:
+            atexit.unregister(sys.modules["pythonnet"].unload)
+        atexit._run_exitfuncs()
+        for stream in (sys.stdout, sys.stderr):
+            if stream:                          # there is none in the packaged program
+                stream.flush()
+        os._exit(code)
+    return code

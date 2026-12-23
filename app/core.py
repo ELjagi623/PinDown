@@ -1703,7 +1703,17 @@ def _lock(path):
         raise UserError("already_running")
 
 
-dotnet = threading.Lock()         # hold it while loading parts of .NET: two threads at once can end the program
+_dotnet = threading.Lock()
+
+
+def load_dotnet():
+    """Python's module for .NET. Every `import clr` of ours goes through here, and the window calls it before it starts any
+    other thread: "clr" can be imported long before it is ready, and whoever uses it in that moment ends the whole program."""
+    with _dotnet:
+        import clr
+        return clr
+
+
 _awake = threading.local()
 
 

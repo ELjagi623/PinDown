@@ -32,10 +32,8 @@ def _native():
             _tried = True
             try:
                 if WINDOWS and os.path.exists(DLL):
-                    with core.dotnet:
-                        import clr
-                        clr.AddReference(DLL)
-                        from PinDown import Ball, Card
+                    core.load_dotnet().AddReference(DLL)
+                    from PinDown import Ball, Card
                     Ball.Away = Card.Away = AWAY
                     _parts = Ball, Card
                     atexit.register(Ball.Close)
