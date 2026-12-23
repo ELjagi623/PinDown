@@ -1081,10 +1081,10 @@ class Download:
             if self.offline:
                 self.fail_since = None
 
-    def _wait_for_network(self, why):
-        """Not an error, however long it takes. Another device may go on meanwhile."""
+    def _wait_for_network(self, why, over=None):
+        """Not an error, however long it takes. Another device may go on meanwhile. `over`: when nobody waits any more."""
         self._gone(why)
-        if net.wait(lambda: self.halt.is_set() or self._finished_all(), 3):
+        if net.wait(over or (lambda: self.halt.is_set() or self._finished_all()), 3, self._gone):
             with self.lock:
                 if self.offline:
                     self._gone(None)
@@ -1490,8 +1490,8 @@ class Download:
                 if isinstance(e, OSError) and e.filename:       # the disk, not the network
                     raise
                 why = net.explain(e if isinstance(e, UserError) else UserError("no_connection"), entry.remote.page_url, self.halt.is_set)
-                if why.key in net.WAIT:
-                    self._wait_for_network(why)
+                if why.key in net.WAIT:             # this is the thread that keeps the computer awake
+                    self._wait_for_network(why, lambda: doze(self) or self.halt.is_set())
                     continue
                 attempt += 1
                 if attempt >= AGAIN or not small and why.key not in net.LOST:
@@ -1499,7 +1499,7 @@ class Download:
                 # What came is lost, because this site always begins at the start. That must not look like a fault of ours.
                 self.last_fail = UserError("starts_over") if came and not small else why
                 self.halt.wait(2 * attempt)
-        self.last_fail = None
+        self._gone(None)
         if not self.halt.is_set():
             entry.done = set(range(entry.count))
             if entry.remote.size > 0:

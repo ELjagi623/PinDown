@@ -222,7 +222,7 @@ class _Session:
         except (AttributeError, RuntimeError, TypeError):
             pass
         with self.lock:
-            user.gap, user.next = 8, 0.0
+            user.gap, user.next = 8 if self.nodes >= 8 else 31, 0.0     # the longer one asks also without the DHT
 
     def why(self, user, status):
         """The reason why nothing comes."""
@@ -680,8 +680,8 @@ class TorrentDownload:
                 if now - moved > min(QUIET, PATIENCE):
                     state, _ = net.look(None if self.offline else time.monotonic() - 30) if session.dht else (net.OK, 0)
                     if state == net.OK:
-                        if self.offline:
-                            self.offline = None
+                        if self.offline:                    # now everybody gets the usual time to answer
+                            self.offline, moved = None, now
                             session.back(user)
                         self.last_fail = UserError(session.why(user, s))
                         if now - moved > PATIENCE:

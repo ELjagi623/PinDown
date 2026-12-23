@@ -142,6 +142,7 @@ function when(seconds) {
   if (ago < 2 && ago > -2) return `${t(["tomorrow", "today", "yesterday"][ago + 1])} ${d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
   return d.toLocaleDateString(loc, { month: "short", day: "numeric", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
 }
+const brief = (e) => t(text[lang][e.key + "_short"] ? e.key + "_short" : e.key, e.values);      // next to other words
 const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
@@ -150,10 +151,10 @@ function describe(x) {
   if (x.status === "paused") return [t("paused"), part];
   if (planned(x)) return [t("scheduled"), when(x.start), about(x.size, x.stream)];
   if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
-  if (l.retry && l.stage === "reading") return [problem(l.retry), l.done ? part : ""];
+  if (l.retry && l.stage === "reading") return [brief(l.retry), l.done ? part : ""];
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
-  if (l.retry) return [problem(l.retry), part];
+  if (l.retry) return [brief(l.retry), part];
   return [part, rate(l.pc + l.phone), l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
@@ -666,7 +667,7 @@ $("#proxy-address").onchange = async (e) => {
 $("#proxy-address").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
 function drawProxy() {
   $("#proxy").value = settings.proxy;
-  $("#proxy-address").hidden = settings.proxy !== "own";
+  $("#proxy-line").hidden = settings.proxy !== "own";
   put($("#proxy-note"), settings.proxy === "none" ? "" : t("proxy_note"));
 }
 $("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };

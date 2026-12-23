@@ -1332,7 +1332,7 @@ class StreamDownload:
         why_ = net.explain(core.status_error(code, False) if code else why, s.url, self.halt.is_set)
         if why_.key in net.WAIT:                        # not an error, however long it takes
             self._gone(why_)
-            if net.wait(lambda: self.halt.is_set() or not self.left, 3) and self.offline:
+            if net.wait(lambda: self.halt.is_set() or not self.left, 3, self._gone) and self.offline:
                 self._gone(None)
             return
         now = time.time()

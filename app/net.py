@@ -382,13 +382,21 @@ def state(stop=lambda: False):
     return OK
 
 
-def wait(stop, least=1.0):
-    """Until the network is there again. False if nobody waits any more."""
+def _means(found):
+    return UserError("waiting_network" if found == AWAY else "network_login")
+
+
+def wait(stop, least=1.0, tell=lambda why: None):
+    """Until the network is there again. False if nobody waits any more. `tell` hears when the reason becomes another one."""
     begun = time.monotonic()
+    told = None
     while not stop():
         now, when = look()
         if now == OK and when > begun and time.monotonic() - begun >= least:
             return True
+        if now != OK and when > begun and now != told:
+            told = now
+            tell(_means(now))
         time.sleep(0.2)
     return False
 
@@ -427,7 +435,7 @@ def explain(error, link, stop=lambda: False):
         return UserError("no_server") if lost else error
     now = state(stop)
     if now != OK:
-        return UserError("waiting_network" if now == AWAY else "network_login")
+        return _means(now)
     if not lost or scheme not in ("http", "https"):
         return error
     if proxy(link):
@@ -470,7 +478,7 @@ def patiently(work, link, stop, tell=lambda why: None, patience=0):
         if why.key in WAIT and not stop():
             tell(why)
             since = None
-            if not wait(stop, least):
+            if not wait(stop, least, tell):
                 raise why
             least = min(least * 2, 30)
         elif why.key in LOST and not stop():

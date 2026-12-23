@@ -314,6 +314,9 @@ class Gone(Case):
                     self.assertFalse(f.read(4096).strip(b"\0"))
                 self.turn("gone")
                 self.until(lambda: self.fail_key() == "waiting_network")
+                with mock.patch.object(job, "_whole_once", side_effect=AssertionError):     # it waits, instead of trying all the time
+                    time.sleep(3)
+                self.assertEqual(self.fail_key(), "waiting_network")
                 self.turn("open")
                 self.good(job, "evil.bin")
                 os.remove(os.path.join(self.dir, "evil.bin"))

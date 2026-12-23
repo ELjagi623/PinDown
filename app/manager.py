@@ -406,6 +406,11 @@ class Manager:
         with self.lock:
             return any(t["status"] in ("waiting", "running") and not later(t) for t in self.tasks)
 
+    def locked_out(self):
+        """Does the network want a login before anything can go on?"""
+        with self.lock:
+            return any((run.retry or {}).get("key") == "network_login" for run in self.jobs.values())
+
     def paused(self):
         with self.lock:
             return any(t["status"] == "paused" for t in self.tasks)

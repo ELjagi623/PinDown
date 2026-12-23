@@ -111,6 +111,7 @@ class Api(guide.Guide):
         self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
         self._perform = after.perform
         self._quiet = []                            # finished without a card
+        self._locked_out = False                    # the network wants a login, and the user was told
         self._test, self._meter = None, None
         self._copied, self._own, self._offer = None, None, None
         self._card, self._serial = {}, 0
@@ -169,6 +170,7 @@ class Api(guide.Guide):
             try:
                 self._look_around()
                 self._finish_up()
+                self._tell_login()
             except Exception:                   # the clipboard and the tray must go on in any case
                 pass
             if self._settings["clipboard"] == "on":
@@ -180,6 +182,15 @@ class Api(guide.Guide):
                         threading.Thread(target=self._check, args=(link,), daemon=True).start()
             if self._tray:
                 self._tray.tip(self._summary())
+
+    def _tell_login(self):
+        """The network wants a login: say so once, with the way to it."""
+        now = self._list.locked_out()
+        if now and not self._locked_out and self._settings["popups"] == "on" and not _full_screen():
+            self._pop("login", OFFER_UPDATE)
+        elif not now and self._card.get("mode") == "login":
+            self.card_close()
+        self._locked_out = now
 
     def _look_around(self):
         """Which devices could help? Downloads that need help look for themselves."""
@@ -509,8 +520,11 @@ class Api(guide.Guide):
             self._open_new(found["link"])
             return {"take": True}
         old = self._list.continues(files)
-        if old:                                 # the user went to its page to begin it once more: go on instead
-            self._list.relink(old, found["link"])
+        try:
+            if old:                             # the user went to its page to begin it once more: go on instead
+                self._list.relink(old, found["link"])
+        except core.UserError:                  # it does not fit after all
+            old = None
         task = self._list._task(old) if old else self._list.add(found["link"], media=media)
         if not _in_front(self._main):
             self._pop("progress", PROGRESS, id=task["id"], title=task["title"])
@@ -662,6 +676,9 @@ class Api(guide.Guide):
                 (self.update_get if state == "available" else self.update_install)()
         elif mode == "updated":
             pass
+        elif mode == "login":
+            if first:
+                self.open_login()
         elif mode == "finished":
             self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
         elif mode == "background":

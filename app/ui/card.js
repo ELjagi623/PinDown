@@ -20,6 +20,7 @@ const LOOK = {
   },
   finished: () => ({ sign: "done", tone: "green", title: card.title, left: t("finished") + comma() + size(card.size), first: card.count > 1 ? "show_files" : "open", second: card.count > 1 ? "" : "show_folder" }),
   failed: () => ({ sign: "bad", tone: "red", title: card.title, left: problem(card.error), first: "show_window", second: "" }),
+  login: () => ({ sign: "globe", title: t("network_login_short"), left: t("network_login_note"), first: "open_login", second: "later" }),
   background: () => ({ sign: "rest", title: t("still_running"), left: t("still_running_note"), first: "ok", second: "quit" }),
 };
 

@@ -17,7 +17,7 @@ import urllib.parse
 from unittest import mock
 
 import test_core as T
-from app import core, manager, roads, torrent
+from app import core, manager, net, roads, torrent
 
 try:
     import libtorrent as lt
@@ -564,6 +564,33 @@ class TorrentTests(unittest.TestCase):
             self.share(data)
         self.assertEqual(Web.peers[-1], port)
         self.end(job)
+        self.same(job.entries[0].target, "", "big.bin")
+
+    def test_the_network_is_gone_for_a_while(self):
+        data = self.make("big.bin", {"": 6 * MB})
+        session, sharer = self.share(data, speed=MB)
+        link, port = self.magnet(data), Web.peers[-1]
+        state = [net.OK]
+        with mock.patch.object(torrent, "PATIENCE", 12), mock.patch.object(torrent, "QUIET", 1), \
+                mock.patch.object(net, "look", lambda after=None: (state[0], time.monotonic())):
+            job = self.begin(link)
+            self.wait(lambda: job.done > MB)
+            torrent._sessions[0].dht = True                     # as in real life; only who knows the network can miss it
+            state[0] = net.AWAY
+            session.remove_torrent(sharer)
+            del session, sharer
+            self.sharers.clear()
+            self.wait(lambda: job.last_fail and job.last_fail.key == "waiting_network", 20)
+            time.sleep(14)
+            self.assertEqual((job.stage, job.last_fail.key), ("downloading", "waiting_network"))
+            state[0] = net.LOGIN
+            self.wait(lambda: job.last_fail.key == "network_login", 5)
+            with mock.patch.dict(LOCAL, listen_interfaces=f"127.0.0.1:{port}"):
+                self.share(data)
+            state[0] = net.OK
+            began = time.time()
+            self.end(job)
+            self.assertLess(time.time() - began, 30)
         self.same(job.entries[0].target, "", "big.bin")
 
     def test_full_disk(self):
