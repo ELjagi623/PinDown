@@ -84,7 +84,7 @@ def run(files, folder, mode):
         from .stream import StreamDownload as kind
     elif getattr(files[0], "torrent", ""):
         from .torrent import TorrentDownload as kind
-    others = _others() if mode != "off" else None
+    others = _others() if mode != "off" and not files[0].page_url.lower().startswith("ftp") else None
     job, meter = kind(files, folder, mode), core.Meter()
     if hasattr(job, "set_limit"):               # torrents keep to it by themselves
         job.set_limit(core.limit.rate)

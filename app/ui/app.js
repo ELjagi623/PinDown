@@ -91,7 +91,7 @@ function drawSpeed() {
     tested = null;
     setDial(now.devices);
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
-    if (running && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone"].includes(now.note)) status = t(now.note);
+    if (running && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone", "ftp_alone"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     const away = now.absent || [];                      // added, but not here: the user should not have to wonder
     lines.push(...away.slice(0, Math.max(1, 5 - lines.length)).map((d) => [d.id, -1, called(d), t(d.note)]));
@@ -437,7 +437,7 @@ function added(r) {
 
 /* ---------- new download ---------- */
 let check = { link: "" }, typing = 0, folder = null, relink = null;
-const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|magnet|ed2k|ftp):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null) {
   relink = replace;
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");

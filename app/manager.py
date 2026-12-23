@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import after, core, net
+from . import after, core, ftp, net
 
 # Same folder names as Internet Download Manager, so files of both end up together.
 FOLDERS = {"models": "Models", "programs": "Programs", "documents": "Documents", "compressed": "Compressed",
@@ -31,6 +31,8 @@ def category_of(files, sub):
     if sub and not any(getattr(f, "torrent", "") or getattr(f, "release", False) for f in files):
         return "models"
     name = max(files, key=lambda f: f.size).path.lower()
+    if after.volume(name) and after.volume(name)[0][2] in ("split", "part", "old"):      # .7z.001 or .r00 as well
+        return "compressed"
     return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
 
 
@@ -124,7 +126,7 @@ class Manager:
         if visitor:
             self.visitors[self.address(link)] = visitor
         visitor = visitor or self.visitors.get(self.address(link))
-        if streams and streams.is_stream(link):
+        if streams and not ftp.is_ftp(link) and streams.is_stream(link):
             try:
                 link, visitor = core.signed(*core.links.split(link), visitor)
             except ValueError:
@@ -578,9 +580,8 @@ class Manager:
                         t["done"] = t["size"] = t["size"] or t["done"]
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
-                            if self.settings.get("unpack") == "on" and t["paths"][0].lower().endswith(".zip"):
-                                self.unpacking.add(id)
-                                threading.Thread(target=self._unpack, args=(t,), daemon=True).start()
+                        if self.settings.get("unpack") == "on":
+                            self._unpack_finished(t)
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
                 self._limit_torrents()
@@ -605,10 +606,26 @@ class Manager:
         if awake:
             core._keep_awake(False)
 
-    def _unpack(self, t):
+    def _unpack_finished(self, t):
+        """Unpack what is one archive. Of a split one, the download that finishes last does it."""
+        try:
+            archive = after.one_archive(t["paths"])
+        except OSError:
+            return
+        if not archive:
+            return
+        mine = after.volume(archive)[0]
+        others = (os.path.join(o["folder"], n) for o in self.tasks if o is not t and o["status"] != "finished"
+                  for n in ([o["renamed"]] if o["renamed"] else o["names"]))
+        if mine[2] in ("split", "part", "old") and any((v := after.volume(p)) and v[0] == mine for p in others):
+            return
+        self.unpacking.add(t["id"])
+        threading.Thread(target=self._unpack, args=(t, archive), daemon=True).start()
+
+    def _unpack(self, t, archive):
         folder = ""                     # stays empty when the archive is better opened by hand
         try:
-            folder = after.unpack(t["paths"][0], self.over.is_set, _mark_from_web)
+            folder = after.unpack(archive, self.over.is_set, _mark_from_web)
         except (after.Unusable, OSError):
             pass
         finally:

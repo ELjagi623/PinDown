@@ -6,7 +6,7 @@ import re
 import unicodedata
 import urllib.parse
 
-_PARTS = re.compile(r"(https?)://([^/?#\\]*)(.*)", re.I | re.S)
+_PARTS = re.compile(r"(https?|ftps?)://([^/?#\\]*)(.*)", re.I | re.S)
 _BARE = re.compile(r"(?:(?:[\w-]+\.)+[^\W\d_]{2,24}|\d{1,3}(?:\.\d{1,3}){3}|localhost(?=:))(?::\d{1,5})?/\S*", re.I)
 _NEAR = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}[:/]|localhost:", re.I)       # addresses in a building rarely have https
 
@@ -29,11 +29,11 @@ def _escape(text):
     return re.sub(r"[^\x21-\x7e]+", lambda m: urllib.parse.quote(m[0].encode("utf-8", "replace")), text)
 
 
-def split(url):
+def split(url, ftp=False):
     """(address that can be sent as it is, (name, password) or None). Raises ValueError. The name and the password are never
     part of the address again, so that they reach no list, no log and no other device."""
     m = _PARTS.fullmatch(re.sub(r"[\t\r\n]", "", url).strip())
-    if not m:
+    if not m or m[1].lower().startswith("ftp") and not ftp:
         raise ValueError("not a web address")
     login, _, place = m[2].rpartition("@")
     if place.startswith("["):
@@ -47,6 +47,8 @@ def split(url):
             or int((port or "")[1:] or 0) > 65535:
         raise ValueError("not a web address")
     rest = _escape(m[3])
+    if m[1].lower().startswith("ftp"):      # there these are letters of the name like any other
+        rest = rest.replace("?", "%3F").replace("#", "%23")
     name, _, word = login.partition(":")
     return f"{m[1].lower()}://{host}{port if port and port != ':' else ''}{rest if rest[:1] in ('/', '', chr(92)) else '/' + rest}", \
         (urllib.parse.unquote(name), urllib.parse.unquote(word)) if login else None
@@ -76,7 +78,7 @@ def candidates(link):
             raise ValueError("not a web address")
         link = link[2:-2] if link.startswith("AA") and link.endswith("ZZ") else link
     if re.match(r"[a-z][a-z0-9+.-]*://", link, re.I):
-        return [split(link)]
+        return [split(link, ftp=True)]
     if not bare(link):
         raise ValueError("not a web address")
     return [split(f"{s}://{link}") for s in (("http", "https") if _NEAR.match(link) else ("https", "http"))]
