@@ -60,15 +60,15 @@ public final class Relay {
         } catch (ReflectiveOperationException | RuntimeException e) { networks = null; }
     }
 
-    /** Without this, Android would send even what has a Wi-Fi address over mobile data while Wi-Fi has no internet. */
+    /** Without this, Android would send even what has a Wi-Fi address over mobile data while Wi-Fi has no internet.
+     *  So a phone where it cannot be done does not help. */
     static void keep(Socket s, String wifi) throws IOException {
-        if (networks == null) return;
-        try {
+        if (networks != null) try {
             for (Network n : (Network[]) all.invoke(networks)) {
                 LinkProperties p = (LinkProperties) about.invoke(networks, n);
                 if (p != null && wifi.equals(p.getInterfaceName())) { n.bindSocket(s); return; }
             }
-        } catch (ReflectiveOperationException e) { return; }
+        } catch (ReflectiveOperationException | RuntimeException e) { /* then not at all */ }
         throw new IOException("no Wi-Fi");
     }
 

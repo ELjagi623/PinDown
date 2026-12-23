@@ -661,10 +661,13 @@ def range_command(device, url, lo, hi, headers=None):
         args += ["-e", headers["Referer"]]
     if device == "pc":                  # cookies come over stdin, where other programs cannot read them
         return [CURL, *args, *(["-K", "-"] if headers.get("Cookie") else []), url]
-    # Bound to the Wi-Fi address: if Wi-Fi drops, the transfer fails instead of moving to mobile data.
-    args = ["curl", *args, "--interface", _wifi.get(device, "wlan0"), "--no-styled-output", "-o", "-", url]
+    # Bound to the Wi-Fi address: if Wi-Fi drops, the transfer fails instead of moving to mobile data. While Wi-Fi has no
+    # internet, Android may send new connections over mobile data even so. Hence the look at the way before each of them.
+    wifi = _wifi.get(device, "wlan0")
+    args = ["curl", *args, "--interface", wifi, "--no-styled-output", "-o", "-", url]
+    look = f"ip route get 1.1.1.1 2>/dev/null | grep -q {shlex.quote(f' dev {wifi} ')} && "
     # "| cat": without it curl thinks it is writing to a screen and refuses to send binary data.
-    return [adb_path() or "adb", "-s", device, "exec-out", " ".join(shlex.quote(a) for a in args) + " | cat"]
+    return [adb_path() or "adb", "-s", device, "exec-out", look + " ".join(shlex.quote(a) for a in args) + " | cat"]
 
 
 # ---------------------------------------------------------------- the speed limit
