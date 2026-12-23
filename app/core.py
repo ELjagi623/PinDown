@@ -338,6 +338,9 @@ def _direct(url, visitor=None):
         m = re.match(r"bytes 0-0/(\d+)$", h.get("Content-Range") or "")
         ranges = r.status == 206 and bool(m)
         size = int(m.group(1)) if ranges else int(h.get("Content-Length") or -1)
+        if r.status == 200 and size == 1:           # ModelScope sends the one byte asked for and calls it everything
+            with follow(url, None, visitor)[1] as whole:
+                size = int(whole.headers.get("Content-Length") or -1) if whole.status == 200 else -1
         disp = h.get("Content-Disposition") or ""
         if "text/html" in (h.get("Content-Type") or "").lower() and "attachment" not in disp.lower():
             raise UserError("web_page")

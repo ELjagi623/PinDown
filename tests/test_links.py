@@ -70,8 +70,8 @@ class Site(T.Site):
                 {"Path": "sub", "Type": "tree", "Size": 0},
                 {"Path": "sub/config.json", "Type": "blob", "Size": len(SMALL), "Sha256": SHA, "IsLFS": False},
                 {"Path": "权重.gguf", "Type": "blob", "Size": len(T.DATA), "Sha256": T.SHA, "IsLFS": True}]}}).encode())
-        if path == "/models/o/m/resolve/master/sub/config.json":
-            return self.reply(200, SMALL)
+        if path == "/models/o/m/resolve/master/sub/config.json":        # a part is sent as if it were everything
+            return self.reply(200, SMALL[:1] if self.headers.get("Range") == "bytes=0-0" else SMALL)
         if path == "/models/o/m/resolve/master/权重.gguf":
             self.path = "/file.bin"
             return super().do_GET()
@@ -263,6 +263,7 @@ class Downloads(T.Tests):
         for one in ("/file/view/master/权重.gguf?status=2", "/resolve/master/权重.gguf", "/file/view/master?fileName=权重.gguf"):
             sub, (f,) = core.look_up(page + one)
             self.assertEqual((sub, f.path, f.sha256, f.identity), ("", "权重.gguf", T.SHA, '"v1"'))
+        self.assertEqual(core.look_up(page + "/resolve/master/sub/config.json")[1][0].size, len(SMALL))
 
     def test_github_release(self):
         for page in ("/releases", "/releases/latest", "/releases/tag/v1"):
