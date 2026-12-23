@@ -15,11 +15,12 @@ const LOOK = {
   browser_keeps: () => ({ sign: "globe", title: card.title, left: t("browser_keeps"), first: "ok", second: "" }),
   progress: () => {
     const l = card.live, f = l && l.size > 0 ? Math.min(l.done / l.size, 1) : null, busy = l && l.stage === "downloading";
-    return { full: f === null ? .5 : .1 + .8 * f, title: card.title, left: !l || l.stage === "reading" ? t("reading") : busy ? rate(l.pc + l.phone) : t(l.stage),
+    return { full: f === null ? .5 : .1 + .8 * f, title: card.title, left: l?.retry ? problem(l.retry) : !l || l.stage === "reading" ? t("reading") : busy ? rate(l.pc + l.phone) : t(l.stage),
       dots: busy ? helping(l) : [], right: l && l.left && l.took > 5 ? t("left", { t: time(l.left) }) : "", first: "show_window", second: "pause" };
   },
   finished: () => ({ sign: "done", tone: "green", title: card.title, left: t("finished") + comma() + size(card.size), first: card.count > 1 ? "show_files" : "open", second: card.count > 1 ? "" : "show_folder" }),
   failed: () => ({ sign: "bad", tone: "red", title: card.title, left: problem(card.error), first: "show_window", second: "" }),
+  login: () => ({ sign: "globe", title: t("network_login_short"), left: t("network_login_note"), first: "open_login", second: "later" }),
   background: () => ({ sign: "rest", title: t("still_running"), left: t("still_running_note"), first: "ok", second: "quit" }),
 };
 

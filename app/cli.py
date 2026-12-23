@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import core
+from . import core, net
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
     TEXT = json.load(_f)["en"]
@@ -36,8 +36,15 @@ def main():
     who.add_argument("--no-phone", action="store_true", help="use this computer only")
     a = p.parse_args()
     core.limit.set(max(a.limit, 0) * 1e6)
+    net.remembered(os.path.join(core.HOME, "settings.json"))        # the proxy that is set in the window
+    told = [None]
+
+    def tell(why):
+        if why and why.key != told[0]:
+            print(message(why), file=sys.stderr)
+        told[0] = why and why.key
     try:
-        sub, files = core.look_up(a.link)
+        sub, files = net.patiently(lambda: core.look_up(a.link), a.link, lambda: False, tell)
         if a.include:
             files = [f for f in files if any(fnmatch.fnmatch(f.path.replace(os.sep, "/"), i) for i in a.include)]
             if not files:
@@ -53,6 +60,8 @@ def main():
     except core.UserError as e:
         print("Error:", message(e), file=sys.stderr)
         return 1
+    except KeyboardInterrupt:                   # while waiting for the network
+        return 130
 
 
 def _others():
@@ -89,6 +98,9 @@ def run(files, folder, mode):
             if s["stage"] == "downloading" and time.time() - shown >= 10 and time.time() - began > 3:
                 shown = time.time()
                 pct = f"{100 * s['done'] / s['total']:.1f}%" if s["total"] else size(s["done"])
+                if job.last_fail and pc + phone < 5e4:
+                    print(f"{pct}  {message(job.last_fail)}")
+                    continue
                 eta = (f", {left / 60:.0f} min left" if left >= 90 else f", {left:.0f} s left") if left else ""
                 who = "" if mode == "off" else f", other devices {phone / 1e6:.1f}" if s["phones"] else \
                     ", other devices: " + TEXT.get(s["note"], "").lower()

@@ -12,7 +12,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, guide, manager, startup, torrent, update
+from . import __version__, after, bridge, core, guide, manager, net, startup, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -31,7 +31,8 @@ QUICK = 10                                  # seconds: a file that was faster is
 FULL = 1.4                                  # seconds the ball needs to show that everything is done
 COLORS = ("#0071E3", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7")      # --d0 to --d5 of the pages, for the ball
 CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off"),
-           "limit": ("0", "0.5", "1", "2", "5", "10", "20", "50")}
+           "limit": ("0", "0.5", "1", "2", "5", "10", "20", "50"), "proxy": ("system", "none", "own")}
+OFFER_WAIT = 10 * 60                        # seconds a copied link waits for the network
 ONE_ONLY = "Local\\PinDown.Show"            # signals the running PinDown when it is started again
 
 
@@ -83,7 +84,7 @@ def _load():
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on",
-         "guide": "off", "browsers": ""}
+         "guide": "off", "browsers": "", "proxy": "system", "proxy_address": ""}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -101,6 +102,7 @@ class Api(guide.Guide):
 
     def __init__(self):
         self._settings, self._saving = _load(), threading.Lock()
+        net.use(self._settings["proxy"], self._settings["proxy_address"])
         self._main = self._corner = self._tray = None
         self._note, self._around, self._looked = "searching", [], 0.0       # devices that could help
         self._desktop, self._ways = _optional("desktop"), {}       # helpers, by the beginning of their devices' names
@@ -109,6 +111,7 @@ class Api(guide.Guide):
         self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
         self._perform = after.perform
         self._quiet = []                            # finished without a card
+        self._locked_out = False                    # the network wants a login, and the user was told
         self._test, self._meter = None, None
         self._copied, self._own, self._offer = None, None, None
         self._card, self._serial = {}, 0
@@ -168,6 +171,7 @@ class Api(guide.Guide):
             try:
                 self._look_around()
                 self._finish_up()
+                self._tell_login()
             except Exception:                   # the clipboard and the tray must go on in any case
                 pass
             if self._settings["clipboard"] == "on":
@@ -179,6 +183,15 @@ class Api(guide.Guide):
                         threading.Thread(target=self._check, args=(link,), daemon=True).start()
             if self._tray:
                 self._tray.tip(self._summary())
+
+    def _tell_login(self):
+        """The network wants a login: say so once, with the way to it."""
+        now = self._list.locked_out()
+        if now and not self._locked_out and self._settings["popups"] == "on" and not _full_screen():
+            self._pop("login", OFFER_UPDATE)
+        elif not now and self._card.get("mode") == "login":
+            self.card_close()
+        self._locked_out = now
 
     def _look_around(self):
         """Which devices could help? Downloads that need help look for themselves."""
@@ -232,9 +245,13 @@ class Api(guide.Guide):
             self._pop("offer", OFFER, **self._offer)
             return
         mine = self._offer = {"link": link, "state": "busy"}
-        r = self.look_up(link)
+        end, r = time.time() + OFFER_WAIT, self.look_up(link)
+        while self._offer is mine and "wait" in r and time.time() < end and not self._over.wait(3):
+            mine["error"], r = r["wait"], self.look_up(link)
         if self._offer is not mine:
             return
+        if "wait" in r:
+            r = {"error": r["wait"]}
         if "error" in r:
             # Links that lead nowhere are only worth a line in the window, never a pop-up.
             self._offer = {"link": link, "state": "bad", "error": r["error"]}
@@ -407,7 +424,10 @@ class Api(guide.Guide):
     def _fetch_for_phone(self, link, name):
         """Somebody shared a link to PinDown on a phone: that is a clear order, so begin."""
         link = core.find_link(link) or link.strip()
-        r = self.look_up(link)
+        while "wait" in (r := self.look_up(link)) and not self._over.wait(5):
+            pass                                # the order stands until the network is back
+        if "wait" in r:
+            return
         if "error" in r:
             self._pop("failed", FAILED, title=self._t("from_device").format(name=name), error=r["error"])
         elif r["variants"] or r["torrent"] and r["count"] > 1:
@@ -450,6 +470,11 @@ class Api(guide.Guide):
         if action in ("pause", "resume"):
             (self.pause if action == "pause" else self.resume)(id)
             return {"app": "PinDown"}
+        if action == "wanted":                  # which downloads miss the browser's cookies, and may others miss them later?
+            return {"app": "PinDown", "wanted": self._list.wanted(), "signed": self._list.signed()}
+        if action == "visit":
+            visitor = core.Visitor(data.get("cookies") or (), "", str(data.get("agent") or ""))
+            return {"app": "PinDown", "taken": bool(id) and self._list.visit(id, visitor)}
         if action == "batch":
             return {"taken": self._take_batch(data)}
         if action != "download":
@@ -475,7 +500,7 @@ class Api(guide.Guide):
                         break
                     found["error"] = core.UserError("other_file")
                 except core.UserError as e:
-                    found["error"] = e
+                    found["error"] = net.explain(e, url)
                 except Exception as e:
                     found["error"] = core.UserError("unexpected", detail=type(e).__name__)
             ready.set()
@@ -495,7 +520,13 @@ class Api(guide.Guide):
         if sub and (getattr(files[0], "torrent", "") or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
             self._open_new(found["link"])
             return {"take": True}
-        task = self._list.add(found["link"], media=media)
+        old = self._list.continues(files)
+        try:
+            if old:                             # the user went to its page to begin it once more: go on instead
+                self._list.relink(old, found["link"])
+        except core.UserError:                  # it does not fit after all
+            old = None
+        task = self._list._task(old) if old else self._list.add(found["link"], media=media)
         if not _in_front(self._main):
             self._pop("progress", PROGRESS, id=task["id"], title=task["title"])
         elif self._card.get("mode") == "wait":
@@ -516,7 +547,9 @@ class Api(guide.Guide):
         def read(item):
             name = os.path.basename(str(item.get("name") or "").replace("\\", "/")) or None
             try:
-                return str(item["url"]), self._list.look_up(str(item["url"]), visitor, name, item.get("media") is True)
+                # The browser has let go of it already, so it waits for the network as long as that takes.
+                url = str(item["url"])
+                return url, net.patiently(lambda: self._list.look_up(url, visitor, name, item.get("media") is True), url, self._over.is_set)
             except core.UserError as e:
                 return str(item["url"]), e
             except Exception as e:
@@ -644,6 +677,9 @@ class Api(guide.Guide):
                 (self.update_get if state == "available" else self.update_install)()
         elif mode == "updated":
             pass
+        elif mode == "login":
+            if first:
+                self.open_login()
         elif mode == "finished":
             self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
         elif mode == "background":
@@ -688,6 +724,8 @@ class Api(guide.Guide):
                 self._looked = 0.0
             elif key == "limit":
                 self._list.set_limit(value)
+            elif key in ("proxy", "proxy_address"):
+                net.use(self._settings["proxy"], self._settings["proxy_address"])
             elif key == "ball":
                 self._ball_off = False
             elif key == "language":
@@ -711,6 +749,28 @@ class Api(guide.Guide):
     def dismiss_offer(self):
         self._offer = None
 
+    def set_proxy(self, address):
+        """The user's own proxy. Returns how it was understood."""
+        found = net.form(address)
+        if not found:
+            return {"error": {"key": "proxy_bad", "values": {}}}
+        self.set("proxy_address", found)
+        return {"address": found}
+
+    def open_page(self, id):
+        """The page a download came from, to sign in there or to begin it once more: PinDown then goes on with what it has."""
+        page = self._list.expect(id)
+        if page.lower().startswith(("http://", "https://")):
+            # The browser whose extension hands over the cookies, if the user has set up another one for pages.
+            known, there = self._connected(), guide.browsers()
+            program = next((there[b] for b in known if b in there), None) if known and guide._usual() not in known else None
+            if not program or not guide.start(program, page):
+                _open(page)
+
+    def open_login(self):
+        """The login page of the network shows up when the browser opens any plain http address."""
+        _open(net.page)
+
     def pick_folder(self, start):
         while start and not os.path.isdir(start):
             start = os.path.dirname(start) if os.path.dirname(start) != start else ""
@@ -724,7 +784,8 @@ class Api(guide.Guide):
         try:
             sub, files = self._list.look_up(link)
         except core.UserError as e:
-            return {"error": _error(e)}
+            why = net.explain(e, link)
+            return {"wait" if why.key in net.WAIT else "error": _error(why)}        # "wait": ask again in a moment
         except Exception as e:
             return {"error": {"key": "unexpected", "values": {"detail": f"{type(e).__name__}: {e}"}}}
         names = [f.path.replace(os.sep, "/") for f in files]

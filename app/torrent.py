@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-from . import __version__, core, roads
+from . import __version__, core, net, roads
 from .core import UserError
 
 UPLOAD = 256 * 1024               # bytes per second for all torrents together
@@ -216,6 +216,15 @@ class _Session:
                 user.handle.force_reannounce()
                 for peer in user.peers:
                     user.handle.connect_peer(peer, _lt.peer_info.tracker)       # only then it gets another chance
+
+    def back(self, user):
+        """The network was gone and is there again: do not wait until the next question is due."""
+        try:
+            self.lib.reopen_network_sockets(0)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        with self.lock:
+            user.gap, user.next = 8 if self.nodes >= 8 else 31, 0.0     # the longer one asks also without the DHT
 
     def why(self, user, status):
         """The reason why nothing comes."""
@@ -453,9 +462,14 @@ def _ask(link, params, patience):
     over = _asking[link] = threading.Event()
     session, handle, user = _join(params)
     try:
-        end = time.time() + patience
+        began = time.time()
+        end, looked = began + patience, began
         while not (status := handle.status()).has_metadata:
             user.alone = not status.num_peers
+            if session.dht and not session.nodes and not status.num_peers and time.time() - looked > 5:
+                looked = time.time()
+                if net.state(over.is_set) != net.OK:            # no use to ask for so long
+                    raise UserError("no_connection")
             if time.time() > end or over.is_set():
                 why = session.why(user, status)
                 raise UserError("torrent_nobody" if why == "torrent_busy" else why)
@@ -520,6 +534,7 @@ class TorrentDownload:
         self.received = self.sent = self.peers = self.seeds = 0
         self.limit, self.handle = max(int(limit or 0), 0), None
         self.stage, self.error, self.checked, self.last_fail = "downloading", None, 0, None
+        self.offline, self.awake = None, True                       # since when the network is gone; is the computer kept from sleeping?
         self.lock, self.halt = threading.RLock(), threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -667,11 +682,20 @@ class TorrentDownload:
                     complete = True
                     return True
                 if now - moved > min(QUIET, PATIENCE):
-                    self.last_fail = UserError(session.why(user, s))
-                    if now - moved > PATIENCE:
-                        raise self.last_fail
+                    state, _ = net.look(None if self.offline else time.monotonic() - 30) if session.dht else (net.OK, 0)
+                    if state == net.OK:
+                        if self.offline:                    # now everybody gets the usual time to answer
+                            self.offline, moved = None, now
+                            session.back(user)
+                        self.last_fail = UserError(session.why(user, s))
+                        if now - moved > PATIENCE:
+                            raise self.last_fail
+                    else:                       # that is not the fault of the torrent, so it does not count
+                        self.offline, moved = self.offline or now, now - min(QUIET, PATIENCE) - 0.01
+                        self.last_fail = UserError("waiting_network" if state == net.AWAY else "network_login")
                 else:
-                    self.last_fail = None
+                    self.last_fail = self.offline = None
+                core.doze(self)
                 if now - saved > SAVE_EVERY and user.answered >= user.asked:
                     saved = now
                     flushing = True             # what waits in memory would not be noted
@@ -754,7 +778,7 @@ class TorrentDownload:
                     counted, s = now, self.snapshot()
                     self.advisor.helping = self.advisor.helping or core.together
                     # While nothing comes at all there are no peers, and other devices would not find any either.
-                    self.plan = self.advisor.rest() if not self.first or core.limit.holding() or self.limit and self.rate > self.limit * 0.8 \
+                    self.plan = self.advisor.rest() if not self.first or self.offline or core.limit.holding() or self.limit and self.rate > self.limit * 0.8 \
                         else self.advisor.update(now, s["bytes"], s["total"] - s["done"], now - self.first > SETTLE)
                 plan = "help" if self.mode == "always" else self.plan if self.mode == "auto" else "alone"
                 if plan != "help":
@@ -779,7 +803,7 @@ class TorrentDownload:
                     for d in ways:
                         if d not in woken:
                             core.tell(d, self._title())
-                        if d not in woken or now - woken[d] > 60 and self.teams[d].tunnels and now - self.teams[d].worked > 30:
+                        if d not in woken or now - woken[d] > 60 and not self.offline and self.teams[d].tunnels and now - self.teams[d].worked > 30:
                             core.wake(d, d in woken)
                             woken[d] = time.time()
                 self._share_out(session, handle, user)

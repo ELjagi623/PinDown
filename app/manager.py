@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import after, core
+from . import after, core, net
 
 # Same folder names as Internet Download Manager, so files of both end up together.
 FOLDERS = {"models": "Models", "programs": "Programs", "documents": "Documents", "compressed": "Compressed",
@@ -18,6 +18,8 @@ _TYPES = {
     "music": "mp3 flac wav m4a aac ogg opus wma ape",
 }
 _BY_TYPE = {ext: name for name, exts in _TYPES.items() for ext in exts.split()}
+BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
+_SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
 _KEEP = ("id", "link", "title", "names", "renamed", "folder", "category", "status", "size", "done", "added", "ended",
          "took", "pc", "phone", "error", "paths")
 
@@ -66,6 +68,7 @@ class Manager:
         self.over = threading.Event()
         self.visitors = {}              # link -> core.Visitor, for links from the browser; never saved
         self.found = {}                 # link -> (sub-folder, files), from recent look-ups
+        self.expected = {}              # task id -> when the user opened its page, to begin it there once more
         self.unpacking = set()          # ids of finished downloads whose archive is being unpacked
         self.jobs = {}                  # task id -> _Running
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
@@ -90,8 +93,12 @@ class Manager:
             t.setdefault("torrent", "")
             t.setdefault("missing", 0)
             t.setdefault("start", None)
-            if t["status"] == "running":        # was active when PinDown closed: carry on
-                t["status"] = "waiting"
+            t.setdefault("page", "")
+            t.setdefault("signed", False)
+            t.setdefault("relinked", False)
+            # What was active when PinDown closed carries on, also what earlier versions gave up for want of a network.
+            if t["status"] == "running" or t["status"] == "error" and (t["error"] or {}).get("key") == "no_connection":
+                t["status"], t["error"] = "waiting", None
         return tasks
 
     def _save(self):
@@ -169,6 +176,7 @@ class Manager:
         category = category or category_of(files, sub)
         folder = os.path.normpath(os.path.join(folder or self.folder_for(category), sub))
         names = [f.path for f in files]
+        visitor = self.visitors.get(link)
         with self.lock:
             torrent = getattr(files[0], "torrent", "")
             old = self.same(link)
@@ -190,6 +198,8 @@ class Manager:
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
                     "missing": 0, "start": start, "media": media, "torrent": torrent,
+                    # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
+                    "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "stream": any(getattr(f, "stream", False) for f in files)}
             self.tasks.insert(0, task)
             self.rev += 1
@@ -241,10 +251,68 @@ class Manager:
             if len(files) == 1 and len(t["names"]) == 1:
                 if t["size"] and files[0].size != t["size"] and not t["stream"]:        # those are estimates
                     raise core.UserError("other_file")
+                if t["done"] and not (files[0].ranges or t["stream"] or t["torrent"]):
+                    raise core.UserError("link_restarts")       # rather than throw away silently what is there
                 t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
                 t["names"] = [files[0].path]
-            t["link"] = link
+            visitor = self.visitors.get(link)
+            t["link"], t["relinked"], t["signed"] = link, True, bool(visitor and visitor.cookie(link))
+            if visitor and visitor.referer:
+                t["page"] = visitor.referer
+        self.expected.pop(id, None)
         self.resume(id)
+
+    # ---- downloads that need the browser's cookies
+
+    def wanted(self):
+        """The downloads that cannot go on without the browser: [{"id", "link"}]"""
+        with self.lock:
+            return [{"id": t["id"], "link": t["link"].partition("#")[0]} for t in self.tasks if t["signed"] and
+                    (t["status"] == "error" and (t["error"] or {}).get("key") == "sign_in_again" or
+                     t["id"] in self.jobs and self.jobs[t["id"]].asks)]
+
+    def signed(self):
+        """Is there any download that may need the browser again?"""
+        with self.lock:
+            return any(t["signed"] and t["status"] != "finished" for t in self.tasks)
+
+    def visit(self, id, visitor):
+        """The browser's cookies for a download that is `wanted`. Returns whether it goes on with them."""
+        with self.lock:
+            t, run = self._task(id), self.jobs.get(id)
+            if not t or not t["signed"] or id not in [w["id"] for w in self.wanted()]:
+                return False
+            old, new = self.visitors.get(t["link"]), visitor.cookie(t["link"])
+            if not new or old and old.cookie(t["link"]) == new:         # the user has not signed in yet
+                return False
+            visitor.referer = visitor.referer or t["page"]
+            self.visitors[t["link"]] = visitor
+            self.found.pop(t["link"], None)
+        if run:
+            run.visited.set()
+        else:
+            self.resume(id)
+        return True
+
+    def expect(self, id):
+        """The user opens the page of a download, to begin it there once more. Returns the address of the page."""
+        with self.lock:
+            t = self._task(id)
+            if t and t["page"]:
+                self.expected[id] = time.time()
+            return t["page"] if t else ""
+
+    def continues(self, files):
+        """The unfinished download that this new one from the browser belongs to, if the user went to its page for it."""
+        with self.lock:
+            for id, when in list(self.expected.items()):
+                t = self._task(id)
+                if not t or time.time() - when > 3600 or t["status"] not in ("error", "paused"):
+                    del self.expected[id]
+                elif len(files) == len(t["names"]) == 1 and not t["stream"] and not t["torrent"] and t["size"] > 0 and files[0].size == t["size"] \
+                        and os.path.splitext(files[0].path)[1].lower() == os.path.splitext(t["names"][0])[1].lower():
+                    return id
+        return None
 
     def remove(self, id):
         """Take a download off the list. Finished files stay; unfinished pieces are deleted."""
@@ -338,6 +406,11 @@ class Manager:
         with self.lock:
             return any(t["status"] in ("waiting", "running") and not later(t) for t in self.tasks)
 
+    def locked_out(self):
+        """Does the network want a login before anything can go on?"""
+        with self.lock:
+            return any((run.retry or {}).get("key") == "network_login" for run in self.jobs.values())
+
     def paused(self):
         with self.lock:
             return any(t["status"] == "paused" for t in self.tasks)
@@ -429,7 +502,7 @@ class Manager:
                         self.rev += 1
                 if not self.jobs:
                     core.together = False       # everything is done: the next download decides anew
-                planned = any(map(later, self.tasks))
+                planned = any(map(later, self.tasks)) or any((since := run.waiting()) and net.worth_staying_awake(since) for run in self.jobs.values())
                 save = self._saved != self.rev or (self.jobs and time.time() - self._saved_at > 5)
             if save:
                 self._save()
@@ -460,6 +533,8 @@ class _Running:
     def __init__(self, manager, task):
         self.manager, self.task = manager, task
         self.job, self.error, self.snap, self.retry = None, None, None, None
+        self.offline = None                     # since when the network is gone, while the link is read
+        self.asks, self.visited = False, threading.Event()      # it needs the browser's cookies; they have come
         self.meter, self.speed, self.charged = core.Meter(), (0, 0, None), 0
         self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
         self.began, self.ended_at = time.time(), None
@@ -472,8 +547,7 @@ class _Running:
             found = self.manager.found.get(t["link"])
             if found and getattr(found[1][0], "torrent", "") != t["torrent"]:       # another file lies there by now
                 found = None
-            sub, files = found or (core._torrents().again(t["torrent"], t["link"]) if t["torrent"] else
-                                   self.manager.look_up(t["link"], media=t.get("media", False)))
+            sub, files = found or self._read()
             by_name = {f.path: f for f in files}
             if len(files) == len(t["names"]) == 1:
                 by_name = {t["names"][0]: files[0]}
@@ -493,6 +567,7 @@ class _Running:
                                          f.visitor, f.private)]
             if not getattr(f, "stream", False) and not t["torrent"]:
                 job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+                job.relinked = t["relinked"]
             if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
                 job.advisor.helping = True      # others helped before the pause, so they go on
             if not self.halt.is_set():
@@ -505,12 +580,37 @@ class _Running:
                     for e in job.entries:       # here, because thousands of files take a while
                         _mark_from_web(e.target)
         except core.UserError as e:
-            self.error = e
+            self.error = None if self.halt.is_set() and e.key in net.WAIT | net.LOST | {"sign_in_again"} else e
         except Exception as e:      # never leave a task running for ever
             self.error = core.UserError("unexpected", detail=f"{type(e).__name__}: {e}")
         finally:
             self.ended_at = time.time()
             self.ended.set()
+
+    def _read(self):
+        """What is behind the link now. Waits for the network, and for the browser if its cookies are needed again."""
+        t, m = self.task, self.manager
+        work = (lambda: core._torrents().again(t["torrent"], t["link"], m.visitors.get(t["link"]))) if t["torrent"] else \
+            lambda: m.look_up(t["link"], media=t.get("media", False))
+        read = lambda: net.patiently(work, t["link"], self.halt.is_set, self._gone, core.SITE_PATIENCE)
+        try:
+            return read()
+        except core.UserError as e:
+            if not t["signed"] or e.key not in (*_SIGNED_OUT, "not_found") or t["link"] in m.visitors:
+                raise
+        self._gone(core.UserError("waiting_browser"))
+        self.asks, end = True, time.time() + BROWSER_PATIENCE
+        while not self.visited.wait(0.2) and not self.halt.is_set() and time.time() < end:
+            pass
+        self.asks = False
+        self._gone(None)
+        if not self.visited.is_set():
+            raise core.UserError("sign_in_again")
+        return read()
+
+    def _gone(self, why):
+        self.offline = (self.offline or time.time()) if why and why.key in net.WAIT else None
+        self.retry = {"key": why.key, "values": why.values} if why else None
 
     def stop(self):
         self.halt.set()
@@ -524,6 +624,10 @@ class _Running:
             fail = self.snap.get("last_fail")
             self.retry = {"key": fail.key, "values": fail.values} if fail and sum(self.speed[:2]) < 5e4 else None
 
+    def waiting(self):
+        """Since when it only waits for the network while its link is read, or None."""
+        return self.offline if not self.job else None
+
     def stage(self):
         if self.halt.is_set():
             return "pausing"
@@ -534,5 +638,7 @@ class _Running:
     def outcome(self):
         error = self.error or (self.job.error if self.job else None)
         if error:
+            if self.task["signed"] and not self.task["torrent"] and error.key in _SIGNED_OUT:        # its cookies have expired
+                return "error", {"key": "sign_in_again", "values": {}}
             return "error", {"key": error.key, "values": error.values}
         return ("finished" if self.job and self.job.stage == "finished" else "paused"), None

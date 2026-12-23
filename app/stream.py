@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from collections import deque
 
-from . import core, mp4
+from . import core, mp4, net
 from .core import UserError
 
 WORKERS, WORKERS_MAX = 8, 32      # connections of the computer: at first, and when more of them are faster
@@ -102,7 +102,6 @@ class _Web:
             self.visitor.referer, self.visitor.agent = visitor.referer, visitor.agent
             self.visitor.cookies = list(visitor.cookies)
         self.lock, self.idle, self.busy, self.closed = threading.Lock(), {}, set(), False
-        self.proxies, self.direct = urllib.request.getproxies(), {}
 
     def headers(self, url, cookies=True):
         h = self.visitor.headers(url, cookies)
@@ -113,22 +112,21 @@ class _Web:
 
     def _connect(self, scheme, host, port):
         global _tls
-        proxy = self.proxies.get(scheme)
-        if host not in self.direct:
-            self.direct[host] = not proxy or bool(urllib.request.proxy_bypass(host))
-        via = None if self.direct[host] else urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
-        if via and via.scheme not in ("http", "https"):
-            via = None
-        there = (via.hostname, via.port or 80) if via else (host, port)
+        way = net.proxy(f"{scheme}://{f'[{host}]' if ':' in host else host}")
+        socks = way and way.startswith("socks")
+        via = urllib.parse.urlsplit(way) if way and not socks else None
+        word = net.login(way) if via else None
+        there = (via.hostname, via.port) if via else (host, port)
         if scheme == "https":
             _tls = _tls or ssl.create_default_context()
             c = http.client.HTTPSConnection(*there, timeout=TIMEOUT, context=_tls)
             if via:
-                c.set_tunnel(host, port)
+                c.set_tunnel(host, port, {"Proxy-Authorization": word} if word else None)
         else:
             c = http.client.HTTPConnection(*there, timeout=TIMEOUT)
-        c._create_connection = _dial
+        c._create_connection = (lambda place, timeout=TIMEOUT, source=None: net.socks(way, place, timeout)) if socks else _dial
         c.whole = bool(via) and scheme == "http"        # such a proxy wants the full address
+        c.word = {"Proxy-Authorization": word} if word and c.whole else {}
         return c
 
     def open(self, url, span=None, cookies=True):
@@ -154,7 +152,7 @@ class _Web:
                 with self.lock:
                     self.busy.add(c)
                 try:
-                    c.request("GET", url.partition("#")[0] if c.whole else path, headers=headers)
+                    c.request("GET", url.partition("#")[0] if c.whole else path, headers={**headers, **c.word})
                     r = c.getresponse()
                     break
                 except (OSError, http.client.HTTPException, ValueError, AttributeError) as e:
@@ -864,7 +862,7 @@ def look_up(url, visitor=None, name=None):
         if not _is_list(data):
             head = data[:1024].lstrip().lower()
             if head.startswith((b"<!doctype html", b"<html")):
-                raise UserError("web_page")
+                raise UserError("network_login" if net.login_page(page, final) else "web_page")
             return core.look_up(page, visitor)          # perhaps an ordinary file after all
         text = data.decode("utf-8", "replace").lstrip("\ufeff \t\r\n")
         source = (_Hls if text.startswith("#EXTM3U") else _Dash)(web, final, text)
@@ -937,7 +935,8 @@ class StreamDownload:
         self.bytes, self.useful, self.by = {"pc": 0}, {"pc": 0}, {}
         self.phones, self.phone_note, self.looking = [], "standby", False
         self.stage, self.error, self.checked, self.missing = "downloading", None, 0, 0
-        self.fail_since, self.last_fail = None, None
+        self.fail_since, self.last_fail, self.failed = None, None, 0.0
+        self.offline, self.awake = None, True           # since when the network is gone; is the computer kept from sleeping?
         self.web = None
         self.queue, self.active, self.left = deque(), set(), 0
         self.tracks, self.fraction, self.base = [], 0.0, 0
@@ -1058,7 +1057,8 @@ class StreamDownload:
             with open(os.path.join(self.work, "state.json"), encoding="utf-8") as f:
                 state = json.load(f)
             if not remote.chosen and state["quality"] != remote.quality:    # go on with what was begun
-                remote.choose(state["quality"], state.get("language"))
+                net.patiently(lambda: remote.choose(state["quality"], state.get("language")), remote.page_url, self.halt.is_set,
+                              self._gone, core.SITE_PATIENCE)
         except (OSError, ValueError, KeyError, TypeError):
             pass
         plan = remote.plan
@@ -1139,6 +1139,7 @@ class StreamDownload:
                 if self.halt.is_set():
                     raise _Stopped()
                 self.news.wait(1)
+                core.doze(self)
             if self.halt.is_set():
                 raise _Stopped()
         return None if segment.missing else mp4.Source([os.path.join(self.work, p.name) for p in segment.parts],
@@ -1325,14 +1326,21 @@ class StreamDownload:
 
     def _trouble(self, device, part, why):
         if device != "pc":                              # trouble with a helper must never end the download
-            self.halt.wait(1)
+            self.halt.wait(15 if self.offline else 1)
             return
-        now, s = time.time(), part.segment
+        s, code = part.segment, why.code if isinstance(why, _Refused) else 0
+        why_ = net.explain(core.status_error(code, False) if code else why, s.url, self.halt.is_set)
+        if why_.key in net.WAIT:                        # not an error, however long it takes
+            self._gone(why_)
+            if net.wait(lambda: self.halt.is_set() or not self.left, 3, self._gone) and self.offline:
+                self._gone(None)
+            return
+        now = time.time()
         with self.lock:
             part.fails += 1
-            self.fail_since = self.fail_since or now
-            code = why.code if isinstance(why, _Refused) else 0
-            self.last_fail = core.status_error(code, False) if code else why
+            if not self.fail_since or now - self.failed > 2 * 60:           # the computer was asleep in between
+                self.fail_since = now
+            self.last_fail, self.failed = why_, now
             lasted, fails, late = now - self.fail_since, part.fails, bool(self.tracks and self.base)
         if code in (429, 503, 509) or code == 403 and fails == 1 and late:
             # Too many at once, or too fast: do less for a while.
@@ -1345,12 +1353,20 @@ class StreamDownload:
         if code in (404, 410) and fails >= (2 if s.optional else 4) and (late or s.optional):
             self._miss(s)
             return
-        patience = core.NET_PATIENCE if not code and why.key == "no_connection" else core.SITE_PATIENCE
+        patience = core.NET_PATIENCE if not code and why_.key in net.LOST else core.SITE_PATIENCE
         if code in (401, 403, 404, 410) and not late and fails >= 4:
             patience = 0                                # not even the first ones work
         if lasted > patience and not (code == 429 and lasted < core.NET_PATIENCE):
             self._fatal(self.last_fail)
         self.halt.wait(min(0.3 * 2 ** fails, 5))
+
+    def _gone(self, why):
+        """Says that the network is gone, or that it is back."""
+        with self.lock:
+            self.last_fail = why
+            self.offline = (self.offline or time.time()) if why and why.key in net.WAIT else None
+            if self.offline:
+                self.fail_since = None
 
     def _miss(self, s):
         """The site does not have this segment. One or two may be missing; the video then jumps a little."""
@@ -1435,6 +1451,8 @@ class StreamDownload:
             if length == 0:
                 raise _Refused(404)
             packed = "gzip" in (r.headers.get("Content-Encoding") or "").lower()
+            if "text/html" in (r.headers.get("Content-Type") or "").lower() and not packed and r.peek(64).lstrip()[:1] == b"<":
+                return UserError("web_page")        # some sites call their parts that, but this is one: nothing of it gets into the file
             if part.whole and not span and length and length > PART * 1.5 and not s.key and not packed \
                     and r.headers.get("Accept-Ranges", "").lower() == "bytes" and self._share(part, length):
                 path = os.path.join(self.work, part.name)
@@ -1539,7 +1557,8 @@ class StreamDownload:
             if all(p.size for p in s.parts):
                 self._known(s, sum(p.size for p in s.parts))
             self.times.append(time.time() - part.began)
-            self.fail_since = self.last_fail = None
+            if device == "pc" or not self.offline:      # others may have a network of their own
+                self.fail_since = self.last_fail = self.offline = None
             if self.limit < WORKERS and time.time() - self.calm > 5:    # the site is content again
                 self.limit, self.calm = self.limit + 1, time.time()
             self.news.notify_all()
@@ -1569,6 +1588,8 @@ class StreamDownload:
                         good = not r.will_close and not r.length
                     finally:
                         self.web.done(c, good)
+                if key.lstrip()[:1] == b"<" and (why := net.explain(UserError("web_page"), url, self.halt.is_set)).key in net.WAIT:
+                    raise why                           # the login page of the network
                 if len(key) != 16:                      # only the site's own player knows what to do with this
                     self._fatal(UserError("protected"))
                     raise _Stopped()
@@ -1589,7 +1610,7 @@ class StreamDownload:
             if self.mode == "auto" and now - asked >= 1:
                 asked, s = now, self.snapshot()
                 advisor.helping = advisor.helping or core.together
-                self.advice = advisor.rest() if core.limit.holding() else \
+                self.advice = advisor.rest() if core.limit.holding() or self.offline else \
                     advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
             if self.mode == "auto":
                 plan = self.advice

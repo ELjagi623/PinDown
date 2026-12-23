@@ -31,7 +31,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Pair once**: paired computers find each other again and help automatically. There is no fixed main device: the computer on which a download is started coordinates it.
 - **Runs in the background**: PinDown starts with the computer and waits in the system tray or menu bar.
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.
-- **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash.
+- **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash. If the network is lost or requires sign-in, downloads wait and continue on their own.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
@@ -157,7 +157,8 @@ Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downlo
 ## Privacy
 
 - PinDown has no account, no analytics and no server of its own.
-- Cookies from the browser extension stay on the computer. They are sent only to the site they belong to and never to a phone.
+- Cookies from the browser extension stay on the computer. They are sent only to the site they belong to and never to a phone. They are not saved to disk: after a restart, PinDown requests them from the extension again for unfinished downloads.
+- When a connection fails, PinDown checks for internet access at the addresses that Windows, iOS and Android phones use for this purpose. Nothing about the download is included.
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
