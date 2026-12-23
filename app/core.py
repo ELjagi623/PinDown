@@ -1167,7 +1167,7 @@ class Download:
         speed = rate()
         while speed and not self.refused and not limit.holding() and len(threads) < WORKERS_MAX:
             s = self.snapshot()
-            if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * ENDING:
+            if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * (ENDING + 2 * self.delay.get("pc", 0)):
                 break
             enough = threading.Event()
             threads.extend(self._spawn("pc", enough) for _ in range(WORKERS))
@@ -1383,15 +1383,15 @@ class Download:
         """Is it worth taking work off this connection? A new one takes a while until it brings anything. And where the whole
         line is limited, the last ones get faster when the others are done, so that helping would only cost: in the last
         seconds this is watched for a moment first."""
-        needs = self._seconds(job, size)
-        if not needs or needs - self._together(device, size, needs) < max(GAIN, self.delay.get(device, 0) / 2):
+        needs, delay = self._seconds(job, size), self.delay.get(device, 0)
+        if not needs or needs - self._together(device, size, needs) < max(GAIN, delay / 2):
             return False
-        if needs > size * 1e6 or self.idle_since and time.time() - self.idle_since > 1:       # one that has stopped gets no faster
-            return True
+        if needs > size * 1e6 or self.idle_since and time.time() - self.idle_since > max(1, delay / 2):
+            return True                                     # one that has stopped gets no faster
         jobs = [self.jobs[i] for a in self.active.values() for i in a]
         speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
         left = sum(map(self._rest, jobs)) + sum(len(f) * e.piece for e, f in self.free.items())
-        if speed and left / speed > ENDING:
+        if speed and left / speed > ENDING + 2 * delay:
             return True
         self.idle_since = self.idle_since or time.time()
         return False
