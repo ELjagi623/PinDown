@@ -43,7 +43,7 @@ SITE_PATIENCE = 60
 PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
 ENDING = 4                        # in the last seconds, first see whether the others get faster by themselves
 STUCK = 20                        # seconds without data before another device's connection is dropped
-SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
+SAVE_EVERY = 2                    # seconds between notes of what has arrived, for the case of a crash
 LINKS, TEXT = 500, 1_000_000      # the most links taken from one text; how much of it is read
 LINK_LIFETIME = 40 * 60           # Hugging Face links live one hour; renew earlier
 UA = "PinDown/1.0"
@@ -855,7 +855,6 @@ class _Entry:
         self.digest, self.asking = None, None       # a checksum the site publishes elsewhere
         self.spread = True                # may write anywhere in the file without delay
         self.have = {}                    # unfinished piece -> bytes already on disk from its start
-        self.saved = 0.0                  # when the list of pieces was last written
         self._cut(min(max(-(-remote.size // 256 // GRAIN) * GRAIN, PIECE_MIN), PIECE_MAX))
 
     def _cut(self, piece):
@@ -906,15 +905,17 @@ class _Entry:
         else:
             self.spread = _sparse(self.part, True)
 
-    def save(self, moving=None):
-        """`moving` holds the pieces that are arriving right now, like `have`."""
+    def note(self, moving=None):
+        """What to remember. `moving` holds the pieces that are arriving right now, like `have`."""
+        return {"size": self.remote.size, "id": self.remote.identity, "piece": self.piece, "done": sorted(self.done),
+                "have": sorted({**self.have, **(moving or {})}.items()), "by": dict(self.by)}
+
+    def save(self, note=None):
+        text = json.dumps(note or self.note())
         tmp = self.state + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"size": self.remote.size, "id": self.remote.identity, "piece": self.piece,
-                       "done": sorted(self.done), "have": sorted({**self.have, **(moving or {})}.items()),
-                       "by": self.by}, f)
+            f.write(text)
         os.replace(tmp, self.state)
-        self.saved = time.time()
 
     def bytes_done(self):
         """Bytes in finished pieces."""
@@ -999,6 +1000,7 @@ class Download:
         self.entries = [_Entry(f, folder) for f in files]
         self.total = sum(max(f.size, 0) for f in files)
         self.lock = threading.RLock()
+        self.saving, self.noted = threading.Lock(), {}      # entry -> what was written last
         self.halt = threading.Event()       # user paused, or fatal error
         self.arrived = threading.Event()    # nothing is left to fetch
         self.free = {}                      # entry -> pieces nobody works on
@@ -1086,6 +1088,8 @@ class Download:
                 grower.start()
                 watcher = threading.Thread(target=self._watch, daemon=True)
                 watcher.start()
+                keeper = threading.Thread(target=self._keep, daemon=True)
+                keeper.start()
                 for t in threads:           # the list may still grow while this runs
                     t.join()
                 self.arrived.set()
@@ -1093,6 +1097,7 @@ class Download:
                 self._kill_all()
                 watcher.join()
                 grower.join()
+                keeper.join()
             for t in helpers:
                 t.join()
             if self.error:
@@ -1122,14 +1127,26 @@ class Download:
             _keep_awake(False)
 
     def _save_all(self):
-        with self.lock:
-            for e in self.entries:
-                if not e.finished and e.remote.ranges and (e.done or e.have or e.by):
-                    self._save(e)
+        """Nobody has to wait for the disk meanwhile: with a virus scanner this can take half a second."""
+        with self.saving:
+            notes = []
+            with self.lock:
+                for e in self.entries:
+                    if not e.finished and e.remote.ranges and (e.done or e.have or e.by):
+                        moving = {n: max(a.values()) for (x, n), a in self.active.items() if x is e and any(a.values())}
+                        notes.append((e, e.note({n: max(got, e.have.get(n, 0)) for n, got in moving.items()})))
+            for e, note in notes:
+                if note != self.noted.get(e):
+                    e.save(note)
+                    self.noted[e] = note
 
-    def _save(self, entry):
-        moving = {n: max(a.values()) for (e, n), a in self.active.items() if e is entry and any(a.values())}
-        entry.save({n: max(got, entry.have.get(n, 0)) for n, got in moving.items()})
+    def _keep(self):
+        """Notes what has arrived every few seconds, for the case of a crash."""
+        while not self.halt.is_set() and not self.arrived.wait(SAVE_EVERY):
+            try:
+                self._save_all()
+            except OSError:                 # perhaps a virus scanner is looking at the file; next time
+                pass
 
     def _ask_digest(self, entry):
         entry.digest = github_digest(entry.remote.page_url, entry.remote.size)
@@ -1178,17 +1195,11 @@ class Download:
         """Decides if other devices are needed, and lets everybody help who is there."""
         global together
         crew, woken = {}, {}
-        asked, looked, saved, forgave = 0.0, 0.0, time.time(), time.time()
+        asked, looked, forgave = 0.0, 0.0, time.time()
         lonely = None                       # since when we call and nobody comes
         private = any(e.remote.private for e in self.entries)
         while not self.halt.is_set() and not self._finished_all():
             now = time.time()
-            if now - saved > SAVE_EVERY:
-                saved = now
-                try:
-                    self._save_all()
-                except OSError:             # perhaps a virus scanner is looking at the file; next time
-                    pass
             if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
@@ -1426,8 +1437,6 @@ class Download:
                     _kill(self.procs[i])
             self.active.pop((e, n), None)
             self.fail_since, self.last_fail = None, None
-            if time.time() - e.saved > 1:
-                self._save(e)
         elif not tries:
             self.active.pop((e, n), None)
         if n + 1 > job.last or n + 1 not in self.free[e] or n + 1 in e.have or self.halt.is_set():
