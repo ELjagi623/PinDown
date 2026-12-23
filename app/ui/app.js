@@ -391,7 +391,9 @@ function openNew(link = "", replace = null) {
   $("#start").value = "";
   $("#start").onchange();
   useLink(link);
-  if (!$("#new").open) $("#new").showModal();
+  const d = $("#new");
+  if (d.classList.contains("leaving")) { clearTimeout(d.leaving); d.classList.remove("leaving"); }      // a link from the browser comes at any moment
+  if (!d.open) d.showModal();
   $("#link").focus();
 }
 window.openNew = openNew;
@@ -585,7 +587,7 @@ function closeSheet(d) {
   if (d.id === "welcome") welcomed();
   if (d.id === "new") for (const o of check.all || [check]) giveUp(o);
   d.classList.add("leaving");
-  setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
+  d.leaving = setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
 }
 for (const b of $$("[data-close]")) b.onclick = () => closeSheet(b.closest("dialog"));
 for (const d of $$("dialog")) {
