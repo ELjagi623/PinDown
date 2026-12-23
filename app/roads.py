@@ -81,7 +81,16 @@ class Phone:
             s.close()
             raise
 
+    def _tidy(self):
+        """Take back what a PinDown that crashed has left in adb. On the phone nothing stays."""
+        left = re.findall(rf"^{re.escape(self.serial)} tcp:(\d+) localabstract:(pindown-\w+)\s*$", core.adb("forward", "--list"), re.M)
+        there = core.adb("-s", self.serial, "shell", "cat /proc/net/unix; echo end") if left else ""
+        for port, name in left if there.rstrip().endswith("end") and "@" in there else ():
+            if name not in there:
+                core.adb("-s", self.serial, "forward", "--remove", f"tcp:{port}", timeout=5)
+
     def _start(self):
+        self._tidy()
         name = "pindown-" + secrets.token_hex(6)
         file, self.secret = f"/data/local/tmp/{name}.dex", secrets.token_hex(16)
         core.adb("-s", self.serial, "push", PROGRAM, file)

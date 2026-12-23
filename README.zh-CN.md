@@ -34,7 +34,7 @@
 - **稳定下载**：动态分段、自动重试，暂停、重启或意外退出后均可断点续传。
 - **浏览器扩展**：接管 Chrome 和 Edge 的下载，在视频上显示下载按钮，并列出网页中的全部文件。
 - **流媒体视频**：将 HLS 和 DASH 视频保存为单个 MP4 文件，可选择清晰度。
-- **BT 下载**：支持磁力链接和 `.torrent` 种子文件，可选择需要下载的文件。安装浏览器扩展后，点击网页中的磁力链接即可添加。下载期间限制上传速度，完成后停止上传。
+- **BT 下载**：支持磁力链接和 `.torrent` 种子文件，可选择需要下载的文件。已配对的电脑和通过 USB 连接的安卓手机可参与下载。安装浏览器扩展后，点击网页中的磁力链接即可添加。下载期间限制上传速度，完成后停止上传。
 - **限速与定时**：限制所有任务的总下载速度，或设定开始时间，例如在夜间下载。
 - **批量下载**：一次粘贴多个链接，逐一检查后统一添加。
 - **Hugging Face**：下载完整的模型、数据集或指定文件。Hugging Face 和 GitHub Release 文件会按官方校验值进行校验。
@@ -133,11 +133,12 @@ python pindown.py "magnet:?xt=..." -o 文件夹          # 同样支持磁力链
 | iPhone 和 iPad（USB） | 已在 iPhone 上测试，仅支持 Windows |
 | iPhone 和 iPad（Wi-Fi） | 需要 iOS 15 或更高版本，尚未在真机上测试 |
 | 多台电脑 | 已在同一网络的多个 PinDown 之间测试 |
+| 多设备 BT 下载 | 已通过 USB 连接的安卓手机及多个 PinDown 之间测试 |
 | macOS（仅限 Apple 芯片） | 已在 macOS 15 和 27 上通过自动测试，尚未经过日常使用 |
 | iPhone App | 仅提供源代码，已在 iOS 模拟器中测试 |
 | Linux | 可从源码运行，尚未测试 |
 
-不支持网盘页面、ed2k 链接和 FTP 链接。BT 下载仅使用本机，在 Mac 上需要 macOS 15 或更高版本。如果服务器不支持分段下载，则仅使用电脑下载。
+不支持网盘页面、ed2k 链接和 FTP 链接。BT 下载在 Mac 上需要 macOS 15 或更高版本；iPhone、iPad 和未连接数据线的手机不参与 BT 下载。如果服务器不支持分段下载，则仅使用电脑下载。
 
 ## 隐私
 
@@ -146,9 +147,9 @@ python pindown.py "magnet:?xt=..." -o 文件夹          # 同样支持磁力链
 - 剪贴板仅用于识别下载链接，会忽略密码管理器标记为私密的内容，也可以关闭此功能。
 - Hugging Face 令牌从本机读取，仅发送给 huggingface.co。
 - 配对密钥仅保存在两台设备上。链接经过加密，所有数据均校验是否被篡改；仅在打开“添加设备”时，其他电脑才能发现此电脑。
-- 协助下载的电脑仅访问互联网地址，不会访问其所在局域网中的设备。
+- 协助下载的电脑仅连接互联网地址，不会连接其所在局域网中的设备。
 - 为确认 iPhone 与电脑处于同一网络且未使用移动数据，PinDown 会通过 Cloudflare 或 ipify 比较公网 IP 地址。
-- 进行 BT 下载时，其他参与者可以看到此电脑的公网 IP 地址，所有 BT 软件均如此。
+- 进行 BT 下载时，其他参与者可以看到此电脑及协助设备的公网 IP 地址，所有 BT 软件均如此。
 - 检查更新时仅向 GitHub 请求一个公开文件，可在设置中关闭。
 
 ## 从源码构建
@@ -161,7 +162,7 @@ python pindown.py        # 运行
 
 在搭载 Apple 芯片的 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
 
-`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。
+`android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，以及手机参与 BT 下载所需的小程序，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。
 
 ## 许可证
 

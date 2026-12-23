@@ -7,6 +7,7 @@ if ($LASTEXITCODE) { exit 1 }
 # The floating ball, the sliding card and phones without a cable. PinDown works without them, just with less.
 if (-not (Test-Path app\native\PinDown.Native.dll)) { & native\build.ps1 }
 if (-not (Test-Path app\native\PinDown.apk)) { Write-Warning "app\native\PinDown.apk is missing. Run android\build.ps1 first to include it." }
+if (-not (Test-Path app\native\relay.dex)) { Write-Warning "app\native\relay.dex is missing, so phones will not take part in torrents. Run android\build.ps1 -RelayOnly first to include it." }
 $native = if (Test-Path app\native) { "--add-data", "app\native;app\native" } else { @() }
 # What Windows shows in the properties of the program.
 $version = [regex]::Match((Get-Content app\__init__.py -Raw), '"([\d.]+)"').Groups[1].Value

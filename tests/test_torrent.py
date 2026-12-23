@@ -17,7 +17,7 @@ import urllib.parse
 from unittest import mock
 
 import test_core as T
-from app import core, manager, roads, torrent
+from app import core, manager, peers, roads, torrent
 
 try:
     import libtorrent as lt
@@ -718,6 +718,29 @@ class TorrentTests(unittest.TestCase):
             core.together = False
             time.sleep(4)
             self.assertEqual(job.snapshot()["phones"], [])
+
+    @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
+    def test_a_paired_computer_helps(self):
+        """Over the real line between two PinDowns. Here both have the same address, so nobody but the other one calls the sharers."""
+        first = 45000 + os.getpid() % 2000 * 4
+        ports, key = range(first, first + 4), os.urandom(32)
+        a, b = (peers.Peers(os.path.join(self.dir, n), places={"127.0.0.1": "127.0.0.1"}, ports=ports) for n in "ab")
+        self.addCleanup(a.close), self.addCleanup(b.close)
+        for x, y in ((a, b), (b, a)):
+            x.cost = lambda here: ""
+            x._keep_peer(y.id, key, {"name": "Desk", "kind": "windows"}, "127.0.0.1")
+        self.wait(lambda: a.look()[0], 20, "they do not find each other")
+        data = self.make("big.bin", {"": 24 * MB}, tracker=False)
+        self.crowd(data)
+        job = self.helped(self.put(data), a)
+        self.wait(lambda: job.handle)
+        next(iter(torrent._sessions[0].users.values())).known.update((ip, p) for p, ip in Web.at.items())
+        device = "lan:" + b.id
+        self.wait(lambda: job.bytes.get(device, 0) > 2 * MB)
+        self.assertEqual((b.helping()[0]["title"], b.helping()[0]["id"]), ("big.bin", a.id))
+        s = self.checked(job, "", "big.bin")
+        self.assertGreater(s["by"][device], 20 * MB)
+        self.wait(lambda: not b.helping(), 10)
 
     def test_devices_that_cannot_help_with_torrents(self):
         data = self.make("big.bin", {"": 6 * MB})

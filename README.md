@@ -34,7 +34,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
-- **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Uploading is limited during the download and stops when it is complete.
+- **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
 - **Speed limit and schedule**: limit the total speed of all downloads, or set a start time, such as during the night.
 - **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
 - **Hugging Face**: downloads whole models and datasets or selected files. Files are checked against their published checksums, as are GitHub release files.
@@ -133,11 +133,12 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
+| BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
 | iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |
 
-Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downloads use this computer only and need macOS 15 or later on a Mac. If a server does not support partial downloads, only the computer is used.
+Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downloads need macOS 15 or later on a Mac; iPhones, iPads and phones without a cable do not take part in them. If a server does not support partial downloads, only the computer is used.
 
 ## Privacy
 
@@ -146,9 +147,9 @@ Cloud drive pages, ed2k links and FTP links are not supported. BitTorrent downlo
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
-- A computer that assists fetches only addresses on the internet, never devices in its own network.
+- A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
-- During a BitTorrent download, the other participants can see the public IP address of this computer, as with any BitTorrent program.
+- During a BitTorrent download, the other participants can see the public IP address of this computer and of the devices that assist, as with any BitTorrent program.
 - Update checks request a public file from GitHub and can be turned off in Settings.
 
 ## Building from source
@@ -161,7 +162,7 @@ python pindown.py        # run
 
 On a Mac with Apple silicon, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
 
-`android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them.
+`android\build.ps1` builds the Android app, and the small program that lets a phone take part in BitTorrent downloads, with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them.
 
 ## License
 

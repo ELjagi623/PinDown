@@ -12,9 +12,12 @@ for s in 16 32 128 256; do
   sips -z $((s * 2)) $((s * 2)) app/ui/icon.png --out build/icon.iconset/icon_${s}x${s}@2x.png > /dev/null
 done
 iconutil -c icns build/icon.iconset -o build/icon.icns
+# Built on Windows by android\build.ps1. Without it, phones do not take part in torrents.
+relay=""
+[ -f app/native/relay.dex ] && relay="--add-data app/native/relay.dex:app/native" || echo "app/native/relay.dex is missing."
 .venv/bin/python -m PyInstaller --noconfirm --clean --windowed --log-level ERROR --name PinDown --icon build/icon.icns \
   --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "app/libtorrent-license.txt:app" --add-data "extension:app/extension" \
-  --exclude-module PIL --exclude-module tkinter pindown.py
+  $relay --exclude-module PIL --exclude-module tkinter pindown.py
 app=dist/PinDown.app
 dmg="dist/PinDown-$version-mac-apple-silicon.dmg"
 plist="$app/Contents/Info.plist"
