@@ -204,7 +204,7 @@ function drawList() {
   }
   put($("#heading"), t(view));
   $("#clear").hidden = view !== "finished" || !show.length;
-  const moving = tasks.some((x) => ["waiting", "running"].includes(x.status)), stopped = tasks.some((x) => ["paused", "error"].includes(x.status));
+  const moving = tasks.some((x) => ["waiting", "running"].includes(x.status) && !planned(x)), stopped = tasks.some((x) => ["paused", "error"].includes(x.status));
   $("#all-toggle").hidden = view === "finished" || !(moving || stopped) || tasks.filter((x) => x.status !== "finished").length < 2;
   $("#all-toggle").dataset.action = moving ? "pause" : "resume";
   put($("#all-toggle"), t(moving ? "pause_all" : "resume_all"));
@@ -398,6 +398,8 @@ const giveUp = (o) => { if (o.state === "busy" && /^magnet:/i.test(o.link)) api.
 function forget() { clearTimeout(typing); for (const o of check.all || [check]) giveUp(o); check = { link: "" }; folder = null; drawCheck(); }
 /* The field grows with its lines, one link in each. */
 function fitLink() { const e = $("#link"), n = e.value.split("\n").length; e.style.height = Math.min(n, 5) * 22 + 14 + "px"; }
+const MOST = 500;                                       // links at once
+function some(links) { if (links.length > MOST) toast(t("links_most", { n: MOST })); return links.slice(0, MOST); }
 const lines = (value) => [...new Set(value.split("\n").map((v) => v.trim()).filter(Boolean))];
 function useLink(value) {
   forget();
@@ -529,8 +531,12 @@ $("#link").oninput = () => {
 $("#link").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#take").click(); } };
 $("#link").onpaste = async (e) => {                      // only the links of a longer text, each in its own line
   e.preventDefault();
-  const plain = e.clipboardData.getData("text/plain"), found = await api.links(plain), box = $("#link");
-  box.setRangeText(found.join("\n") || plain.trim(), box.selectionStart, box.selectionEnd, "end");
+  const plain = e.clipboardData.getData("text/plain"), found = some(await api.links(plain)), box = $("#link");
+  const from = relink ? 0 : box.selectionStart, to = relink ? box.value.length : box.selectionEnd;
+  let words = found.join("\n") || plain.trim();
+  if (found.length && /\S$/.test(box.value.slice(0, from))) words = "\n" + words;         // a second link goes below the first
+  if (found.length && /^\S/.test(box.value.slice(to))) words += "\n";
+  box.setRangeText(words, from, to, "end");
   forget();
   fitLink();
   consider(0);
@@ -538,7 +544,7 @@ $("#link").onpaste = async (e) => {                      // only the links of a 
 const startTime = () => $("#start").value ? $("#start-time").value : null;
 $("#start").onchange = () => { const later = !!$("#start").value; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
 $("#open-torrent").onclick = async () => { const p = await api.pick_torrents(); if (p) useLink(p); };
-$("#paste").onclick = async () => { useLink(await api.paste()); $("#link").focus(); };
+$("#paste").onclick = async () => { useLink(some((await api.paste()).split("\n")).join("\n")); $("#link").focus(); };
 $("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
 $("#new-change").onclick = async () => { const p = await api.pick_folder($("#new-folder").textContent); if (p) { folder = p; $("#new-folder").textContent = p; } };
@@ -837,7 +843,7 @@ addEventListener("drop", async (e) => {
     if (paths.some(Boolean)) openNew(paths.filter(Boolean).join("\n"));
     return;
   }
-  const found = await api.links(e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain"));
+  const found = some(await api.links(e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain")));
   if (found.length) openNew(found.join("\n"));
 });
 
