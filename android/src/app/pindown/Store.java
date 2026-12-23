@@ -66,7 +66,7 @@ final class Store {
         save(c, k);
         List<Link> l = new ArrayList<>(links(c));
         if (l.removeIf(x -> x.id.equals(Keys.hex(gone.id)))) saveLinks(c, l);
-        for (Files.Batch b : Files.waiting(gone)) Files.drop(c, b);
+        Files.forget(c, gone);
     }
 
     /** A computer that was paired anew has a new code; the old entry of the same name is of no use any more. */

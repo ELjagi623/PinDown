@@ -341,13 +341,26 @@ final class Files {
                 of > 1 ? name.indexOf('/') < 0 ? s.getString(R.string.files, of) : title : real, true);
     }
 
-    /** What arrived last, for the main screen: [{"name", "from"}] */
+    /** What arrived in the last days, for the main screen: [{"name", "from", "when"}] */
     static JSONArray recent(Context c) {
-        try { return new JSONArray(Store.all(c).getString("received", "[]")); } catch (JSONException e) { return new JSONArray(); }
+        JSONArray a = new JSONArray();
+        try {
+            JSONArray all = new JSONArray(Store.all(c).getString("received", "[]"));
+            for (int i = 0; i < all.length(); i++) if (all.getJSONObject(i).optLong("when") > System.currentTimeMillis() - 7 * 86400000L) a.put(all.get(i));
+        } catch (JSONException e) { /* start fresh */ }
+        return a;
+    }
+
+    /** A computer is not paired any more, so nothing of it is on the screen either. The files stay. */
+    static synchronized void forget(Context c, Keys k) {
+        JSONArray old = recent(c), a = new JSONArray();
+        for (int i = 0; i < old.length(); i++) if (!old.optJSONObject(i).optString("from").equals(k.name)) a.put(old.opt(i));
+        Store.all(c).edit().putString("received", a.toString()).apply();
+        for (Batch b : waiting(k)) drop(c, b);
     }
 
     private static void recent(Context c, String name, String from) throws JSONException {
-        JSONArray old = recent(c), a = new JSONArray().put(new JSONObject().put("name", name).put("from", from));
+        JSONArray old = recent(c), a = new JSONArray().put(new JSONObject().put("name", name).put("from", from).put("when", System.currentTimeMillis()));
         for (int i = 0; i < old.length() && i < 2; i++) a.put(old.get(i));
         Store.all(c).edit().putString("received", a.toString()).apply();
     }

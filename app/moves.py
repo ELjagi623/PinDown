@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections import deque
 
 from . import after, core, manager, seal, web
@@ -885,7 +886,7 @@ class Moves:
                 tops = job.setdefault("tops", {})
                 for k in range(1, 1000):                # a folder of its own for this set
                     top = tops.get(inside[0]) or f"{PHONE}/{inside[0]}" + (f" ({k})" if k > 1 else "")
-                    if inside[0] in tops or ask(f"mkdir {q(top)}")[1]:
+                    if inside[0] in tops or ask(f"[ ! -e {q(top)} ] && mkdir {q(top)}")[1]:       # Android's mkdir alone finds an old one good enough
                         break
                 tops[inside[0]] = top
                 ask(f"mkdir -p {q('/'.join([top, *inside[1:-1]]))}")
@@ -902,9 +903,15 @@ class Moves:
                     raise No("write")
             else:
                 raise No("write")
+            shown = top if len(inside) > 1 else name
+            if shown not in job.setdefault("shown", []):
+                job["shown"].append(shown)
             i["sent"] = True
             base += size
             told(0)
+        for some in range(0, len(job.get("shown", ())), 20):        # so that other apps know them, with their size
+            ask("; ".join("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "
+                          + q("file://" + urllib.parse.quote(p.replace("/sdcard/", "/storage/emulated/0/", 1))) for p in job["shown"][some:some + 20]), 120)
         ask(f"cmd notification post -t {q(self.words(job))} pindown-file {q(job['title'] + (' ...' if job['count'] > 1 else ''))}")
 
     words = staticmethod(lambda job: "PinDown")         # what the phone shows above the name of the file
