@@ -1,0 +1,29 @@
+/* Files between the user's own devices, see send.js. */
+#moves { flex: none; max-height: 42%; overflow-y: auto; margin: 0 16px 8px; border-radius: 13px; background: var(--fill); }
+#moves:empty { display: none; }
+#moves li { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 6px 6px 6px 8px; }
+#moves li + li { border-top: 1px solid var(--line); }
+#moves .tile { background: none; color: var(--blue); }
+#moves :is([data-status="waiting"], [data-status="queued"]) .tile, #moves [data-status="failed"] .tile { color: var(--soft); }
+#moves [data-status="sent"] .tile { color: var(--green); }
+#moves .bar { margin: 5px 0 4px; }
+#moves :is([data-status="sent"], [data-status="failed"]) .bar { display: none; }
+#moves [data-status="waiting"] .bar i { background: var(--soft); opacity: .6; }
+#moves .icon { margin-left: -8px; }
+
+#send-what li { display: flex; align-items: baseline; gap: 12px; padding: 4px 0; }
+#send-what span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#send-what:empty, #send-to[hidden] { display: none; }
+#send-none { padding: 26px 20px; border: 1.5px dashed var(--track); border-radius: 14px; color: var(--soft); text-align: center; text-wrap: balance; }
+#send-to .part { margin: 0 0 2px; }
+#send-to .known { border: 0; max-height: 232px; overflow-y: auto; }
+#send-to li { min-height: 46px; }
+#send-to li + li { border-top: 1px solid var(--line); }
+#send-to li small { flex: none; }
+#send-to li button { height: 32px; margin: 0; padding: 0 14px; border-radius: 10px; }
+
+/* while files are held over the window */
+body[data-drop]::after {
+  content: attr(data-drop); position: fixed; z-index: 8; inset: 10px; display: grid; place-items: center; border: 2px dashed var(--blue); border-radius: 18px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--blue); font-size: 17px; font-weight: 600; letter-spacing: -.012em; pointer-events: none;
+}

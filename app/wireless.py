@@ -502,6 +502,12 @@ class Wireless:
             from . import roads
             return roads.phone(serial)
 
+    def there(self, id):
+        """Can files be sent to this phone right now? Whether it may download does not matter for that."""
+        with self.lock:
+            p = self.here.get(id)
+            return id in self.cables or bool(p) and p["until"] > time.time()
+
     def line(self, id, seconds=30):
         """A connection to this phone for files, over the cable if there is one. Raises OSError if it is not here."""
         with self.lock:

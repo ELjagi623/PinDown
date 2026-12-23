@@ -201,7 +201,7 @@ public class MainActivity extends Activity {
             needs.removeAllViews();
             for (String n : open) {
                 if (n.startsWith("update")) { needs.addView(offer(news.optString("version"))); continue; }
-                LinearLayout r = look.row(getString(n.equals("rights") ? R.string.need_rights : n.equals("bluetooth") ? R.string.need_bluetooth : R.string.need_background), null);
+                LinearLayout r = look.row(getString(n.equals("rights") ? R.string.need_rights : n.equals("storage") ? R.string.need_storage : n.equals("bluetooth") ? R.string.need_bluetooth : R.string.need_background), null);
                 TextView b = look.button(getString(n.equals("bluetooth") ? R.string.turn_on : R.string.allow), false);
                 b.setOnClickListener(v -> fix(n));
                 r.addView(b, new LinearLayout.LayoutParams(-2, look.dp(36)));
@@ -209,7 +209,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        StringBuilder now_ = new StringBuilder().append(adding).append(Store.links(this).size()).append(Store.total(this) / 10000000);
+        StringBuilder now_ = new StringBuilder().append(adding).append(Store.links(this).size()).append(Files.waiting(null).size()).append(Files.recent(this)).append(Store.total(this) / 10000000);
         for (Keys k : known) now_.append(k.code).append(k.name).append(state(k));
         if (!listed.contentEquals(now_)) { listed = now_.toString(); list(known, yes); }
         paired.setVisibility(any && !comparing ? View.VISIBLE : View.GONE);
@@ -253,6 +253,28 @@ public class MainActivity extends Activity {
         }
         int n = Store.links(this).size();
         if (n > 0) paired.addView(look.row(getString(R.string.links_waiting), look.words(String.valueOf(n), 15, Look.SOFT, look.text)));
+        List<Files.Batch> going = Files.waiting(null);
+        if (!going.isEmpty()) {
+            LinearLayout r = look.row(getString(R.string.files_waiting), look.words(String.valueOf(going.size()), 15, Look.SOFT, look.text));
+            r.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.files_drop)
+                    .setPositiveButton(R.string.files_drop_yes, (d, i) -> { for (Files.Batch b : going) Files.drop(this, b); draw(); }).setNegativeButton(R.string.files_keep, null).show());
+            paired.addView(r);
+        }
+        org.json.JSONArray came = Files.recent(this);                       // what has arrived, and from whom
+        for (int i = 0; i < came.length(); i++) {
+            org.json.JSONObject o = came.optJSONObject(i);
+            LinearLayout r = look.row(o.optString("name"), null), words = look.column();
+            TextView name = (TextView) r.getChildAt(0);
+            r.removeAllViews();
+            name.setSingleLine();
+            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            words.addView(name, look.wide());
+            words.addView(look.words(getString(R.string.files_from, o.optString("from")), 13, Look.SOFT, look.text));
+            words.setPadding(0, look.dp(8), 0, look.dp(8));
+            r.addView(words, look.wide());
+            r.setOnClickListener(v -> { try { startActivity(new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (RuntimeException e) { /* no app shows them */ } });
+            paired.addView(r);
+        }
         long t = Store.total(this);
         if (t >= 10000000) paired.addView(look.row(getString(R.string.total), look.words(t < 1e9 ? String.format(Locale.ROOT, "%.0f MB", t / 1e6) : String.format(Locale.ROOT, "%.1f GB", t / 1e9), 15, Look.SOFT, look.text)));
         if (!adding) {
@@ -286,6 +308,7 @@ public class MainActivity extends Activity {
 
     private List<String> missing() {
         List<String> m = new ArrayList<>();
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) m.add("storage");
         long silent = Store.unanswered(this);
         String[] r = rights();
         if (!Store.radio(this) || silent >= 0 && silent < PATIENCE) r = null;       // an ordinary network needs none of these
@@ -303,6 +326,7 @@ public class MainActivity extends Activity {
     private void fix(String what) {
         try {
             if (what.equals("rights")) requestPermissions(rights(), 1);
+            else if (what.equals("storage")) requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 5);
             else if (what.equals("always")) requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, 3);
             else if (what.equals("bluetooth") && Pair.bluetoothOn(this)) main.postDelayed(this::draw, 1500);
             else if (what.equals("bluetooth")) startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2);

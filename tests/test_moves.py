@@ -318,6 +318,101 @@ class ComputerTests(T.PeersTests):
         self.assertEqual(self.ended[0]["status"], "failed")
 
 
+class PhoneLine(W.Line):
+    """The phone's end of a line, as in Link.java."""
+
+    def __init__(self, sock, key):
+        hello = bytes(T.P._exactly(sock, 24))
+        mine = os.urandom(16)
+        sock.sendall(mine)
+        now = W._mac(key, hello, mine)
+        self.sock, self.reads, self.sent, self.now, self.lock, self.ours, self.theirs = sock, 0, 0, now, threading.Lock(), None, None
+        self.reply, self.reply_check, self.request, self.request_check = (W._mac(now, w) for w in (b"request", b"request check", b"reply", b"reply check"))
+        self.ours, self.theirs = seal.Stream(W._mac(now, b"reply file")), seal.Stream(W._mac(now, b"request file"))
+
+
+@unittest.skipUnless(seal.possible(), "needs the cipher of Windows or macOS")
+class PhoneTests(unittest.TestCase):
+    """A pretended phone that takes files and has some. Files.java itself was tried on a real one."""
+
+    def setUp(self):
+        self.dir = T.tempfile.mkdtemp()
+        self.phone_has, self.files, self.ended, self.came = [], True, [], []
+        self.air = W.Wireless(os.path.join(self.dir, "phone.json"))
+        self.key = W.Keys("ABCDEFGHJKLMNPQR")
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.air.phones["p1"] = {"name": "Pixel", "code": self.key.code}
+        self.air.here["p1"] = {"address": f"127.0.0.1:{self.server.getsockname()[1]}", "seen": time.time(), "asked": time.time() + 999, "until": time.time() + 999, "no": "low"}
+        away = types.SimpleNamespace(names={"pc": "PC"}, want=lambda: None, takes=lambda i: None)
+        self.phone = M.Moves({"lan": away}, lambda *a: os.path.join(self.dir, "phone"), path=os.path.join(self.dir, "p.json"))
+        self.moves = M.Moves({"air": self.air}, lambda *a: os.path.join(self.dir, "pc"), lambda *a: self.came.append(a), self.ended.append, path=os.path.join(self.dir, "m.json"))
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def tearDown(self):
+        self.moves.close()
+        self.phone.close()
+        self.server.close()
+        self.air.close()
+        T.shutil.rmtree(self.dir, ignore_errors=True)
+
+    def serve(self):
+        while True:
+            try:
+                s = self.server.accept()[0]
+            except OSError:
+                return
+            threading.Thread(target=self.talk, args=(s,), daemon=True).start()
+
+    def talk(self, s):
+        try:
+            line = PhoneLine(s, self.key.key)
+            while True:
+                q = line.hear()
+                if q["do"] == "put" and self.files:
+                    self.phone._try(line, "lan:pc", q)
+                elif q["do"] == "files":
+                    line.say({"files": [{"id": "c" * 16, "n": [i for i, p in enumerate(self.phone_has) if p]}]})
+                elif q["do"] == "give":
+                    p, n = self.phone_has[q["n"]], q["n"]
+                    st = os.stat(p)
+                    self.phone._give(line, {"path": p, "size": st.st_size, "time": st.st_mtime_ns}, {"do": "put", "id": q["id"], "n": n, "of": len(self.phone_has),
+                                     "all": sum(os.path.getsize(p) for p in self.phone_has if p), "title": "t", "name": os.path.basename(p), "size": st.st_size}, threading.Event(), lambda got: None)
+                    self.phone_has[n] = None
+                else:
+                    line.say({"id": "p1", "name": "Pixel", "links": 0, "giving": sum(map(bool, self.phone_has)), **({"files": True} if self.files else {})})
+        except (OSError, M.No):
+            s.close()
+
+    def write(self, name, contents):
+        p = os.path.join(self.dir, name)
+        with open(p, "wb") as f:
+            f.write(contents)
+        return p
+
+    def read(self, *p):
+        with open(os.path.join(self.dir, *p), "rb") as f:
+            return f.read()
+
+    def test_to_the_phone(self):
+        """Also when it may not download: this file does not come from the internet."""
+        self.moves.send("air:p1", "Pixel", [self.write("a.bin", data(2_000_000))])
+        until(lambda: self.ended)
+        self.assertEqual((self.ended[0]["status"], self.read("phone", "a.bin") == data(2_000_000)), ("sent", True))
+
+    def test_an_older_app(self):
+        self.files = False
+        self.moves.send("air:p1", "Pixel", [self.write("a.bin", b"x")])
+        until(lambda: self.ended)
+        self.assertEqual(self.ended[0]["error"], {"key": "send_old", "values": {"name": "Pixel"}})
+
+    def test_from_the_phone(self):
+        self.phone_has = [self.write("p.jpg", data(700_000)), self.write("q.jpg", data(5, b"q"))]
+        self.air._greet(self.key, self.air.here["p1"]["address"])       # it looks in, and hears that there is something
+        until(lambda: len(self.came) == 2)
+        self.assertEqual([c[1:2] + c[3:] for c in self.came], [("p.jpg", 700_000, "Pixel", 0), ("q.jpg", 5, "Pixel", 2)])
+        self.assertEqual((self.read("pc", "p.jpg") == data(700_000), self.read("pc", "q.jpg")), (True, data(5, b"q")))
+
+
 for name in [n for n in dir(T.PeersTests) if n.startswith("test_")]:        # those run in their own file
     if name not in vars(ComputerTests):
         setattr(ComputerTests, name, None)

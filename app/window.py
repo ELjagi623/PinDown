@@ -12,7 +12,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, guide, manager, startup, torrent, update
+from . import __version__, after, bridge, core, guide, manager, sending, startup, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -82,7 +82,7 @@ def _load():
     s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on",
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on",
          "guide": "off", "browsers": ""}
     usual = dict(s)
     try:
@@ -96,7 +96,7 @@ def _load():
     return s
 
 
-class Api(guide.Guide):
+class Api(guide.Guide, sending.Sending):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
@@ -141,6 +141,11 @@ class Api(guide.Guide):
         if "lan" in self._ways:
             self._ways["lan"].share = self._settings["share"] == "on"
             self._ways["lan"].start()
+        self._begin_sending()
+
+    def _busy(self):
+        """Would something be cut off if PinDown ended now?"""
+        return self._list.busy() or self._moves.busy()
 
     def _tell_iphone(self):
         """The words for the page on an iPhone at the cable, in the user's language."""
@@ -372,12 +377,12 @@ class Api(guide.Guide):
 
     def _finish_up(self):
         """Put the computer to sleep or shut it down, after a warning, if the user wanted that."""
-        if self._then == "nothing" or self._list.busy() or self._leaving:
+        if self._then == "nothing" or self._busy() or self._leaving:
             if self._ending:
                 self._ending = None             # cancelled, or there is something new to download
                 if self._card.get("mode") == "ending":
                     self.card_close()
-            self._came_to_end = self._came_to_end and self._list.busy()
+            self._came_to_end = self._came_to_end and self._busy()
             return
         if not self._ending:
             if self._came_to_end:               # not when the user has only paused everything
@@ -566,7 +571,7 @@ class Api(guide.Guide):
 
     def _pop(self, mode, seconds, **more):
         """Show the card, unless the main window is in front, a full-screen program runs, or it is switched off."""
-        if not self._corner or mode in ("offer", "finished", "failed") and (
+        if not self._corner or mode in ("offer", "finished", "failed", "received", "sent") and (
                 self._settings["popups"] != "on" or _in_front(self._main) or _full_screen()):
             return
         if not self._corner or mode in ("update", "updated") and _full_screen():
@@ -642,8 +647,10 @@ class Api(guide.Guide):
                 return
             if first and state in ("available", "ready"):
                 (self.update_get if state == "available" else self.update_install)()
-        elif mode == "updated":
+        elif mode in ("updated", "sent"):
             pass
+        elif mode == "received":            # never opened from here: it came from elsewhere
+            self.show_file(c["id"])
         elif mode == "finished":
             self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
         elif mode == "background":
@@ -674,7 +681,7 @@ class Api(guide.Guide):
                  if self._settings["helpers"] != "off" else [])
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
-                 update=self._update_state())
+                 update=self._update_state(), sending=self._sending_state())
         return s
 
     def set(self, key, value):
@@ -971,6 +978,7 @@ class Api(guide.Guide):
 
     def forget(self, device):
         way = self._ways[device[:3]]
+        self._moves.forget(device)
         try:
             way.forget(device)
         except TypeError:                   # all Android phones share one code
@@ -1016,7 +1024,7 @@ class Api(guide.Guide):
         if self._tray and self._settings["background"] == "on":
             threading.Thread(target=self._to_background, daemon=True).start()
             return False
-        if self._list.busy():
+        if self._busy():
             # Ask in the page. It must not be called from inside this event, or both sides wait for ever.
             threading.Thread(target=self._main.evaluate_js, args=("askToQuit()",), daemon=True).start()
             return False
@@ -1032,7 +1040,7 @@ class Api(guide.Guide):
             self._pop("background", FAILED)
 
     def _ask_to_quit(self):
-        if self._list.busy():
+        if self._busy():
             self._show()
             self._main.evaluate_js("askToQuit()")
         else:
@@ -1048,6 +1056,7 @@ class Api(guide.Guide):
         self._main.hide()                   # looks instant; saving may take a moment
         self.card_close()
         self._list.close()
+        self._moves.close()
         for h in core.helpers:
             try:
                 h.close()

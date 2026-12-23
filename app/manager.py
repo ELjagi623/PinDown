@@ -90,6 +90,7 @@ class Manager:
             t.setdefault("torrent", "")
             t.setdefault("missing", 0)
             t.setdefault("start", None)
+            t.setdefault("source", "")
             if t["status"] == "running":        # was active when PinDown closed: carry on
                 t["status"] = "waiting"
         return tasks
@@ -189,8 +190,20 @@ class Manager:
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
-                    "missing": 0, "start": start, "media": media, "torrent": torrent,
+                    "missing": 0, "start": start, "media": media, "torrent": torrent, "source": "",
                     "stream": any(getattr(f, "stream", False) for f in files)}
+            self.tasks.insert(0, task)
+            self.rev += 1
+        return task
+
+    def received(self, paths, title, folder, size, source):
+        """Files that another device has sent are on the list like finished downloads. `source`: the name of that device."""
+        names = [os.path.relpath(p, folder) for p in paths]
+        task = {"id": f"{time.time_ns():x}", "link": "", "title": title, "names": names, "renamed": None, "folder": folder,
+                "category": category_of([core.RemoteFile("", names[0], size)], "") if len(names) == 1 else "other", "status": "finished", "size": size,
+                "done": size, "added": time.time(), "ended": time.time(), "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None,
+                "paths": paths, "unpacked": None, "missing": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False}
+        with self.lock:
             self.tasks.insert(0, task)
             self.rev += 1
         return task

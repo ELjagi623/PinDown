@@ -37,6 +37,11 @@ final class Store {
         return keys;
     }
 
+    static boolean knows(Context c, Keys k) {
+        for (Keys x : keys(c)) if (x.code.equals(k.code)) return true;
+        return false;
+    }
+
     private static void save(Context c, List<Keys> k) {
         JSONArray a = new JSONArray();
         try { for (Keys x : k) a.put(new JSONObject().put("code", x.code).put("name", x.name).put("radio", x.radio)); } catch (JSONException e) { throw new IllegalStateException(e); }
@@ -61,6 +66,7 @@ final class Store {
         save(c, k);
         List<Link> l = new ArrayList<>(links(c));
         if (l.removeIf(x -> x.id.equals(Keys.hex(gone.id)))) saveLinks(c, l);
+        for (Files.Batch b : Files.waiting(gone)) Files.drop(c, b);
     }
 
     /** A computer that was paired anew has a new code; the old entry of the same name is of no use any more. */

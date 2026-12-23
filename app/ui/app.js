@@ -148,7 +148,7 @@ function when(seconds) {
 const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [size(x.size), when(x.ended), x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
+  if (x.status === "finished") return [size(x.size), when(x.ended), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
   if (planned(x)) return [t("scheduled"), when(x.start), about(x.size, x.stream)];
@@ -234,6 +234,7 @@ async function poll() {
   now = s;
   drawEnding(s.ending);
   drawUpdate(s.update);
+  drawMoves(s.sending);
   if (document.activeElement !== $("#when-done")) $("#when-done").value = s.then;
   if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
   drawSpeed();
@@ -289,9 +290,11 @@ function openMenu(x, left, top, alignRight) {
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(stopped ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
-  items.push(["details", () => details(x)], ["copy_link", () => copyLink(x.link)]);
+  if (finished) items.push(sendItem(x));
+  items.push(["details", () => details(x)]);
+  if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
   if (stopped) items.push(["new_link", () => openNew("", x)]);
-  if (finished) items.push(["again", () => openNew(x.link)]);
+  if (finished && x.link) items.push(["again", () => openNew(x.link)]);
   items.push(null, ["remove", () => api.remove(x.id)]);
   if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), true]);
   const menu = $("#menu");
@@ -299,7 +302,7 @@ function openMenu(x, left, top, alignRight) {
     if (!it) return document.createElement("hr");
     const b = document.createElement("button");
     b.setAttribute("role", "menuitem");
-    b.textContent = t(it[0]);
+    b.textContent = it[3] || t(it[0]);
     if (it[2]) b.className = "danger";
     b.onclick = () => { closeMenu(); it[1](); };
     return b;
@@ -333,7 +336,7 @@ function details(x) {
   if (!parts.length) parts = [{ kind: "pc", color: 0, bytes: l?.from_pc ?? x.pc }, { kind: "usb", color: 1, bytes: l?.from_phone ?? x.phone }].filter((d) => d.bytes);
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
-  const facts = [["state", describe(x).filter(Boolean).join("  ·  ")], ["save_to", x.folder], ["link_label", x.link],
+  const facts = [["state", describe(x).filter(Boolean).join("  ·  ")], ["save_to", x.folder], x.link && ["link_label", x.link],
     took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)]];
   $("#details dl").replaceChildren(...facts.filter(Boolean).flatMap(([k, v]) => {
     const a = document.createElement("dt"), b = document.createElement("dd");
@@ -711,6 +714,7 @@ addEventListener("drop", async (e) => {
     if (paths.some(Boolean)) openNew(paths.filter(Boolean).join("\n"));
     return;
   }
+  if (await dropFiles(e)) return;                        // see send.js
   const found = some(await api.links(e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain")));
   if (found.length) openNew(found.join("\n"));
 });

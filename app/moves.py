@@ -227,16 +227,18 @@ class Moves:
     # ---- what the window shows
 
     def state(self):
-        """[{"id", "way": "out" or "in", "title", "count", "name", "status", "size", "done", "speed", "left", "error"}], newest first"""
+        """[{"id", "way": "out" or "in", "title", "count", "name", "status", "size", "done", "speed", "left", "error"}], newest first.
+        "waiting": the device is away; "queued": others go first."""
         now = time.time()
         with self.lock:
             self.jobs = [j for j in self.jobs if j["status"] != "sent" or now - j.setdefault("seen", now) < 20]
             found = [("out", j["id"], j, j["device"]) for j in self.jobs]
             found += [("in", key, r, key.partition(" ")[0]) for key, r in self.got.items() if r["status"] == "coming" or r["status"] in ("waiting", "failed") and now - r["when"] < 600]
-            shown = []
+            shown, taken = [], {j["device"] for j in self.jobs if j["status"] == "sending"}
             for way, id, j, device in sorted(found, key=lambda f: -f[2]["added"]):
                 left = (j["size"] - j["done"]) / j["speed"] if j["speed"] > 1e4 and j["status"] in ("sending", "coming") else None
-                shown.append({"id": id, "way": way, "title": j["title"], "count": j["count"], "name": j["name"], "device": device, "status": j["status"],
+                shown.append({"id": id, "way": way, "title": j["title"], "count": j["count"], "name": j["name"], "device": device,
+                              "status": "queued" if j["status"] == "waiting" and device in taken else j["status"],
                               "size": j["size"], "done": min(j["done"], j["size"]), "speed": j["speed"], "left": left, "error": j.get("error")})
         return shown
 
