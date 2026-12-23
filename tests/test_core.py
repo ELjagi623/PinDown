@@ -151,7 +151,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), [name], "leftover files")
 
     def test_both_devices_share_the_work(self):
-        Site.delay = 0.1
+        Site.slow = 0.02
         d = self.get(sha=SHA)
         self.check(d)
         self.assertGreater(d.useful["pc"], 0)
