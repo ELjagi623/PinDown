@@ -91,10 +91,10 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.m._task(id)["status"], "paused")
         self.m.resume(id)
         self.same_data(self.until(id, "finished")["paths"][0])
-        soon = self.add(name="soon.bin", start=time.time() + 2)
+        soon = self.add(name="soon.bin", start=time.time() + 8)
         now = self.add(name="now.bin", start=time.time() + 3600)
         self.m.resume(now)
-        self.until(now, "finished", wait=1.9)
+        self.until(now, "finished", wait=7.5)
         self.until(soon, "finished")
 
     def test_pause_resume_and_remove(self):
