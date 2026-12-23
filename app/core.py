@@ -29,7 +29,7 @@ import urllib.request
 import zipfile
 from collections import deque
 
-from . import links, net
+from . import ftp, links, net
 from .net import UserError
 
 PIECE_MIN, PIECE_MAX = 256 * 1024, 16 * 1024 * 1024    # small files get small pieces
@@ -227,6 +227,8 @@ class RemoteFile:
 
     def link(self, bad=None):
         """A direct link usable without login. Pass the link that failed to get a new one."""
+        if ftp.is_ftp(self.page_url):
+            return self.page_url                # nothing to find out before the part itself is asked for
         with self._lock:
             if self._link and self._link != bad and time.time() - self._when < LINK_LIFETIME:
                 return self._link
@@ -382,9 +384,9 @@ def locate(link, visitor=None):
     """(address, sub-folder name, [RemoteFile, ...]) for a link as people paste it. The address is what to remember: complete, in a
     form that can be sent, and without name and password. Those are kept in the `visitor` of the files."""
     link = link.strip().strip('"<>')
-    if re.match(r"^(ed2k:|ftp:)", link, re.I):
+    if re.match(r"^ed2k:", link, re.I):
         raise UserError("not_web")
-    if not re.match(r"^https?:", link, re.I) and _torrents().is_torrent(link):
+    if not re.match(r"^https?:", link, re.I) and not ftp.is_ftp(link) and _torrents().is_torrent(link):
         return link, *_torrents().look_up(link, visitor)
     try:
         ways = links.candidates(link)
@@ -409,6 +411,8 @@ def signed(url, login, visitor):
 
 def _locate(url, visitor):
     from . import sites
+    if ftp.is_ftp(url):
+        return ftp.look_up(url, visitor)
     if _torrents().is_torrent(url):
         return url, *_torrents().look_up(url, visitor)
     if is_hub(url):
@@ -443,9 +447,9 @@ _HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login
              "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
 
 
-_LINK = re.compile(r"(?:https?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co|hf-mirror\.com)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
+_LINK = re.compile(r"(?:https?://|ftps?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co|hf-mirror\.com)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
 _LINE = re.compile(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/)\S+", re.I)
-_WORDS = re.compile(r"(https?://\S+?" + _FILE.pattern[:-1] + r")[\u3400-\u9fff][^./]*$", re.I)       # "https://x.com/a.zip下载后解压"
+_WORDS = re.compile(r"((?:https?|ftps?)://\S+?" + _FILE.pattern[:-1] + r")[\u3400-\u9fff][^./]*$", re.I)       # "https://x.com/a.zip下载后解压"
 
 
 def find_link(text):
@@ -469,7 +473,7 @@ def links_in(text):
 
 def _spaced(line):
     """An address with blanks in its file name, made whole: "https://x.com/my file.zip"."""
-    return re.sub(r"\s", "%20", line) if re.match(r"https?://[^/\s]+/", line, re.I) and re.search(r"\s", line) and "://" not in line[8:] \
+    return re.sub(r"\s", "%20", line) if re.match(r"(?:https?|ftps?)://[^/\s]+/", line, re.I) and re.search(r"\s", line) and "://" not in line[8:] \
         and _FILE.search(line) and not any(_FILE.search(w) for w in line.split()[:-1]) \
         and not re.search(r"[.,;:!?\u3000-\u303f\uff00-\uff0f\uff1a-\uff1f]\s", line) else ""
 
@@ -487,13 +491,13 @@ def _downloads(text):
     whole = []                                  # a line that is one address may hold signs that end it in other text
     for line in text[:TEXT].splitlines():
         line = line.strip()
-        whole += [line] if re.fullmatch(r"https?://\S+", line, re.I) and "://" not in line[8:] and _FILE.search(line) else _LINK.findall(line)
+        whole += [line] if re.fullmatch(r"(?:https?|ftps?)://\S+", line, re.I) and "://" not in line[8:] and _FILE.search(line) else _LINK.findall(line)
     for url in whole:
         url = _bare_end(url).rstrip(".,;:!)]}")
         if url.lower().startswith(("thunder://", "magnet:")):
             yield url
             continue
-        full = url if url.lower().startswith("http") else "https://" + url
+        full = url if url.lower().startswith(("http", "ftp:", "ftps:")) else "https://" + url
         try:
             p = urllib.parse.urlsplit(full)
             hub, known = is_hub(full), sites.known(full)
@@ -729,6 +733,8 @@ def tell(device, title):
 
 def _fits(device, link, remote):
     """Can this device fetch this link? A web page only can where the site allows it."""
+    if ftp.is_ftp(link) and device != "pc":
+        return False
     if device not in _owner:
         return True
     try:
@@ -833,6 +839,10 @@ limit = Limiter()
 
 def open_range(device, remote, link, lo, hi):
     """Start curl for a part of a file. Its output is the reply with headers."""
+    if ftp.is_ftp(link):
+        if device != "pc":
+            raise UserError("no_connection")
+        return ftp.open_range(remote, link, lo, hi)
     extra = remote.visitor.headers(link, cookies=device == "pc" and remote.private) if remote.visitor else None
     if device in _owner:
         try:
@@ -1028,6 +1038,7 @@ class Download:
         self.mode, self.advisor, self.plan = mode, Advisor(), "alone"
         self.cap = Limiter(limit)           # what this download alone may take per second
         self.entries = [_Entry(f, folder) for f in files]
+        self.ftp = any(ftp.is_ftp(f.page_url) for f in files)      # only the computer can fetch those
         self.total = sum(max(f.size, 0) for f in files)
         self.lock = threading.RLock()
         self.saving, self.noted = threading.Lock(), {}      # entry -> what was written last
@@ -1123,8 +1134,8 @@ class Download:
                          if e.remote.ranges and e.remote.size > 0}
             threads = []
             if any(self.free.values()):
-                self.starting = WORKERS
-                threads = [self._spawn("pc") for _ in range(WORKERS)]
+                self.starting = count = ftp.CONNECTIONS if self.ftp else WORKERS
+                threads = [self._spawn("pc") for _ in range(count)]
                 grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
                 grower.start()
                 watcher = threading.Thread(target=self._watch, daemon=True)
@@ -1263,6 +1274,9 @@ class Download:
             before = self.bytes["pc"]
             over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
             return 0 if over else (self.bytes["pc"] - before) / GROW_WAIT
+        if self.ftp:                        # more connections are more likely refused than faster
+            self.settled = True
+            return
         self.arrived.wait(1.5)
         while self.cap.holding() and not self.halt.is_set() and not self.arrived.wait(1):
             pass
@@ -1305,15 +1319,15 @@ class Download:
         private = any(e.remote.private for e in self.entries)
         while not self.halt.is_set() and not self._finished_all():
             now = time.time()
-            if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
+            if self.mode == "auto" and not private and not self.ftp and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
                 self.plan = self.advisor.rest() if self.cap.holding() or self.offline else \
                     self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
-            plan = "needs_login" if private else "help" if self.mode == "always" else \
+            plan = "ftp_alone" if self.ftp else "needs_login" if private else "help" if self.mode == "always" else \
                 self.plan if self.mode == "auto" else "alone"
             if plan != "help":
-                self._only(set(), plan if plan == "needs_login" else "standby", False)
+                self._only(set(), plan if plan in ("needs_login", "ftp_alone") else "standby", False)
                 if plan == "soon" and now - looked > 4:         # connecting takes a while, so begin early
                     looked = now
                     call_helpers()
@@ -1644,6 +1658,9 @@ class Download:
                         bad = None          # there is nothing wrong with the link
                         self._wait_for_network(why)
                         continue
+                if self.ftp and why.key in ("too_many", "no_connection") and time.time() - self.moved < 10:
+                    self._rest_a_moment(10)     # the server allows fewer connections; the others go on
+                    continue
                 if why.key in ("denied", "too_many", "site_error"):
                     self.refused = True     # perhaps too many connections for this site
                     if extra:
@@ -1793,7 +1810,8 @@ class Download:
     def _whole_once(self, entry):
         got, entry.by, good = 0, {}, False
         try:
-            final, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
+            url = entry.remote.page_url
+            final, r = (url, ftp.Whole(entry.remote)) if ftp.is_ftp(url) else follow(url, visitor=entry.remote.visitor)
             with r:                     # what comes is looked at before a byte of it is written
                 if r.status != 200:
                     raise status_error(r.status, is_hf(entry.remote.page_url))
@@ -1861,7 +1879,7 @@ class SpeedTest:
     CALL = 20                       # seconds for devices without a cable to answer
 
     def __init__(self, remote=None):
-        self.remote = remote if remote and remote.ranges and remote.size > 50e6 else None
+        self.remote = remote if remote and remote.ranges and remote.size > 50e6 and not ftp.is_ftp(remote.page_url) else None
         self.lock, self.halt = threading.Lock(), threading.Event()
         self.bytes, self.procs, self.phones = {"pc": 0}, set(), []
         self.stage, self.step, self.error, self.result = "testing", "alone", None, None
