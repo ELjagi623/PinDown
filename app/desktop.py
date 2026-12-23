@@ -32,10 +32,8 @@ def _native():
             _tried = True
             try:
                 if WINDOWS and os.path.exists(DLL):
-                    with core.dotnet:
-                        import clr
-                        clr.AddReference(DLL)
-                        from PinDown import Ball, Card
+                    core.load_dotnet().AddReference(DLL)
+                    from PinDown import Ball, Card
                     Ball.Away = Card.Away = AWAY
                     _parts = Ball, Card
                     atexit.register(Ball.Close)
@@ -94,6 +92,23 @@ def ball_hide():
     """Disappear without the tick (stopped, failed, switched off). Does not cut a finish short."""
     if _native():
         _parts[0].Hide()
+
+
+def dark(on):
+    """The ball and its menu suit the look of the program. `on`: is it dark?"""
+    if WINDOWS:
+        try:                            # what Windows' own programs use for their menus; it has no name, only numbers
+            theme = ctypes.WinDLL("uxtheme")
+            if sys.getwindowsversion().build >= 18362:
+                theme[135](2 if on else 3)
+                theme[136]()
+        except (AttributeError, OSError):
+            pass
+    try:
+        if _native():
+            _parts[0].Dark = bool(on)
+    except Exception:                   # an older DLL
+        pass
 
 
 def ball_place(place):

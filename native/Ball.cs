@@ -16,6 +16,8 @@ namespace PinDown
         public static Action<string, int, int> Event;
         /// Words of the menu: open, pause all, hide.
         public static string[] Words = { "Open PinDown", "Pause all", "Hide" };
+        /// Whether the program is dark at the moment.
+        public static volatile bool Dark;
         /// For tests: everything is shifted by this many pixels, out of the visible desktop.
         public static int Away;
         public static double ForceScale;
@@ -183,6 +185,7 @@ namespace PinDown
             if (n != null)
             {
                 if (scene == null || !visible && scene.Gone) Begin();
+                scene.Dark = Dark;
                 scene.Tell(n);
                 repaint = true;
             }

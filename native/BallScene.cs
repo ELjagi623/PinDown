@@ -81,6 +81,9 @@ namespace PinDown
         public int Side;                                    // pixels
         public int[] Px;                                    // premultiplied ARGB
         public bool Calm;                                   // the user wants no motion
+        /// For a dark desktop: smoked glass, deeper water and pale digits.
+        public bool Dark { get { return dark; } set { if (dark != value) { dark = value; layersKey = ""; sinceColors = 1; } } }
+        bool dark;
         public float Slot = 1;                              // helpers sit on the right (1) or the left (-1)
 
         float dip, mid;
@@ -520,7 +523,7 @@ namespace PinDown
                     if (cover > 0)
                     {
                         float k = q * q, g = k * k;
-                        p = Over(p, Mix(0xFFFFFF, 0xC9D8EB, Clamp(g * .8f + uy * .2f, 0, 1)), (.93f + .05f * g) * cover);
+                        p = Over(p, dark ? Mix(0x454D5A, 0x20262F, Clamp(g * .8f + uy * .2f, 0, 1)) : Mix(0xFFFFFF, 0xC9D8EB, Clamp(g * .8f + uy * .2f, 0, 1)), (.93f + .05f * g) * cover);
                     }
                     still[i] = p;
                     if (cover <= 0) continue;
@@ -536,11 +539,11 @@ namespace PinDown
                     o = Over(o, 0x0B2350, .24f * edge * edge * (.75f - .25f * dir) * cover);
                     float gx = ux + .36f, gy = uy + .50f;           // broad soft glow, turned along the edge
                     float ga = gx * .81f - gy * .58f, gb = gx * .58f + gy * .81f;
-                    o = Over(o, 0xFFFFFF, .46f * (float)Math.Exp(-(ga * ga / .075f + gb * gb / .016f)) * cover);
+                    o = Over(o, 0xFFFFFF, (dark ? .24f : .46f) * (float)Math.Exp(-(ga * ga / .075f + gb * gb / .016f)) * cover);
                     float line = (d + 1.25f * dip) / (.72f * dip);  // fine bright line just inside the edge
                     float rim = (float)Math.Exp(-line * line);
                     float up = Math.Max(0, dir), down = Math.Max(0, -dir);
-                    o = Over(o, 0xFFFFFF, rim * (.30f + .70f * up * up + .50f * down * down * down) * cover);
+                    o = Over(o, 0xFFFFFF, (dark ? .62f : 1) * rim * (.30f + .70f * up * up + .50f * down * down * down) * cover);
                     float low = (q - .87f) / .085f;                 // light gathered at the lower right
                     o = Over(o, 0xFFFFFF, .30f * (float)Math.Exp(-low * low) * down * down * down * cover);
                     over[i] = o;
@@ -598,6 +601,7 @@ namespace PinDown
                     // The water is bright, so that the dark digits are easy to read at every level. Only the green of the end is deep.
                     float sunny = Math.Max(0, B - .25f * A) / (now * keep + .02f);      // dark yellow would look dirty
                     float light = .775f - .045f * y - .15f * (1 - .75f * Math.Min(1, sunny)) * Smooth((y - .42f) / .6f) - .10f * q * q;
+                    if (dark) light -= .20f;                // the digits are pale then
                     if (green > 0) light += (.70f - .07f * y - .10f * q * q - light) * green;
                     L = light + (L - .65f) * .25f;
                     L += caustic[j * Grid + i];
@@ -687,7 +691,7 @@ namespace PinDown
                     int i = cell[x], f = part[x];
                     int cr = lineR[i] * 256 + (lineR[i + 1] - lineR[i]) * f >> 16, cg = lineG[i] * 256 + (lineG[i + 1] - lineG[i]) * f >> 16, cb = lineB[i] * 256 + (lineB[i + 1] - lineB[i]) * f >> 16;
                     int df = y256 - front[x], below = df - 128;
-                    // lighten: how much white. The surface itself is pale, the near edge has a bright line and a glow below it.
+                    // lighten: how much white; less in the dark. The surface itself is pale, the near edge has a bright line and a glow below it.
                     int lighten = 0, alpha = 250;
                     if (below < glowDeep)
                     {
@@ -699,6 +703,7 @@ namespace PinDown
                             if (below < lineDeep) lighten += (lineDeep - below) * 78 / lineDeep;
                             if (df < 256) { lighten = 104 + ((lighten - 104) * df >> 8); alpha = 214 + (36 * df >> 8); }
                         }
+                        if (dark) lighten = lighten * 5 >> 3;
                         cr += (255 - cr) * lighten >> 8; cg += (255 - cg) * lighten >> 8; cb += (255 - cb) * lighten >> 8;
                         if (db < 256) alpha = alpha * db >> 8;
                     }
@@ -947,7 +952,7 @@ namespace PinDown
                     int i = y * Side + x, a = halo[i];
                     if (a == 0) continue;
                     float wet = Clamp((y * 256 + 256 - back[x]) / 256f, 0, 1);
-                    if (wet > 0) Px[i] = Over(Px[i], 0xFFFFFF, a * alpha * wet * .55f / 255f * (body[i] / 255f));
+                    if (wet > 0) Px[i] = Over(Px[i], dark ? 0x06142C : 0xFFFFFF, a * alpha * wet * .55f / 255f * (body[i] / 255f));
                 }
             for (int y = inkY0; y <= inkY1; y++)
                 for (int x = inkX0; x <= inkX1; x++)
@@ -997,7 +1002,7 @@ namespace PinDown
         }
 
         /// One colour for all signs, whatever the water does behind them.
-        static int Ink(int under, float a) { return Over(under, 0x10203F, a); }
+        int Ink(int under, float a) { return Over(under, dark ? 0xF7FAFF : 0x10203F, a); }
 
         void PauseSign(float r, float alpha)
         {

@@ -1,5 +1,5 @@
 "use strict";
-const NAV = ["all", "active", "finished"], TYPES = ["models", "programs", "documents", "compressed", "video", "music", "other"];
+const NAV = ["all", "active", "finished"], TYPES = ["programs", "documents", "compressed", "video", "music", "models", "other"];
 let settings, tasks = [], live = {}, rev = 0, view = "all", chosen = null, offer = null, now = { devices: [], note: "searching" };
 const icon = (name) => `<svg><use href="#i-${name}"/></svg>`;
 const tone = (n) => `var(--d${n < 6 ? n : 1 + (n - 1) % 5})`;                // the colour of a device
@@ -124,6 +124,7 @@ function drawDevices(lines) {
     row.title = name;
     put($("dd", row), value);
     $("dd", row).classList.toggle("word", !/\d/.test(value));
+    if (id === "none") { row.tabIndex = 0; row.setAttribute("role", "button"); } else { row.removeAttribute("tabindex"); row.removeAttribute("role"); }
   });
   while (box.children.length > lines.length) box.lastChild.remove();
   fadeNav();
@@ -200,9 +201,9 @@ function drawList() {
     let li = rows.get(x.id);
     if (!li) { rows.set(x.id, li = makeRow(x)); if (fresh && Date.now() / 1000 - x.added < 2) li.classList.add("fresh"); }
     if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
-    li.setAttribute("aria-selected", x.id === chosen);
     updateRow(x);
   });
+  mark();
   $("#empty").hidden = show.length > 0;
   $("#empty").classList.toggle("first", !tasks.length);
   put($("#empty p"), t(tasks.length ? "nothing_here" : "empty"));
@@ -218,9 +219,18 @@ function drawList() {
   $("#all-toggle").dataset.action = moving ? "pause" : "resume";
   put($("#all-toggle"), t(moving ? "pause_all" : "resume_all"));
 }
+/* The Tab key stops at one row and its buttons, the chosen one or the first; the arrow keys go to the others. */
+function mark() {
+  const one = rows.has(chosen) ? chosen : $("#list li")?.dataset.id;
+  for (const [key, li] of rows) {
+    li.setAttribute("aria-selected", key === chosen);
+    li.tabIndex = key === one ? 0 : -1;
+    for (const b of $$("button", li)) b.tabIndex = li.tabIndex;
+  }
+}
 function choose(id, focus) {
   chosen = id;
-  for (const [key, li] of rows) li.setAttribute("aria-selected", key === id);
+  mark();
   if (focus) {
     const li = rows.get(id), box = $(".list");
     li?.focus({ preventScroll: true });
@@ -228,6 +238,11 @@ function choose(id, focus) {
   }
 }
 
+/* Nothing is asked while the window is in the background or minimized. The moment it is seen again, everything is. */
+let resting = false;
+window.seen = () => { if (resting) { resting = false; poll(); } };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) seen(); });
+window.mayRest = () => !$("#new").open;                 // PinDown wants to let this page go: what was typed must stay
 async function poll() {
   const s = await api.state(rev);
   if (s.tasks) { tasks = s.tasks; rev = s.rev; }
@@ -243,7 +258,8 @@ async function poll() {
   if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
   drawSpeed();
   if (JSON.stringify(offer) !== JSON.stringify(s.offer)) { offer = s.offer; drawOffer(); }
-  setTimeout(poll, 500);
+  window.ready = true;
+  if (document.hidden || s.away) resting = true; else setTimeout(poll, 500);
 }
 
 /* The warning before the computer sleeps or shuts down. */
@@ -257,13 +273,38 @@ function drawEnding(e) {
 $("#ending-stop").onclick = () => { api.when_done("nothing"); closeSheet($("#ending")); };
 
 let toastTimer = 0;
-function toast(message) {
-  const e = $("#toast");
-  put(e, message);
+/* `button`: {text, press} for something that can still be done about it. */
+function toast(message, button, seconds = 4) {
+  const e = $("#toast"), b = $("button", e);
+  put($("span", e), message);
+  b.hidden = !button;
+  put(b, button?.text || "");
+  b.onclick = () => { e.classList.remove("on"); button.press(); };
   clearTimeout(toastTimer);
   if (e.showPopover) { try { e.hidePopover(); } catch {} e.showPopover(); e.offsetHeight; }        // again, so that it is above an open sheet
   e.classList.add("on");
-  toastTimer = setTimeout(() => { e.classList.remove("on"); toastTimer = setTimeout(() => e.hidePopover?.(), 400); }, 4000);
+  toastTimer = setTimeout(() => { e.classList.remove("on"); toastTimer = setTimeout(() => e.hidePopover?.(), 400); }, seconds * 1000);
+}
+/* Unfinished downloads are only gone for good after a while. */
+let taken = [], takenTimer = 0;
+async function takeOff(x) {
+  const list = visible(), i = list.indexOf(x), next = list[i + 1] || list[i - 1], here = rows.get(x.id)?.contains(document.activeElement) || document.activeElement === document.body;
+  if (chosen === x.id) { if (next) choose(next.id, here); else chosen = null; }          // the keyboard goes on from there
+  tasks = tasks.filter((y) => y !== x);
+  drawList();
+  if (!await api.remove(x.id)) return;
+  taken.push(x);
+  clearTimeout(takenTimer);
+  takenTimer = setTimeout(() => { taken = []; }, 10000);
+  toast(taken.length > 1 ? t("removed_many", { n: taken.length }) : t("removed", { name: x.title.length > 32 ? x.title.slice(0, 30) + "…" : x.title }), { text: t("undo"), press: putBack }, 10);
+}
+async function putBack() {
+  const back = taken.splice(0);
+  clearTimeout(takenTimer);
+  if (!back.length) return;
+  $("#toast").classList.remove("on");
+  for (const x of back) await api.undo(x.id);
+  choose(back.at(-1).id);
 }
 async function act(promise) {
   const r = await promise;
@@ -299,7 +340,7 @@ function openMenu(x, left, top, alignRight) {
   if (stopped && x.page) items.push(["open_page", () => api.open_page(x.id)]);
   if (stopped) items.push(["new_link", () => openNew("", x)]);
   if (finished) items.push(["again", () => openNew(x.link)]);
-  items.push(null, ["remove", () => api.remove(x.id)]);
+  items.push(null, [finished ? "remove" : "remove_unfinished", () => takeOff(x)]);
   if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), true]);
   const menu = $("#menu");
   menu.replaceChildren(...items.map((it) => {
@@ -369,6 +410,7 @@ function deviceLine(d, note) {
 function drawOffer() {
   const box = $("#offer");
   box.classList.toggle("on", !!offer);
+  box.inert = !offer;
   if (!offer) return;
   $(".mark", box).dataset.state = offer.state;
   put($("span", box), offer.state === "ok" ? offer.title : offer.state === "busy" && !offer.error ? t("check_link") : problem(offer.error));
@@ -627,7 +669,7 @@ function translate() {
   for (const e of $$("[data-text]")) e.textContent = t(e.dataset.text);
   for (const e of $$("[data-label]")) { e.title = t(e.dataset.label); e.setAttribute("aria-label", e.title); }
   for (const e of $$("[data-hint]")) { e.placeholder = t(e.dataset.hint); e.setAttribute("aria-label", e.placeholder); }
-  for (const b of $$("nav button")) put($("span", b), t(b.dataset.view));
+  for (const b of $$("nav button")) { put($("span", b), t(b.dataset.view)); b.title = t(b.dataset.view); }
   for (const o of $$("#category option")) o.textContent = t(o.value);
   for (const o of $$("#limit option")) o.textContent = o.value === "0" ? t("unlimited") : o.value + " MB/s";
   $("#folder").textContent = settings.folder;
@@ -640,6 +682,7 @@ $("#open-settings").onclick = async () => {
   Object.assign(settings, (await api.boot()).settings);
   for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
   $("#proxy-address").value = settings.proxy_address;
+  $("#zoom").value = now.zoom || settings.zoom;
   translate();
   drawKnown(await api.pairing());
   $("#settings").showModal();
@@ -659,11 +702,32 @@ function turnTo(d, page) {
     d.animate([{ height: old + "px" }, { height: d.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
 }
 for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawKnown(await api.pairing()); };
+for (const r of $$("[name=look]")) r.onchange = () => { settings.look = r.value; api.set("look", r.value); };
+$("#zoom").onchange = (e) => zoomTo(e.target.value);
+function zoomTo(v) {
+  settings.zoom = now.zoom = $("#zoom").value = v;
+  api.set("zoom", v);
+}
+function zoomBy(step) {                     // 0: back to 100 %
+  const all = [...$("#zoom").options].map((o) => o.value), i = all.indexOf(now.zoom || settings.zoom);
+  const to = step ? all[Math.max(0, Math.min(all.length - 1, i + step))] : "1";
+  zoomTo(to);
+  toast(Math.round(to * 100) + "%", null, 1.5);
+}
+let turned = 0;
+addEventListener("wheel", (e) => {          // Ctrl and the wheel, or two fingers
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  turned += e.deltaY;
+  if (Math.abs(turned) < 50) return;
+  zoomBy(turned < 0 ? 1 : -1);
+  turned = 0;
+}, { passive: false });
 for (const r of $$("[name=at_once]")) r.onchange = () => api.set("at_once", r.value);
 for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.value; api.set("helpers", r.value); translate(); };
 $("#limit").onchange = (e) => { settings.limit = e.target.value; api.set("limit", settings.limit); };
 $("#when-done").onchange = (e) => api.when_done(e.target.value);
-for (const c of $$("[data-setting]")) c.onchange = () => api.set(c.dataset.setting, c.checked ? "on" : "off");
+for (const c of $$("[data-setting]")) c.onchange = () => { settings[c.dataset.setting] = c.checked ? "on" : "off"; api.set(c.dataset.setting, settings[c.dataset.setting]); };
 $("#proxy").onchange = (e) => { settings.proxy = e.target.value; api.set("proxy", settings.proxy); drawProxy(); if (settings.proxy === "own") $("#proxy-address").focus(); };
 $("#proxy-address").onchange = async (e) => {
   const v = e.target.value.trim(), r = v ? await api.set_proxy(v) : { address: "" };
@@ -713,7 +777,13 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(key)) {
+    e.preventDefault();
+    zoomBy(key === "0" ? 0 : key === "-" ? -1 : 1);
+    return;
+  }
   if ($("dialog[open]")) return;
+  if ((e.ctrlKey || e.metaKey) && key === "z" && taken.length && !e.target.closest("input")) { e.preventDefault(); putBack(); return; }
   if ((e.ctrlKey || e.metaKey) && key === "n") { e.preventDefault(); openNew(); return; }
   if ((e.ctrlKey || e.metaKey) && key === "f") { e.preventDefault(); $("#search").focus(); return; }
   if (e.target.closest("input")) return;
@@ -725,7 +795,7 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
   } else if (x && !e.target.closest("button")) {
     if (key === "enter") openItem(x);
-    else if (key === "delete") api.remove(x.id);
+    else if (key === "delete") { if (!e.repeat) takeOff(x); }
     else if (key === " " && x.status !== "finished") mainAction(x);
     else return;
     e.preventDefault();
@@ -749,6 +819,13 @@ addEventListener("drop", async (e) => {
   if (found.length) openNew(found.join("\n"));
 });
 
+/* PinDown starts with the computer: said once, with the choice beside it. Usually the first sheet does that. */
+function sayStartup() {
+  if (now.away || document.hidden) { setTimeout(sayStartup, 3000); return; }
+  api.set("startup_told", "on");
+  if (settings.startup === "on") toast(t("startup_told"), { text: t("turn_off"), press: () => { settings.startup = "off"; api.set("startup", "off"); for (const c of $$("[data-setting=startup]")) c.checked = false; } }, 12);
+}
+
 whenReady(async () => {
   api = window.pywebview.api;
   const b = await api.boot();
@@ -760,6 +837,8 @@ whenReady(async () => {
   $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
   $("#limit").replaceChildren(...["0", "0.5", "1", "2", "5", "10", "20", "50"].map((v) => new Option("", v, false, v === settings.limit)));
   $("#start-time").replaceChildren(...Array.from({ length: 48 }, (_, i) => { const v = `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`; return new Option(v, v, false, v === "01:00"); }));
+  $("#zoom").replaceChildren(...["0.8", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2"].map((v) => new Option(Math.round(v * 100) + "%", v, false, v === settings.zoom)));
+  $(`[name=look][value=${settings.look}]`).checked = true;
   $(`[name=language][value=${lang}]`).checked = true;
   ($(`[name=at_once][value="${settings.at_once}"]`) || $("[name=at_once][value='3']")).checked = true;
   $(`[name=helpers][value=${settings.helpers}]`).checked = true;
@@ -767,7 +846,8 @@ whenReady(async () => {
   for (const r of $$("[name=page]:checked, [name=system]:checked")) for (const p of $$("[data-page]", r.closest("dialog"))) p.classList.toggle("on", p.dataset.page === r.value);
   $("#ball-line").hidden = !b.windows;
   $("#background-line").hidden = b.system === "linux";
-  $("#startup-line").hidden = !b.startup;
+  $("#startup-line").hidden = $("#welcome-startup").hidden = !b.startup;
   $(".track").setAttribute("d", TRACK);
-  drawScale(); drawDial(); translate(); poll(); welcome();
+  drawScale(); drawDial(); translate(); poll(); await welcome();
+  if (b.startup && settings.startup_told !== "on" && !$("#welcome").open) sayStartup();
 });

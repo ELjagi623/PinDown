@@ -4,6 +4,8 @@
 #welcome h2 { text-wrap: balance; }
 #welcome > p { margin-top: -6px; color: var(--soft); text-wrap: pretty; }
 #welcome .row { align-self: stretch; margin-top: 6px; }
+#welcome .line { align-self: stretch; padding: 10px 0; border-block: 1px solid var(--line); text-align: left; }
+@media (max-height: 520px) { #welcome { padding-block: 12px; gap: 9px; } #welcome .link { padding: 0 0 2px; } #welcome .line { padding: 3px 0; } }
 #welcome-language { position: absolute; top: 14px; right: 16px; }
 .link { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 26px 0 8px; }
 .link span { display: flex; gap: 10px; margin-right: 10px; }
@@ -38,24 +40,25 @@ figure em { position: absolute; z-index: 1; border: 2.5px solid #ff3b30; border-
 #wait { flex: 2; display: flex; align-items: center; justify-content: center; gap: 9px; height: 44px; font-weight: 600; }
 
 /* the window in which the folder is chosen, drawn: it looks different on every computer */
-#picker-drawn { display: flex; flex-direction: column; height: 100%; border-radius: 14px; overflow: hidden; background: #fff; font-size: 12px; }
+#picker-drawn { display: flex; flex-direction: column; height: 100%; border-radius: 14px; overflow: hidden; background: var(--card); font-size: 12px; }
 #picker-drawn p { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 12px; background: var(--fill); font-weight: 500; }
 #picker-drawn svg { width: 13px; height: 13px; color: var(--soft); }
 #picker-drawn .files { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); align-content: center; gap: 13px 16px; padding: 0 18px; }
 #picker-drawn .files i { position: relative; height: 9px; margin-left: 24px; border-radius: 5px; background: var(--fill); }
 #picker-drawn .files i::before { content: ""; position: absolute; left: -24px; top: -3px; width: 18px; height: 14px; border-radius: 3px; background: #ffd873; }
 #picker-drawn .field { display: flex; align-items: center; gap: 15px; padding: 0 16px; }
-#picker-drawn .field b { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid #c7c7cc; border-radius: 5px; font-weight: 400; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picker-drawn .field b { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--frame); border-radius: 5px; font-weight: 400; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #picker-drawn .buttons { display: flex; justify-content: flex-end; gap: 16px; padding: 15px 16px 14px; }
-#picker-drawn .buttons > * { min-width: 78px; height: 26px; padding: 0 10px; border: 1px solid #c7c7cc; border-radius: 5px; font-weight: 400; line-height: 24px; text-align: center; }
+#picker-drawn .buttons > * { min-width: 78px; height: 26px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 5px; font-weight: 400; line-height: 24px; text-align: center; }
 
 #done { align-items: center; text-align: center; }
 #done .both { position: relative; margin: 64px 0 22px; }
 #done .both img { display: block; width: 96px; height: 96px; }
 #done .both svg { width: 64px; height: 64px; stroke: #fff; stroke-width: 5; }
 #done .both svg circle { fill: var(--green); stroke: none; }
-#done .both img:not([hidden]) + svg { position: absolute; right: -12px; bottom: -8px; width: 40px; height: 40px; border-radius: 50%; box-shadow: 0 0 0 4px #fff; animation: pop .5s var(--ease) .2s backwards; }
+#done .both img:not([hidden]) + svg { position: absolute; right: -12px; bottom: -8px; width: 40px; height: 40px; border-radius: 50%; box-shadow: 0 0 0 4px var(--bg); animation: pop .5s var(--ease) .2s backwards; }
 #done .both path { stroke-dasharray: 40; animation: write-check .5s var(--ease) .45s backwards; }
 @keyframes write-check { from { stroke-dashoffset: 40; } }
 #done .line, #done .row { align-self: stretch; }
 #done .line { margin-top: 22px; padding: 10px 0; border-block: 1px solid var(--line); text-align: left; }
+[data-look="dark"] #picture { filter: brightness(.88); }      /* photographs of light pages */

@@ -226,7 +226,7 @@ class Guide:
         if browser not in known:
             self.set("browsers", ",".join([*known, browser]))
             if self._main:                      # not here: the extension waits for its answer
-                threading.Thread(target=self._main.evaluate_js, args=("window.browsersChanged && browsersChanged()",), daemon=True).start()
+                threading.Thread(target=self._tell, args=("window.browsersChanged && browsersChanged()",), daemon=True).start()
 
     def guide_first(self):
         """Ask at the start? {"browsers": [icon, ...]}, or None."""
@@ -249,17 +249,18 @@ class Guide:
             self._small.restore()
             self._small.evaluate_js("begin()")
             return
+        from .window import LOOKS, _dress, _look_in
         x, y = _corner()
-        window = self._small = webview.create_window(self._t("guide"), self._page, js_api=self, width=SIZE[0], height=SIZE[1], x=x, y=y,
-                                                     resizable=False, on_top=True, background_color="#FFFFFF")
+        window = self._small = webview.create_window(self._t("guide"), _look_in(self._page, self._dark()), js_api=self, width=SIZE[0], height=SIZE[1], x=x, y=y,
+                                                     resizable=False, on_top=True, background_color=LOOKS[self._dark()][0])
+        window.events.before_show += lambda: self._prepare(window)
 
         def closed():
             self._small = None
         window.events.closed += closed
 
-        from .window import _dress
         window.events.shown.wait(10)            # by now it may have been shown already, so no handler
-        _dress(window)
+        _dress(window, dark=self._dark())
 
     def guide_browsers(self):
         """For the small window: the browsers, the one to begin with first. Without any, both are shown."""

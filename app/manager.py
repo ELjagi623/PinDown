@@ -71,6 +71,7 @@ class Manager:
         self.expected = {}              # task id -> when the user opened its page, to begin it there once more
         self.unpacking = set()          # ids of finished downloads whose archive is being unpacked
         self.jobs = {}                  # task id -> _Running
+        self.removed = {}               # id -> (task, status before, timer): taken off the list, but `undo` is still possible
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
         self.tasks = self._load()       # newest first
         self.set_limit(settings.get("limit", "0"))
@@ -175,10 +176,12 @@ class Manager:
         files = [files[i] for i in picks] if picks is not None else files
         category = category or category_of(files, sub)
         folder = os.path.normpath(os.path.join(folder or self.folder_for(category), sub))
-        names = [f.path for f in files]
+        names, torrent = [f.path for f in files], getattr(files[0], "torrent", "")
+        for id, (t, *_) in list(self.removed.items()):      # it was just taken off the list, and its pieces are still there
+            if t["names"] == names and (t["link"] == link or torrent and t["torrent"] == torrent):
+                self.undo(id)
         visitor = self.visitors.get(link)
         with self.lock:
-            torrent = getattr(files[0], "torrent", "")
             old = self.same(link)
             if torrent:                 # the same one may come by a magnet link and as a file, and one file name may stand for two
                 old = next((t for t in self.tasks if t["torrent"] == torrent and t["names"] == names and t["status"] != "finished"), None)
@@ -208,7 +211,7 @@ class Manager:
     def _free_name(self, folder, name):
         """Two unfinished downloads must not write the same file."""
         taken = {core.same_name(os.path.join(t["folder"], t["renamed"] or t["names"][0]))
-                 for t in self.tasks if t["status"] != "finished"}
+                 for t in [*self.tasks, *(r[0] for r in self.removed.values())] if t["status"] != "finished"}
         stem, ext = os.path.splitext(name)
         n, k = name, 1
         while core.same_name(os.path.join(folder, n)) in taken:
@@ -314,16 +317,31 @@ class Manager:
                     return id
         return None
 
-    def remove(self, id):
-        """Take a download off the list. Finished files stay; unfinished pieces are deleted."""
+    def remove(self, id, patience=0):
+        """Take a download off the list. Finished files stay; unfinished pieces are deleted, but only after `patience` seconds:
+        until then `undo` brings everything back. Returns whether that is possible."""
         with self.lock:
             t, run = self._task(id), self.jobs.get(id)
-            if not t:
-                return
-            self.tasks.remove(t)
-            self.rev += 1
-            if run:
-                run.stop()
+            if t:
+                self.tasks.remove(t)
+                self.rev += 1
+                if run:
+                    run.stop()
+                if patience and t["status"] != "finished":
+                    self.removed[id] = t, "waiting" if run else t["status"], None
+                    for i, (task, status, timer) in list(self.removed.items()):     # several one after the other come back together
+                        if timer:
+                            timer.cancel()
+                        timer = threading.Timer(patience, self._forget, (i,))
+                        timer.daemon = True
+                        self.removed[i] = task, status, timer
+                        timer.start()
+                    return True
+            elif id in self.removed:
+                t, _, timer = self.removed.pop(id)
+                timer.cancel()
+            else:
+                return False
             files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
         def clean():
@@ -332,7 +350,35 @@ class Manager:
             for f in files:
                 f.stream, f.torrent = bool(streams), t["torrent"]
             (streams or core).discard(files, t["folder"])
-        threading.Thread(target=clean, daemon=True).start()
+        cleaning = threading.Thread(target=clean, daemon=True)
+        cleaning.start()
+        if self.over.is_set():              # PinDown ends
+            cleaning.join(8)
+        return False
+
+    def _forget(self, id):
+        """The time for `undo` is over. It may have come at the last moment: what is on the list again stays there."""
+        with self.lock:
+            if id in self.removed:
+                self.remove(id)
+
+    def undo(self, id):
+        """Put back what `remove` has just taken off the list. It goes on where it was."""
+        with self.lock:
+            t, status, timer = self.removed.pop(id, (None, None, None))
+            run = self.jobs.get(id)
+        if not t:
+            return
+        timer.cancel()
+        if run:                             # two at once must not write the same file
+            run.ended.wait(15)
+        with self.lock:
+            if run:
+                self._measure(t, run)
+                self.jobs.pop(id, None)
+            t["status"] = status
+            self.tasks.insert(next((i for i, o in enumerate(self.tasks) if o["added"] < t["added"]), len(self.tasks)), t)
+            self.rev += 1
 
     def clear_finished(self):
         with self.lock:
@@ -356,6 +402,8 @@ class Manager:
             if t:
                 self._measure(t, run)
         self._save()                    # still "running": continues next time
+        for id in list(self.removed):
+            self.remove(id)
 
     # ---- progress
 

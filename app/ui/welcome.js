@@ -20,6 +20,7 @@ async function welcome() {
 }
 /* However it was closed: it does not come back. */
 function welcomed() {
+  api.set("startup_told", "on");                        // the choice about it was in the sheet
   if (wanted) api.guide_open();
   else { api.guide_answered(); if (settings.browser_seen !== "on") toast(t("guide_later")); }
   wanted = false;

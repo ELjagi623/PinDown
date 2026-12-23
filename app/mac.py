@@ -8,7 +8,7 @@ import subprocess
 import threading
 
 import objc
-from AppKit import NSApplication, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSScreen, NSStatusBar
+from AppKit import NSAppearance, NSApplication, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSScreen, NSStatusBar
 from Foundation import NSURL, NSAppleEventManager, NSFileManager, NSMakePoint, NSMakeSize, NSObject
 from PyObjCTools import AppHelper
 
@@ -28,6 +28,39 @@ def in_dock(on):
         app.setActivationPolicy_(0 if on else 1)
         if on:
             app.activateIgnoringOtherApps_(True)
+    AppHelper.callAfter(change)
+
+
+def dark():
+    """Is the program dark at the moment?"""
+    return "Dark" in str(NSApplication.sharedApplication().effectiveAppearance().name())
+
+
+def look(name):
+    """"system", "light" or "dark", for all windows and their pages."""
+    kind = {"light": "NSAppearanceNameAqua", "dark": "NSAppearanceNameDarkAqua"}.get(name)
+    AppHelper.callAfter(NSApplication.sharedApplication().setAppearance_, kind and NSAppearance.appearanceNamed_(kind))
+
+
+def room():
+    """The height that is free on the screen."""
+    return NSScreen.mainScreen().visibleFrame().size.height
+
+
+def keep_place(window):
+    """macOS remembers where the window was, and puts it on a screen that is there."""
+    def keep():
+        window.native.setFrameUsingName_("PinDown")
+        window.native.setFrameAutosaveName_("PinDown")
+    AppHelper.callAfter(keep)
+
+
+def zoom(window, factor):
+    def change():
+        view = window.native.contentView()
+        for v in (view, *view.subviews()):
+            if v.respondsToSelector_("setPageZoom:"):
+                v.setPageZoom_(factor)
     AppHelper.callAfter(change)
 
 

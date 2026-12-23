@@ -1,4 +1,5 @@
 """The PinDown program: main window, small card in the corner, floating ball, tray icon, clipboard watcher."""
+import atexit
 import base64
 import concurrent.futures
 import ctypes
@@ -12,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, guide, manager, net, startup, torrent, update
+from . import __version__, after, bridge, core, guide, manager, net, pages, startup, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -29,9 +30,15 @@ GRACE = 60                                  # seconds to change one's mind befor
 REST = 8                                    # seconds the ball stays, in grey, when everything was paused
 QUICK = 10                                  # seconds: a file that was faster is not worth a card while others follow
 FULL = 1.4                                  # seconds the ball needs to show that everything is done
+LET_GO, LET_GO_FIRST = 600, 60                # seconds without a window until its page is let go; the second: PinDown came with the computer
+SIZE, LEAST = (1000, 720), (760, 560)       # of the main window
+UNDO = 12                                   # seconds until an unfinished download that was taken off the list is really gone
+LOOKS = {False: ("#FFFFFF", "#1D1D1F"), True: ("#1C1C1E", "#F5F5F7")}       # dark? (page, words), as in style.css
 COLORS = ("#0071E3", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7")      # --d0 to --d5 of the pages, for the ball
 CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off"),
-           "limit": ("0", "0.5", "1", "2", "5", "10", "20", "50"), "proxy": ("system", "none", "own")}
+           "limit": ("0", "0.5", "1", "2", "5", "10", "20", "50"), "proxy": ("system", "none", "own"),
+           "look": ("system", "light", "dark"),
+           "zoom": ("0.8", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2")}
 OFFER_WAIT = 10 * 60                        # seconds a copied link waits for the network
 ONE_ONLY = "Local\\PinDown.Show"            # signals the running PinDown when it is started again
 
@@ -84,7 +91,8 @@ def _load():
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on",
-         "guide": "off", "browsers": "", "proxy": "system", "proxy_address": ""}
+         "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
+         "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": ""}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -117,6 +125,11 @@ class Api(guide.Guide):
         self._card, self._serial = {}, 0
         self._question, self._asking = None, threading.Lock()
         self._leaving, self._over = False, threading.Event()
+        self._pages, self._hidden, self._patience = pages.Pages(), 0.0, LET_GO     # since when nobody sees the main window
+        self._away = False                          # the main window is in the background
+        self._card_at = 0.0                         # when the card was needed last
+        self._looking = time.time()                 # when a page asked last how things are
+        self._looks, self._stood = None, ""         # what the windows wear; where the main one was a second ago
         with open(os.path.join(HERE, "strings.json"), encoding="utf-8") as f:
             self._text = json.load(f)
         self._list = manager.Manager(self._settings, self._ended)
@@ -168,12 +181,11 @@ class Api(guide.Guide):
 
     def _watch(self):
         while not self._over.wait(1):
-            try:
-                self._look_around()
-                self._finish_up()
-                self._tell_login()
-            except Exception:                   # the clipboard and the tray must go on in any case
-                pass
+            for part in (self._look_around, self._finish_up, self._tell_login, self._follow_system, self._keep_place, self._doze):
+                try:
+                    part()
+                except Exception:               # the clipboard and the tray must go on in any case
+                    pass
             if self._settings["clipboard"] == "on":
                 mark = _clipboard_mark()
                 if mark != self._copied:
@@ -198,7 +210,7 @@ class Api(guide.Guide):
         told = self._list.helpers()
         if told and told[2]:
             self._around, self._note = sorted(told[0], key=lambda d: core.about(d)["color"]), told[1]
-        elif not self._test and time.time() - self._looked > 3:
+        elif not self._test and time.time() - self._looked > (3 if time.time() - self._looking < 5 else 30):
             self._around, self._note = core.find_devices()
             self._looked = time.time()
 
@@ -232,6 +244,7 @@ class Api(guide.Guide):
 
     def _check(self, link):
         """A download link was copied: find out what it is and offer it."""
+        self._ready_card()
         if "\n" in link:                    # several: they are read when the user wants them
             links = link.split("\n")
             self._offer = {"link": link, "state": "ok", "title": self._t("links").format(n=len(links)), "count": len(links), "size": 0,
@@ -441,10 +454,10 @@ class Api(guide.Guide):
         """Many versions or files behind one link: let the user choose."""
         def show():
             end = time.time() + 20              # a browser or a phone may be faster than our own page
+            self._show()
             self._main.events.loaded.wait(20)
             while self._main.evaluate_js("typeof settings") != "object" and time.time() < end:
                 time.sleep(0.1)
-            self._show()
             self._main.evaluate_js(f"openNew({json.dumps(link)})")
         threading.Thread(target=show, daemon=True).start()
 
@@ -459,6 +472,7 @@ class Api(guide.Guide):
             return {"app": "PinDown", "take": False}
         id = data.get("id") if isinstance(data.get("id"), str) else None
         if action == "ping":
+            self._looking = time.time()
             running = [{k: r[k] for k in ("id", "title", "fraction", "speed", "left")} for r in self._list.running()]
             return {"app": "PinDown", "extension": self._extension, "helpers": self._settings["helpers"], "note": self._why(), "running": running,
                     "devices": [{"name": d["name"] or self._t("computer" if d["kind"] == "pc" else "phone"), "kind": d["kind"],
@@ -479,6 +493,7 @@ class Api(guide.Guide):
             return {"taken": self._take_batch(data)}
         if action != "download":
             return {"app": "PinDown", "take": False}
+        self._ready_card()
         media, height = data.get("media") is True, data["height"] if isinstance(data.get("height"), int) else 0
         link, final = (str(data.get(k) or "") for k in ("url", "finalUrl"))
         if link.lower().startswith("magnet:"):
@@ -536,7 +551,7 @@ class Api(guide.Guide):
     def _reveal(self, id):
         self._show()
         if id:
-            self._main.evaluate_js(f"reveal({json.dumps(id)})")
+            self._run(f"reveal({json.dumps(id)})")
 
     def _take_batch(self, data):
         """Many files chosen on a page. They were chosen by hand, so nothing is asked."""
@@ -609,10 +624,16 @@ class Api(guide.Guide):
         if self._ending and mode not in ("ending", "browser"):
             return                          # the warning must stay
         self._serial += 1
-        mine = self._serial
+        mine, self._card_at = self._serial, time.time()
         self._card = {"mode": mode, "serial": mine, "seconds": seconds, **more}
 
         def show():
+            new = self._corner in self._pages.gone or not self._corner.events.loaded.is_set()
+            self._pages.wake(self._corner)
+            if new:
+                end = time.time() + 2
+                while time.time() < end and not self._pages.ask(self._corner, "typeof card === 'object' && !!card.mode"):
+                    time.sleep(0.03)
             threading.Thread(target=self._corner.evaluate_js, args=("window.wake && wake()",), daemon=True).start()
             time.sleep(0.12)                # so that it does not appear with the words of the last card
             if self._card.get("serial") == mine:
@@ -698,6 +719,7 @@ class Api(guide.Guide):
                 "system": "windows" if WINDOWS else "mac" if MAC else "linux", "startup": startup.possible()}
 
     def state(self, rev):
+        self._looking = time.time()
         s, test = self._list.state(rev), self._test_state()
         devices = self._devices(test.pop("speeds") if test and test["stage"] == "testing" else None)
         if test and test["stage"] == "testing":
@@ -710,7 +732,7 @@ class Api(guide.Guide):
                  if self._settings["helpers"] != "off" else [])
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
-                 update=self._update_state())
+                 update=self._update_state(), zoom=self._settings["zoom"], away=self._away)
         return s
 
     def set(self, key, value):
@@ -732,8 +754,12 @@ class Api(guide.Guide):
                 self._tell_iphone()
             elif key == "share" and "lan" in self._ways:
                 self._ways["lan"].share = value == "on"
-            elif key == "startup" and startup.possible():
-                startup.switch(value == "on")
+            elif key == "look":
+                self._wear()
+            elif key == "zoom":
+                self._zoom()
+            elif key in ("startup", "startup_told") and startup.possible():
+                startup.switch(self._settings["startup"] == "on")
 
     def paste(self):
         text = _clipboard()
@@ -863,7 +889,11 @@ class Api(guide.Guide):
         self._list.resume(id)
 
     def remove(self, id):
-        self._list.remove(id)
+        """True: it was not finished, so for a while `undo` brings it back."""
+        return self._list.remove(id, UNDO)
+
+    def undo(self, id):
+        self._list.undo(id)
 
     def clear_finished(self):
         self._list.clear_finished()
@@ -942,6 +972,7 @@ class Api(guide.Guide):
 
     def pairing(self, way=""):
         """Asked every second while the sheet is open. `way`: the page that is shown, such as "web" or "cable"."""
+        self._looking = time.time()
         air, web, ios = (self._ways.get(k) for k in ("air", "web", "ios"))
         if ios and way == "cable":
             ios.want()
@@ -1065,10 +1096,21 @@ class Api(guide.Guide):
     def _show(self):
         if MAC:
             mac.in_dock(True)
+        if not WINDOWS:
+            self._away = False
+            threading.Thread(target=self._tell, args=("window.seen && seen()",), daemon=True).start()
+            self._main.show()
+            self._main.restore()
+            return
+        self._away, self._patience = False, LET_GO
+        self._pages.wake(self._main, wait=0)
+        if self._main.events.loaded.is_set():   # it brings itself up to date while the window appears
+            threading.Thread(target=self._tell, args=("window.seen && seen()",), daemon=True).start()
+        user, window = ctypes.windll.user32, _handle(self._main)
         self._main.show()
-        self._main.restore()
-        if WINDOWS:
-            ctypes.windll.user32.SetForegroundWindow(_handle(self._main))
+        if user.IsIconic(window):               # back to what it was before: that may have been the whole screen
+            user.ShowWindow(window, 9)
+        user.SetForegroundWindow(window)
 
     def _closing(self):
         """The main window's close button."""
@@ -1079,12 +1121,157 @@ class Api(guide.Guide):
             return False
         if self._list.busy():
             # Ask in the page. It must not be called from inside this event, or both sides wait for ever.
-            threading.Thread(target=self._main.evaluate_js, args=("askToQuit()",), daemon=True).start()
+            threading.Thread(target=self._run, args=("askToQuit()",), daemon=True).start()
             return False
         threading.Thread(target=self.quit, daemon=True).start()
         return False
 
+    # what the windows look like
+
+    def _dark(self):
+        look = self._settings["look"]
+        return look == "dark" or look == "system" and _system_dark()
+
+    def _prepare(self, window):
+        """A page was just made, in the thread of the windows. It gets its colours and its size before anything is seen of it."""
+        try:
+            view = window.native.browser.webview
+        except AttributeError:                  # another kind of browser
+            return
+
+        def failed(sender, e):                  # 0: the browser itself, 1: what draws this page. The others come back alone
+            try:
+                if int(e.ProcessFailedKind) in (0, 1) and not self._leaving:
+                    threading.Thread(target=self._pages.renew, args=(window,), daemon=True).start()
+            except Exception:
+                pass
+
+        def ready(sender, e):
+            if not e.IsSuccess:                 # on a very busy computer the browser may not start
+                threading.Thread(target=missing, daemon=True).start()
+                return
+            try:
+                view.CoreWebView2.ProcessFailed += failed
+                if window is self._main:
+                    view.ZoomFactor = float(self._settings["zoom"])
+                    before, now = self._settings["browser_folder"], self._pages.folder()
+                    if now != before:           # left behind by a crash, or by a browser that ended slowly
+                        self._settings["browser_folder"] = now
+                        self._save()
+                        threading.Thread(target=pages.tidy, args=(before,), daemon=True).start()
+            except Exception:                   # an old WebView2: it follows the system by itself
+                pass
+
+        def missing():
+            """Is there still no browser behind the page?"""
+            none = []
+            try:
+                self._pages._on_ui(window, lambda: none.append(window.native.browser.webview is view and view.CoreWebView2 is None))
+            except Exception:                   # the window or the page is gone
+                return
+            if none[0] and not self._leaving:
+                self._pages.renew(window)
+        view.CoreWebView2InitializationCompleted += ready
+        late = threading.Timer(45, missing)     # it may also fail without a word
+        late.daemon = True
+        late.start()
+
+    @staticmethod
+    def _tint(window):
+        """What is seen before the page is there, and at the edges. In the thread of the windows."""
+        from System.Drawing import ColorTranslator
+        color = ColorTranslator.FromHtml(window.background_color)
+        window.native.BackColor = window.native.browser.webview.DefaultBackgroundColor = color
+
+    def _wear(self):
+        """The look was changed, here or in the system."""
+        self._looks = self._settings["look"], self._dark()
+        if self._desktop and hasattr(self._desktop, "dark"):
+            self._desktop.dark(self._dark())
+        if MAC:
+            mac.look(self._settings["look"])
+        dark = self._dark()
+        for w in (self._main, self._corner, self._small):
+            if not w or not w.native:
+                continue
+            w.background_color = LOOKS[dark][0]
+            w.real_url = _look_in(w.real_url.partition("#")[0], dark)       # for a new page
+            _dress(w, small=w is self._corner, dark=dark)
+            if w not in self._pages.gone:
+                threading.Thread(target=self._wear_page, args=(w,), daemon=True).start()
+                try:
+                    if WINDOWS:
+                        self._pages._on_ui(w, lambda: self._tint(w))
+                except Exception:
+                    pass
+
+    def _wear_page(self, window):
+        """Until the page has the look of now: a busy computer answers late, and two changes may overtake each other."""
+        for _ in range(10):
+            dark = self._dark()
+            done = self._pages.ask(window, f"document.documentElement.dataset.look = '{'dark' if dark else 'light'}'")
+            if done and dark == self._dark() or window in self._pages.gone or self._leaving:
+                return
+
+    def _follow_system(self):
+        if self._corner and self._looks != (self._settings["look"], self._dark()):
+            self._wear()
+
+    def _zoom(self):
+        def change():
+            self._main.native.browser.webview.ZoomFactor = float(self._settings["zoom"])
+        if WINDOWS and self._main not in self._pages.gone:
+            try:
+                self._pages._on_ui(self._main, change)
+            except Exception:
+                pass
+        elif MAC:
+            mac.zoom(self._main, float(self._settings["zoom"]))
+
+    def _keep_place(self):
+        """Remember where the window is, once it has come to rest."""
+        now = _place(self._main, self._settings["place"]) if WINDOWS and self._main.native else ""
+        if now and now == self._stood and now != self._settings["place"]:
+            self.set("place", now)
+        self._stood = now
+
+    # nobody looks
+
+    def _doze(self):
+        """Without a window its page is let go after a while, and the card's as well when nothing is on its way."""
+        if not WINDOWS or self._leaving or not self._corner:
+            return
+        moving = self._list.moving() or bool(self._list.unpacking)
+        self._hidden = (self._hidden or time.time()) if self._away else 0.0
+        if moving:
+            self._ready_card()
+        if self._hidden and time.time() - self._hidden > self._patience and not self._small:
+            if self._main not in self._pages.gone and self._pages.ask(self._main, "!window.mayRest || mayRest()") is not False:
+                self._pages.rest(self._main)
+            if not (moving or self._card or self._ending) and time.time() - self._card_at > self._patience:
+                self._pages.rest(self._corner)
+
+    def _ready_card(self):
+        """There may be something to say soon: the card needs its page."""
+        self._card_at = time.time()
+        if self._corner in self._pages.gone:
+            threading.Thread(target=self._pages.wake, args=(self._corner,), daemon=True).start()
+
+    def _run(self, code):
+        """Something for the main page that needs its list and words. It may have to be made first."""
+        self._pages.wake(self._main)
+        end = time.time() + 10
+        while not self._pages.ask(self._main, "window.ready === true") and time.time() < end:
+            time.sleep(0.05)
+        self._main.evaluate_js(code)
+
+    def _tell(self, code):
+        """Something for the main page, if there is one. A new one asks for everything itself."""
+        if self._main not in self._pages.gone:
+            self._main.evaluate_js(code)
+
     def _to_background(self):
+        self._away = True
         self._main.hide()
         if MAC:
             mac.in_dock(False)
@@ -1095,7 +1282,7 @@ class Api(guide.Guide):
     def _ask_to_quit(self):
         if self._list.busy():
             self._show()
-            self._main.evaluate_js("askToQuit()")
+            self._run("askToQuit()")
         else:
             self.quit()
 
@@ -1138,6 +1325,75 @@ def _say_running():
         k = ctypes.windll.kernel32
         k.CreateMutexW.restype = ctypes.c_void_p
         return k.CreateMutexW(None, False, update.RUNNING)
+
+
+def _look_in(page, dark):
+    """The address of a page that knows from the first moment what it looks like."""
+    return page + ("#dark" if dark else "")
+
+
+def _system_dark():
+    """Does the system want programs to be dark?"""
+    if MAC:
+        return mac.dark()
+    if not WINDOWS:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+def _screens():
+    """(left, top, right, bottom) of what is free on each screen, the main one first."""
+    class Info(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("all", ctypes.c_long * 4), ("free", ctypes.c_long * 4), ("flags", ctypes.c_uint)]
+    found, user = [], ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    def one(screen, *_):
+        i = Info(ctypes.sizeof(Info))
+        if user.GetMonitorInfoW(ctypes.c_void_p(screen), ctypes.byref(i)):
+            found.append((not i.flags & 1, tuple(i.free)))
+        return 1
+    user.EnumDisplayMonitors(None, None, one, None)
+    return [free for _, free in sorted(found)] or [(0, 0, 1280, 720)]
+
+
+def _fit(place, screens, scale):
+    """For `create_window`: where the window was last if that is still on a screen, and never larger than the screen."""
+    width, height, more, area = SIZE[0] * scale, SIZE[1] * scale, {}, screens[0]
+    numbers = [int(n) for n in place.split(",")] if core.re.fullmatch(r"(-?\d+,){4}[01]", place) else None
+    if numbers:
+        x, y, width, height, whole = numbers
+        # The bar at the top must be within reach, or nobody can move the window.
+        reach = lambda s: min(x + width, s[2]) - max(x, s[0]) if s[1] - 20 <= y <= s[3] - 40 else 0
+        best = max(screens, key=reach)
+        if reach(best) >= 120:
+            area = best
+            edge = int(8 * scale)               # windows have invisible borders that may stand out
+            width, height = min(width, area[2] - area[0] + 2 * edge), min(height, area[3] - area[1] + edge)
+            more = {"x": max(area[0] - edge, min(x, area[2] + edge - width)), "y": max(area[1], min(y, area[3] + edge - height))}
+        if whole:
+            more["maximized"] = True
+    width, height = min(width, area[2] - area[0]) if "x" not in more else width, min(height, area[3] - area[1]) if "x" not in more else height
+    # Whole pixels again after pywebview has multiplied them with the scale.
+    more = {k: v if v is True else (v + (0.01 if v >= 0 else -0.01)) / scale for k, v in more.items()}
+    small = [min(LEAST[i], *((s[i + 2] - s[i]) / scale for s in screens)) for i in (0, 1)]
+    return {"width": (width + 0.01) / scale, "height": (height + 0.01) / scale, "min_size": tuple(small), **more}
+
+
+def _place(window, before):
+    """"x,y,width,height,maximized" of the window, or "" while it is not to be seen."""
+    user, handle, r = ctypes.windll.user32, _handle(window), (ctypes.c_long * 4)()
+    if not user.IsWindowVisible(handle) or user.IsIconic(handle) or not user.GetWindowRect(handle, ctypes.byref(r)):
+        return ""
+    if user.IsZoomed(handle):                   # the size it goes back to is the one from before
+        return (before.rsplit(",", 1)[0] if before else f"{r[0]},{r[1]},{SIZE[0]},{SIZE[1]}") + ",1"
+    return f"{r[0]},{r[1]},{r[2] - r[0]},{r[3] - r[1]},0"
+
 
 def _handle(window):
     return ctypes.c_void_p(window.native.Handle.ToInt64())
@@ -1250,13 +1506,14 @@ def _clipboard():
     return ""
 
 
-def _dress(window, small=False):
+def _dress(window, small=False, dark=False):
     """Windows: our icon, a title bar in the colour of the page, round corners for the card."""
     if not WINDOWS:
         return
     try:
         hwnd, user = _handle(window), ctypes.windll.user32
-        looks = [(33, 2)] if small else [(20, 0), (35, 0x00FFFFFF), (36, 0x001F1D1D)]     # light, whatever Windows is set to
+        page, words = (int(c[5:7] + c[3:5] + c[1:3], 16) for c in LOOKS[dark])
+        looks = [(33, 2), (20, int(dark))] if small else [(20, int(dark)), (35, page), (36, words)]
         for attribute, value in looks:
             v = ctypes.c_int(value)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(v), 4)
@@ -1293,35 +1550,34 @@ class _Tray:
     """The icon next to the clock (Windows)."""
 
     def __init__(self, api):
-        with core.dotnet:
-            import clr
-            clr.AddReference("System.Windows.Forms")
-            clr.AddReference("System.Drawing")
-            import System.Windows.Forms as Forms
-            from System import Action
-            from System.Drawing import Icon
+        clr = core.load_dotnet()
+        clr.AddReference("System.Windows.Forms")
+        clr.AddReference("System.Drawing")
+        import System.Windows.Forms as Forms
+        from System import Action
+        from System.Drawing import Icon
         self.api, self.act = api, Action
         self.icon = Forms.NotifyIcon()
         self.icon.Icon = Icon(os.path.join(HERE, "ui", "icon.ico"), Forms.SystemInformation.SmallIconSize)
         self.icon.Text = "PinDown"
-        menu = Forms.ContextMenuStrip()
+        menu = Forms.ContextMenu()              # the one Windows draws itself: it follows the look, see `desktop.dark`
         run = lambda f: lambda *a: threading.Thread(target=f, daemon=True).start()
         self.items = []
         for key, f in _entries(api):
             if not key:
-                menu.Items.Add(Forms.ToolStripSeparator())
+                menu.MenuItems.Add(Forms.MenuItem("-"))
                 continue
-            item = Forms.ToolStripMenuItem(api._t(key))
+            item = Forms.MenuItem(api._t(key))
             if f:
                 item.Click += run(f)
-            menu.Items.Add(item)
+            menu.MenuItems.Add(item)
             self.items.append((key, item))
 
         def refresh(*a):                        # words may have changed with the language
             for key, item in self.items:
                 item.Text, item.Enabled, item.Checked = _entry(api, key)
-        menu.Opening += refresh
-        self.icon.ContextMenuStrip = menu
+        menu.Popup += refresh
+        self.menu = self.icon.ContextMenu = menu
         self.icon.MouseClick += lambda s, e: run(api._show)() if e.Button == Forms.MouseButtons.Left else None
         self.icon.Visible = True
 
@@ -1359,22 +1615,38 @@ def main():
     ref, hidden = [], startup.HIDDEN in sys.argv
     if _already_open(lambda: ref and ref[0]._main and ref[0]._show(), hidden):
         return 0
+    if WINDOWS:
+        try:
+            core.load_dotnet()
+        except Exception:                       # pywebview tries another .NET, or says what is missing
+            pass
+        ctypes.windll.user32.SetProcessDPIAware()       # pywebview does it too, but the size of the screen is needed before
     _say_running()
     api = Api()
     ref.append(api)
-    page = lambda name: os.path.join(HERE, "ui", name)
-    main_window = api._main = webview.create_window("PinDown", page("index.html"), js_api=api, width=1000, height=720,
-                                                    min_size=(760, 560), background_color="#FFFFFF", hidden=hidden)
+    page = lambda name: _look_in(os.path.join(HERE, "ui", name), api._dark())
+    color = LOOKS[api._dark()][0]
+    if WINDOWS:
+        size = _fit(api._settings["place"], _screens(), ctypes.windll.user32.GetDpiForSystem() / 96)
+    else:
+        size = {"width": SIZE[0], "height": min(SIZE[1], mac.room()) if MAC else SIZE[1], "min_size": LEAST}
+    if hidden:
+        api._away, api._patience = True, LET_GO_FIRST
+    main_window = api._main = webview.create_window("PinDown", page("index.html"), js_api=api, background_color=color, hidden=hidden, **size)
     card = webview.create_window("PinDown", page("card.html"), js_api=api, width=CARD[0], height=CARD[1],
                                  x=None if MAC else -12000, y=None if MAC else 0,      # pywebview fails on a Mac if it is on no screen
                                  min_size=CARD, resizable=False, frameless=True, easy_drag=False, focus=False,
-                                 on_top=True, background_color="#FFFFFF", hidden=MAC)
+                                 on_top=True, background_color=color, hidden=MAC)
+    main_window.events.before_show += lambda: api._prepare(main_window)
+    card.events.before_show += lambda: api._prepare(card)
     main_window.events.closing += api._closing
-    if startup.possible() and api._settings["startup"] == "on":     # again each time: the program may have been moved
-        startup.switch(True)
+    if startup.possible() and api._settings["startup"] == api._settings["startup_told"] == "on":     # not before the user knows
+        startup.switch(True)                    # again each time: the program may have been moved
 
     def dress_card():
-        _dress(card, small=True)
+        if api._corner:                         # its page was made again
+            return
+        _dress(card, small=True, dark=api._dark())
         _hide(card)
         api._corner = card
         threading.Timer(2, api._greet).start()
@@ -1385,8 +1657,11 @@ def main():
     def dress_main():
         if not dressed.acquire(blocking=False):
             return
-        _dress(main_window)
+        _dress(main_window, dark=api._dark())
         if MAC:
+            mac.look(api._settings["look"])
+            mac.keep_place(main_window)
+            mac.zoom(main_window, float(api._settings["zoom"]))
             def menu_bar():
                 try:
                     api._tray = mac.Tray(_entries(api), lambda key: _entry(api, key))
@@ -1420,4 +1695,24 @@ def main():
         mac.listen(api._show, api._ask_to_quit, ready)
     webview.start()
     api._over.set()
+    api._pages.close()
     return 0
+
+
+def run():
+    """`main`, and then the end of the program."""
+    code = main()
+    if WINDOWS:
+        # Python.NET is taken down while threads that still use it are running, and that can end in a crash too. So everything
+        # else that wants to tidy up does so, and Windows ends the process with its threads.
+        for t in threading.enumerate():
+            if t is not threading.current_thread() and not t.daemon:
+                t.join(5)
+        if "pythonnet" in sys.modules:
+            atexit.unregister(sys.modules["pythonnet"].unload)
+        atexit._run_exitfuncs()
+        for stream in (sys.stdout, sys.stderr):
+            if stream:                          # there is none in the packaged program
+                stream.flush()
+        os._exit(code)
+    return code
