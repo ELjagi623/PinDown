@@ -145,7 +145,7 @@ class Api(guide.Guide, sending.Sending):
 
     def _busy(self):
         """Would something be cut off if PinDown ended now?"""
-        return self._list.busy() or self._moves.busy()
+        return self._list.busy() or bool(self._moves and self._moves.busy())
 
     def _tell_iphone(self):
         """The words for the page on an iPhone at the cable, in the user's language."""
@@ -978,7 +978,8 @@ class Api(guide.Guide, sending.Sending):
 
     def forget(self, device):
         way = self._ways[device[:3]]
-        self._moves.forget(device)
+        if self._moves:                     # the devices are looked for in the background, after the window is there
+            self._moves.forget(device)
         try:
             way.forget(device)
         except TypeError:                   # all Android phones share one code
@@ -1056,7 +1057,8 @@ class Api(guide.Guide, sending.Sending):
         self._main.hide()                   # looks instant; saving may take a moment
         self.card_close()
         self._list.close()
-        self._moves.close()
+        if self._moves:
+            self._moves.close()
         for h in core.helpers:
             try:
                 h.close()
