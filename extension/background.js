@@ -31,6 +31,11 @@ async function send(url, more, tab) {
 async function offer(item) {
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId) return false;
+  const { leave } = await chrome.storage.session.get("leave");
+  if (Date.now() - leave < 10000) {                    // clicked with Alt: this one stays with the browser
+    await chrome.storage.session.remove("leave");
+    return false;
+  }
   const name = (item.filename || "").split(/[\\/]/).pop();
   const r = await rules(), size = Math.max(item.fileSize, item.totalBytes, 0);
   if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6 && !/\.torrent$/i.test(name))) return false;
@@ -194,6 +199,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       if (m.n) now[sender.documentId] = m.n; else delete now[sender.documentId];
       return now;
     });
+  } else if (m.do === "leave" && tab) {
+    chrome.storage.session.set({ leave: Date.now() });
   } else if (m.do === "magnet" && tab && /^magnet:/i.test(m.url)) {
     return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 15) : null));
   } else if (m.do === "font") {

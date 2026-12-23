@@ -31,6 +31,7 @@
   "back": { "message": "Back" },
   "mode_except": { "message": "All sites except the following" },
   "mode_only": { "message": "Only the following sites" },
+  "bypass": { "message": "Hold $1 while clicking a link to download it with the browser" },
   "add": { "message": "Add" },
   "remove": { "message": "Remove" },
   "small": { "message": "Minimum file size to take over" },

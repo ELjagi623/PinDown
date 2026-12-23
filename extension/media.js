@@ -440,6 +440,7 @@
 
   /** Magnet links belong to PinDown too. If it is closed or this site is left out, the browser goes on as always. */
   function clicked(e) {
+    if (e.isTrusted && !e.button && e.altKey && alive()) say({ do: "leave" });      // the browser is to download this one
     const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
     if (!e.isTrusted || e.button || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || !/^magnet:/i.test(link?.href) || !alive()) return;
     e.preventDefault();

@@ -118,7 +118,7 @@ When PinDown is opened for the first time, it offers to connect Microsoft Edge o
 
 Keep Developer mode turned on, otherwise the browser may disable the extension. PinDown keeps the extension in the folder `.pindown/extension` of your user account and updates it there.
 
-The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over.
+The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link.
 
 DRM-protected videos and live broadcasts cannot be downloaded. The video button is not available on YouTube.
 

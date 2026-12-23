@@ -14,6 +14,7 @@ function view(id) {
 }
 for (const b of document.querySelectorAll(".back")) { b.onclick = () => view("home"); b.title = b.ariaLabel = t("back"); }
 $("#to-rules").onclick = () => { drawRules(); view("rules"); };
+$("#bypass").textContent = t("bypass", /Mac/.test(navigator.platform) ? "Option" : "Alt");
 $("#to-rules").title = $("#to-rules").ariaLabel = t("rules");
 $("#to-files").onclick = () => { drawKinds(); view("files"); };
 $("#devices").onclick = () => ask("show").then(() => close());
