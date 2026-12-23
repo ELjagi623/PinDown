@@ -9,7 +9,7 @@
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
   ![macOS](https://img.shields.io/badge/macOS-12%2B%20(Apple%20silicon)-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
-  [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
+  [![License](https://img.shields.io/badge/License-GPL--3.0-lightgrey?style=flat-square)](LICENSE)
 
   [English](README.md) | 简体中文
 
@@ -153,6 +153,12 @@ python pindown.py        # 运行
 在搭载 Apple 芯片的 Mac 上，`./build_mac.sh` 生成 `dist/PinDown.app` 和磁盘映像。iPhone App 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 和 Xcode 从 `ios` 目录构建。
 
 `android\build.ps1` 使用 Android SDK 和 JDK 构建安卓 App，无需 Gradle。`package.ps1` 生成全部发布文件，另需 Inno Setup。测试位于 `tests`，运行 `python tests/all.py` 可执行全部测试。
+
+## 许可证
+
+Copyright (C) 2026 PinDown contributors。PinDown 是自由软件，以 [GNU 通用公共许可证第 3 版](LICENSE)（GPL 3.0）发布，不提供任何担保。允许使用、修改和分发，包括收费分发；分发 PinDown 或其修改版本时，须以相同许可证提供源代码。
+
+1.2.0 及更早版本以 MIT 许可证发布。随附字体仍适用 SIL 开放字体许可证。
 
 ## 致谢
 

@@ -22,10 +22,11 @@ put() { /usr/libexec/PlistBuddy -c "Delete :$1" "$plist" 2> /dev/null || true; /
 put CFBundleShortVersionString string "$version"
 put CFBundleVersion string "$version"
 put LSMinimumSystemVersion string 12.0
-put NSHumanReadableCopyright string "MIT License"
+put NSHumanReadableCopyright string "Copyright (C) 2026 PinDown contributors. GNU General Public License, version 3."
 put NSLocalNetworkUsageDescription string "PinDown connects to your paired devices to download files together."
 for l in en zh-Hans; do mkdir -p "$app/Contents/Resources/$l.lproj"; done
 echo 'NSLocalNetworkUsageDescription = "PinDown 需要连接已配对的设备，以便协同下载文件。";' > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 # Signed for this computer only: Apple's own signature needs a paid developer account.
 codesign --force --deep --sign - "$app"
 rm -rf build/dmg "$dmg"

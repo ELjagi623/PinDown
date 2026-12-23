@@ -9,7 +9,7 @@
   ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0071e3?style=flat-square)
   ![macOS](https://img.shields.io/badge/macOS-12%2B%20(Apple%20silicon)-1d1d1f?style=flat-square)
   ![Android](https://img.shields.io/badge/Android-8%2B-34c759?style=flat-square)
-  [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
+  [![License](https://img.shields.io/badge/License-GPL--3.0-lightgrey?style=flat-square)](LICENSE)
 
   English | [简体中文](README.zh-CN.md)
 
@@ -153,6 +153,12 @@ python pindown.py        # run
 On a Mac with Apple silicon, `./build_mac.sh` creates `dist/PinDown.app` and a disk image. The iPhone app is built with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and Xcode from the folder `ios`.
 
 `android\build.ps1` builds the Android app with the Android SDK and a JDK, without Gradle. `package.ps1` creates all release files and also needs Inno Setup. Tests are in `tests`; `python tests/all.py` runs all of them.
+
+## License
+
+Copyright (C) 2026 PinDown contributors. PinDown is free software under the [GNU General Public License, version 3](LICENSE), without any warranty. It may be used, changed and distributed, also for a fee; anyone who distributes it or a changed version must provide the source code under the same license.
+
+Versions up to 1.2.0 were released under the MIT License. The bundled fonts remain under the SIL Open Font License.
 
 ## Acknowledgements
 
