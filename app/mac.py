@@ -9,7 +9,7 @@ import threading
 
 import objc
 from AppKit import NSAppearance, NSApplication, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSScreen, NSStatusBar
-from Foundation import NSURL, NSAppleEventManager, NSFileManager, NSMakePoint, NSMakeSize, NSObject
+from Foundation import NSURL, NSAppleEventManager, NSFileManager, NSMakePoint, NSMakeSize, NSObject, NSUserDefaults
 from PyObjCTools import AppHelper
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,8 +32,8 @@ def in_dock(on):
 
 
 def dark():
-    """Is the program dark at the moment?"""
-    return "Dark" in str(NSApplication.sharedApplication().effectiveAppearance().name())
+    """Does the user want programs to be dark at the moment? Asked from any thread, also before there is a window."""
+    return NSUserDefaults.standardUserDefaults().stringForKey_("AppleInterfaceStyle") == "Dark"
 
 
 def look(name):

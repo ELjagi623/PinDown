@@ -430,6 +430,7 @@ class WindowTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.api = window.Api()
+        self.api._settings["language"] = "en"           # whatever this computer speaks
         self.acts = []
         self.api._perform = self.acts.append            # never the real one in a test
 
