@@ -93,9 +93,11 @@ function drawSpeed() {
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
     if (running && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
+    const away = now.absent || [];                      // added, but not here: the user should not have to wonder
+    lines.push(...away.slice(0, Math.max(1, 5 - lines.length)).map((d) => [d.id, -1, called(d), t(d.note)]));
     if (!others && settings.helpers !== "off") {
       const short = /^(phone_|peer_a|peer_off|adb_|searching)/.test(now.note);      // the others are whole sentences
-      lines.push(["none", -1, t("other_devices"), t(short && now.note !== "phone_none" ? now.note : "others_none")]);
+      if (!away.length && short && !["phone_none", "adb_missing", "searching"].includes(now.note)) lines.push(["none", -1, t("other_devices"), t(now.note)]);
       if (!short && running) status = t(now.note);
     }
   }
@@ -103,6 +105,7 @@ function drawSpeed() {
   if (helped && !running && !status) status = t("serving", { name: helped.name }) + "  " + rate(now.serving.reduce((n, d) => n + d.speed, 0));
   put($("#status"), status);
   drawDevices(lines);
+  drawAlone();
   $("#test").hidden = s?.stage !== "testing" && (!others || running);
   put($("#test"), t(s?.stage === "testing" ? "stop" : "speed_test"));
 }
@@ -196,6 +199,7 @@ function drawList() {
     updateRow(x);
   });
   $("#empty").hidden = show.length > 0;
+  $("#empty").classList.toggle("first", !tasks.length);
   put($("#empty p"), t(tasks.length ? "nothing_here" : "empty"));
   for (const b of $$("nav button")) {
     const n = tasks.filter((x) => matches(x, b.dataset.view)).length;
@@ -653,145 +657,6 @@ function drawUpdate(u) {
 }
 $("#update-do").onclick = () => ({ available: api.update_get, ready: api.update_install }[news.state] || api.update_check)();
 
-/* ---------- devices ---------- */
-function drawKnown(p) {
-  settings.adb = p.adb;
-  put($("#known-note"), p.known.length ? "" : t("none_yet"));
-  $("#air-line").hidden = p.air === null;
-  $("#air-switch").checked = !!p.air;
-  $("#known").replaceChildren(...p.known.map((d) => {
-    const li = deviceLine({ ...d, color: d.here ? d.color : -1 }, t(d.note || (d.here ? "phone_ready" : "away")));
-    if (!d.own) return li;
-    const b = document.createElement("button");
-    b.className = "icon"; b.innerHTML = icon("close"); b.title = t("remove_device"); b.setAttribute("aria-label", b.title);
-    b.onclick = async () => { await api.forget(d.id); drawKnown(await api.pairing()); };
-    li.append(b);
-    return li;
-  }));
-}
-let knownAs = "";
-setInterval(async () => {                               // devices come and go while the settings are open
-  if (!$("#settings").open || $("#pair").open) return;
-  const p = await api.pairing(), now = JSON.stringify([p.known, p.air, p.adb, lang]);
-  if (now !== knownAs) { knownAs = now; drawKnown(p); }
-}, 2000);
-$("#air-switch").onchange = (e) => api.set_air(e.target.checked);
-let pairing = 0, cable = null, before = null, way = 0, inside = "";      // inside: a page behind the one for iPhone, "cable" or "app"
-$("#devices").onclick = (e) => { if (e.target.closest("[data-id=none]")) $("#add-device").click(); };
-$("#add-device").onclick = () => {
-  before = null; way = 0;
-  $("#pair").showModal();
-  showPage($("[name=system]:checked"));
-};
-$("#qr-next").onclick = () => { way++; startPairing(); };
-const shownWay = () => inside || $("[name=system]:checked").value;
-for (const [button, page, back] of [["use-cable", "cable", "use-code"], ["use-code", "", "use-cable"], ["use-app", "app", "use-page"], ["use-page", "", "use-app"]])
-  $("#" + button).onclick = () => {
-    inside = page;
-    turnTo($("#pair"), shownWay());
-    $("#" + back).focus({ focusVisible: false });
-    startPairing();
-  };
-/* Ticks what is done and lights up what comes next. */
-function tick(all, finished) {
-  const next = all.find((s) => !finished.includes(s));
-  all.forEach((s, i) => {
-    const li = $(`[data-step=${s}]`), done = finished.includes(s), state = done ? "done" : s === next ? "now" : "";
-    if (li.className !== state || !$("i", li).firstChild) { li.className = state; $("i", li).innerHTML = done ? icon("check") : i + 1; }
-  });
-}
-function drawSteps(p) {
-  tick(["app", "trust", "inspector", "wifi", "page"], p.done);
-  // Words only for what the steps don't say.
-  put($("#ios-note"), p.name ? p.name + comma() + t(p.note) : ["searching", "ios_away", "ios_network", "ios_again"].includes(p.note) ? t(p.note) : "");
-}
-async function startPairing() {
-  clearTimeout(pairing);
-  if (!["computer", "app"].includes(shownWay())) api.nearby_end();
-  if (shownWay() === "web") {
-    const j = await api.join(way);
-    if (shownWay() !== "web" || !$("#pair").open) { api.join_end(); return; }
-    $("#qr").innerHTML = j.svg || "";
-    $("#qr").hidden = !j.svg;
-    $("#qr-next").hidden = !(j.ways > 1);
-    put($("#qr-note"), j.svg ? t("scan") : t(j.note || "unavailable"));
-  } else await api.join_end();
-  if (inside === "cable" && !$("#cable-qr svg")) $("#cable-qr").innerHTML = await api.cable_code();
-  followPairing();
-}
-/* Other computers: whoever is there, then the digits that both show. */
-let asked = null, codeOf = "";
-async function followComputers() {
-  const n = await api.nearby(), p = n.pairing, busy = !!p && ["busy", "code", "wait"].includes(p.state);
-  if (shownWay() === "app") {
-    const svg = await api.app_code();
-    if (svg !== codeOf) { codeOf = svg; $("#app-qr").innerHTML = svg; }
-    put($("#app-note"), t(svg ? "ios_app_scan" : n.note || "searching"));
-    return;
-  }
-  const page = $("#pair [data-page=computer]"), dialog = $("#pair"), old = dialog.offsetHeight;
-  $("#finding").hidden = busy;
-  $("#comparing").hidden = !busy;
-  if (busy) {
-    put($("#pair-name"), p.name || t("pair_busy"));
-    put($("#digits"), p.code ? p.code.slice(0, 3) + " " + p.code.slice(3) : "");
-    put($("#pair-note"), p.state === "code" ? t("pair_compare", { name: p.name }) : p.state === "wait" ? t("pair_wait", { name: p.name }) : "");
-    $("#pair-yes").disabled = p.state !== "code";
-  } else {
-    if (asked && p?.state === "failed" && p.note) toast(t(p.note));
-    $("#nearby").replaceChildren(...n.found.map((c) => {
-      const li = document.createElement("li"), name = document.createElement("span"), b = document.createElement("button");
-      name.textContent = c.name; b.textContent = t("pair_do");
-      b.onclick = () => askComputer(c.address);
-      li.append(name, b);
-      return li;
-    }));
-    put($("#nearby-note"), n.note ? t(n.note) : n.found.length ? "" : t("peer_open"));
-    put($("#my-name"), n.name ? t("peer_name", { name: n.name }) + (n.address ? comma() + n.address : "") : "");
-  }
-  asked = busy ? p : null;
-  if (page.classList.contains("on") && old !== dialog.offsetHeight && !calm.matches)
-    dialog.animate([{ height: old + "px" }, { height: dialog.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
-}
-async function askComputer(address) { if (await api.pair_ask(address)) followPairing(); }
-$("#address-form").onsubmit = (e) => { e.preventDefault(); const a = $("#address").value.trim(); if (a) askComputer(a); };
-$("#pair-yes").onclick = async () => { await api.pair_answer(true); followPairing(); };
-$("#pair-no").onclick = async () => { await api.pair_answer(false); followPairing(); };
-
-async function followPairing() {
-  clearTimeout(pairing);
-  if (!$("#pair").open) return;
-  if (["computer", "app"].includes(shownWay())) await followComputers();
-  const p = await api.pairing(shownWay()), ids = p.known.filter((d) => d.own).map((d) => d.id);
-  settings.adb = p.adb;
-  if (p.joining?.note && $("#qr svg")) put($("#qr-note"), text[lang][p.joining.note] ? t(p.joining.note) : t("scan"));
-  $("#air").hidden = !p.code;
-  put($("#code"), p.code);
-  $("#use-cable").hidden = !p.ios;
-  if (p.ios) drawSteps(p.ios);
-  cable = p.cable.find((c) => c.note !== "phone_unauthorized") || p.cable[0];
-  tick(["debug", "allow", "net"], !cable ? [] : cable.note === "phone_unauthorized" ? ["debug"] : cable.note === "phone_no_wifi" ? ["debug", "allow"] : ["debug", "allow", "net"]);
-  const button = $("#cable-do"), name = cable && called({ name: cable.name });
-  if (!button.disabled) {
-    button.hidden = p.adb && (!cable || cable.app || cable.note === "phone_unauthorized");
-    put(button, t(p.adb ? "put_app" : "install"));
-    put($("#cable-note"), !p.adb ? t("install_note") : !cable ? t("phone_none") : cable.note === "phone_unauthorized" ? t(cable.note) : cable.app ? name + comma() + t(cable.note) : t("app_note", { name }));
-  }
-  if (before && ids.some((i) => !before.includes(i))) toast(t("connected"));
-  before = ids;
-  drawKnown(p);
-  clearTimeout(pairing);
-  pairing = setTimeout(followPairing, asked ? 400 : 1200);
-}
-function endPairing() { clearTimeout(pairing); api.join_end(); api.nearby_end(); }
-$("#cable-do").onclick = async (e) => {
-  const b = e.target;
-  b.disabled = true;
-  const r = settings.adb ? await api.put_app(cable.serial) : await api.install_adb();
-  b.disabled = false;
-  if (r.error) toast(problem(r.error));
-  followPairing();
-};
 window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").value = ""; drawList(); choose(id, true); };
 window.askToQuit = () => { if (!$("#quit").open) $("#quit").showModal(); };
 $("#quit-now").onclick = () => api.quit();

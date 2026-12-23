@@ -12,7 +12,7 @@ public class Pair extends BroadcastReceiver {
         if (title != null) { HelpService.started(c, title, ""); setResultData("shown"); return; }
         String given = i.getStringExtra("code"), code = given == null ? null : Keys.clean(given);
         if (code != null) {
-            boolean radio = i.getBooleanExtra("radio", true);       // programs before 1.4 don't say
+            boolean radio = i.getBooleanExtra("radio", true);       // programs before 1.3 don't say
             Store.pair(c, code, radio);
             if (radio) bluetoothOn(c);
             HelpService.restart(c);

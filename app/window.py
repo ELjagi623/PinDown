@@ -126,7 +126,8 @@ class Api(guide.Guide):
     def _find_helpers(self):
         """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns.
 
-        The app helps over the cable; without one only when the user has switched that on (`set_air`)."""
+        The app helps over the cable and in the same network; by Bluetooth and a private network only when the user has
+        switched that on (`set_air`)."""
         core.helpers.clear()
         for name, prefix in (("wireless", "air"), ("web", "web"), ("ios", "ios"), ("peers", "lan")):
             try:
@@ -666,6 +667,11 @@ class Api(guide.Guide):
         if test and test["stage"] == "testing":
             for d in devices:
                 d["state"] = "helping" if d["id"] == "pc" or test["step"] == "together" else "standby"
+        if hasattr(self._ways.get("air"), "watched"):
+            self._ways["air"].watched = time.time()         # somebody is looking: keep the list of devices fresh
+        shown = {d["id"] for d in devices}
+        s.update(absent=[{k: d[k] for k in ("id", "name", "kind", "note")} for d in self._known() if d["own"] and not d["here"] and d["id"] not in shown]
+                 if self._settings["helpers"] != "off" else [])
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
                  update=self._update_state())
@@ -833,61 +839,87 @@ class Api(guide.Guide):
             return {"error": {"key": "file_error", "values": {"detail": ""}}}
         self._list.remove(id)
 
+    _fetching, _fetch_error = False, None       # Google's adb, which Android phones on the cable need
+
     def install_adb(self):
-        try:
-            core.install_adb()
-            return {"ok": bool(core.adb_path())}
-        except core.UserError as e:
-            return {"error": _error(e)}
+        """In the background: the guide goes on meanwhile and shows how it is, see `pairing`."""
+        if self._fetching or core.adb_path():
+            return
+
+        def work():
+            try:
+                core.install_adb()
+            except core.UserError as e:
+                self._fetch_error = _error(e)
+            finally:
+                self._fetching = False
+        self._fetching, self._fetch_error = True, None
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- the sheet "Add a device"
 
-    def pairing(self, way=""):
-        """Asked every second while the sheet is open. `way`: the one that is shown, "android", "web" or "cable"."""
-        air, web, ios = (self._ways.get(k) for k in ("air", "web", "ios"))
-        without_cable = bool(air and getattr(air, "on", False))
-        code = air.keys.pretty() if without_cable and way == "android" else ""      # asking for the code makes the radio listen
-        if code:
-            air.want()                      # so that a phone that was just given the code is found
-        if ios and way == "cable":
-            ios.want()
+    def _known(self):
+        """The devices that were added, and those that just are here: [{"id", "kind", "name", "here", "own", "color", "note"}]"""
         here, known = set(self._around), {}
         for prefix, way in self._ways.items():      # the ones that are remembered can also be forgotten
             for i, d in list((getattr(way, "names", None) or getattr(way, "known", None) or {}).items()):
                 known[f"{prefix}:{i}"] = d["name"] if isinstance(d, dict) else d
-        lan = self._ways.get("lan")
         found = [{"id": i, "kind": i[:3], "name": n, "here": i in here, "own": True, "color": core.about(i)["color"]} for i, n in known.items()]
         by_id = {core.phone_id(s): s for s in here if s in core.plugged and core.phone_id(s)}
         for f in found:                             # a paired phone that is at the cable now
             f["here"] = f["here"] or f["id"][4:] in by_id
-            if f["kind"] == "lan" and lan:          # these can say why they don't help
-                f["note"] = lan.status(f["id"][4:])
+            way = self._ways.get(f["kind"])
+            if hasattr(way, "status") and not (f["id"][4:] in by_id and f["kind"] == "air"):       # these can say why they don't help
+                f["note"] = way.status(f["id"][4:])
                 f["here"] = f["note"] == "phone_ready"
-        found += [{"id": i, **core.about(i), "here": True, "own": False} for i in sorted(here)
+            else:
+                f["note"] = "phone_ready" if f["here"] else "web_away" if f["kind"] == "web" else "phone_away"
+        found += [{"id": i, **core.about(i), "here": True, "own": False, "note": "phone_ready"} for i in sorted(here)
                   if i not in known and "air:" + (core.phone_id(i) or "?") not in known]
         found.sort(key=lambda f: (not f["here"], f["color"]))
-        return {"adb": bool(core.adb_path()), "code": code, "air": without_cable if air else None, "known": found, "ways": list(self._ways),
+        return found
+
+    def pairing(self, way=""):
+        """Asked every second while the sheet is open. `way`: the page that is shown, such as "web" or "cable"."""
+        air, web, ios = (self._ways.get(k) for k in ("air", "web", "ios"))
+        if ios and way == "cable":
+            ios.want()
+        return {"adb": bool(core.adb_path()), "fetching": self._fetching, "fetch_error": self._fetch_error,
+                "air": bool(getattr(air, "on", False)) if air else None, "known": self._known(), "ways": list(self._ways),
                 "cable": [{"serial": s, "name": core.phone_name(s), "note": note, "app": not air or core.phone_id(s) in air.names}
                           for s, note in core.plugged.items()],
                 "ios": self._at_cable(ios) if ios else None, "joining": web.joining() if web and self._joining else None}
 
-    # other computers, and iPhones with the app
+    # other computers ("lan"), Android phones in the same network ("air"), and iPhones with the app
 
-    def nearby(self):
-        """Asked every second while the sheet shows this page: which computers are there, and how does the pairing go?"""
-        return self._ways["lan"].nearby() if "lan" in self._ways else {"found": [], "note": "unavailable", "pairing": None, "name": "", "address": ""}
+    def nearby(self, way="lan"):
+        """Asked every second while the sheet shows this page: which devices are there, and how does the pairing go?"""
+        if hasattr(self._ways.get(way), "nearby"):
+            return self._ways[way].nearby()
+        return {"found": [], "note": "unavailable", "pairing": None, "name": "", "address": ""}
 
-    def nearby_end(self):
-        if "lan" in self._ways:
-            self._ways["lan"].nearby_end()
+    def nearby_end(self, but=""):
+        """The sheet no longer shows such a page, or only that of `but`."""
+        for name in ("lan", "air"):
+            if name != but and hasattr(self._ways.get(name), "nearby_end"):
+                self._ways[name].nearby_end()
 
-    def pair_ask(self, address):
-        return "lan" in self._ways and self._ways["lan"].ask(address)
+    def pair_ask(self, address, way="lan"):
+        return hasattr(self._ways.get(way), "ask") and self._ways[way].ask(address)
 
-    def pair_answer(self, yes):
-        """The digits are the same on both computers, or not."""
-        if "lan" in self._ways:
-            self._ways["lan"].answer(bool(yes))
+    def pair_answer(self, yes, way="lan"):
+        """The digits are the same on both devices, or not."""
+        if hasattr(self._ways.get(way), "answer"):
+            self._ways[way].answer(bool(yes))
+
+    def phone_app(self):
+        """The QR code with which an Android phone downloads the app, straight from the published files."""
+        from . import qr
+        return qr.svg(update.FILES.format(version=update.__version__, name=f"PinDown-{update.__version__}-android.apk"))
+
+    def open_store(self):
+        """"Apple Devices" in the Microsoft Store, for an iPhone on the cable."""
+        _open("ms-windows-store://pdp/?productid=9NP83LWLPZ9K")
 
     def app_code(self):
         """The QR code for the PinDown app on an iPhone."""
@@ -924,7 +956,7 @@ class Api(guide.Guide):
         self._joining = False
 
     def set_air(self, on):
-        """The user's choice: may Android phones help without a cable? Uses Bluetooth and Wi-Fi of this computer."""
+        """The user's choice: may Android phones be reached by Bluetooth and a private network of this computer?"""
         if "air" in self._ways:
             self._ways["air"].switch(bool(on))
 

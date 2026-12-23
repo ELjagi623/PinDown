@@ -6,6 +6,7 @@
 <title>PinDown</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="guide.css">
+<link rel="stylesheet" href="devices.css">
 </head>
 <body>
 
@@ -47,6 +48,7 @@
     </svg>
     <p id="status" role="status"></p>
     <dl id="devices"></dl>
+    <button class="text" id="add-other"><svg><use href="#i-plus"/></svg><span data-text="add_device"></span></button>
     <button class="text" id="test"></button>
   </section>
 </aside>
@@ -69,7 +71,7 @@
   </div></div>
 
   <div class="list"><ul id="list"></ul>
-    <div id="empty"><p></p></div>
+    <div id="empty"><p></p><div id="special" hidden><p data-text="special"></p><button id="special-add" data-text="add_device"></button></div></div>
   </div>
 </main>
 
@@ -175,27 +177,55 @@
 
 <dialog id="pair" tabindex="-1" autofocus>
   <div class="head"><h2 data-text="add_device"></h2><button class="text" data-close data-text="done"></button></div>
-  <div class="segment wide" role="tablist">
+  <div class="segment wide" role="tablist" id="pair-tabs">
     <label><input type="radio" name="system" value="computer" checked><span data-text="computer"></span></label>
     <label><input type="radio" name="system" value="web"><span lang="en">iPhone, iPad</span></label>
     <label><input type="radio" name="system" value="android"><span lang="en">Android</span></label>
   </div>
   <div class="pages">
     <section data-page="computer">
-      <div id="finding">
-        <p class="part" data-text="peer_nearby"></p>
-        <ul class="known" id="nearby"></ul>
-        <p class="hint" id="nearby-note" role="status"></p>
-        <form id="address-form"><input id="address" type="text" autocomplete="off" spellcheck="false" data-hint="peer_address"><button data-text="peer_connect"></button></form>
-        <p class="hint" id="my-name"></p>
+      <p class="part" data-text="peer_nearby"></p>
+      <ul class="known near" id="nearby"></ul>
+      <p class="hint" id="nearby-note" role="status"></p>
+      <form class="address" data-way="lan"><input type="text" autocomplete="off" spellcheck="false" data-hint="peer_address"><button data-text="peer_connect"></button></form>
+      <p class="hint" id="my-name"></p>
+      <div class="mine" data-kind="lan" hidden><p class="part" data-text="paired_devices"></p><ul class="known"></ul></div>
+    </section>
+    <section data-page="android">
+      <div class="split">
+        <ol class="steps">
+          <li><i>1</i><span data-text="air_step_app"></span></li>
+          <li><i>2</i><span data-text="air_step_open"></span></li>
+        </ol>
+        <div class="small-qr" id="app-link"></div>
       </div>
-      <div id="comparing" hidden>
-        <div class="way"><b id="pair-name"></b><p id="digits"></p><small id="pair-note" role="status"></small></div>
-        <div class="row"><button class="quiet" id="pair-no" data-text="cancel"></button><button id="pair-yes" data-text="pair_match"></button></div>
+      <p class="part" data-text="air_nearby"></p>
+      <ul class="known near" id="phones"></ul>
+      <p class="hint" id="phones-note" role="status"></p>
+      <div class="mine" data-kind="air" hidden><p class="part" data-text="paired_devices"></p><ul class="known"></ul></div>
+      <div class="gos">
+        <button class="line go" id="use-manual"><b data-text="air_manual"></b><svg><use href="#i-next"/></svg></button>
+        <button class="line go" id="use-usb"><span class="grow"><b data-text="use_usb"></b><small id="usb-note"></small></span><svg><use href="#i-next"/></svg></button>
       </div>
     </section>
+    <section data-page="manual">
+      <button class="text back" data-to=""><svg><use href="#i-back"/></svg><span data-text="guide_back"></span></button>
+      <div class="way"><small data-text="code_label"></small><p id="code"></p><small data-text="code_note"></small></div>
+      <form class="address" data-way="air"><input type="text" autocomplete="off" spellcheck="false" data-hint="peer_address"><button data-text="peer_connect"></button></form>
+      <p class="hint" data-text="air_address"></p>
+    </section>
+    <section data-page="compare">
+      <div class="way"><b id="pair-name"></b><p id="digits"></p><small id="pair-note" role="status"></small></div>
+      <div class="row"><button class="quiet" id="pair-no" data-text="cancel"></button><button id="pair-yes" data-text="pair_match"></button></div>
+    </section>
+    <section data-page="result">
+      <svg class="tick" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32"/><path d="M19.5 33.5l8.7 8.7 17-19"/></svg>
+      <h2 role="status"></h2>
+      <p></p>
+      <div class="row"><button class="quiet" id="add-more" data-text="add_more"></button><button id="result-close" data-text="done"></button></div>
+    </section>
     <section data-page="app">
-      <button class="text" id="use-page"><svg><use href="#i-back"/></svg><span data-text="ios_page_back"></span></button>
+      <button class="text back" data-to=""><svg><use href="#i-back"/></svg><span data-text="ios_page_back"></span></button>
       <div class="qr" id="app-qr"></div>
       <p id="app-note" data-text="ios_app_scan"></p>
     </section>
@@ -203,37 +233,24 @@
       <div id="qr"></div>
       <p id="qr-note" role="status"></p>
       <button class="text" id="qr-next" data-text="other_network" hidden></button>
+      <p class="hint" data-text="web_note"></p>
       <!-- hidden: the app for iPhone (folder ios) is not distributed -->
       <button class="line go" id="use-app" hidden><b data-text="ios_app"></b><svg><use href="#i-next"/></svg></button>
-      <button class="line go" id="use-cable" hidden><b data-text="ios_cable"></b><svg><use href="#i-next"/></svg></button>
+      <button class="line go" id="use-cable" hidden><span class="grow"><b data-text="use_usb"></b><small data-text="ios_cable_all"></small></span><svg><use href="#i-next"/></svg></button>
     </section>
-    <section data-page="cable">
-      <div class="line"><button class="text" id="use-code"><svg><use href="#i-back"/></svg><span data-text="without_cable"></span></button>
-        <p id="ios-note" role="status"></p></div>
-      <p class="part" data-text="ios_cable_note"></p>
-      <ol class="steps">
-        <li data-step="app"><i></i><span data-text="ios_step_app"></span></li>
-        <li data-step="trust"><i></i><span data-text="ios_step_trust"></span></li>
-        <li data-step="inspector"><i></i><span data-text="ios_step_inspector"></span></li>
-      </ol>
-      <p class="part" data-text="every_time"></p>
-      <div class="split">
-        <ol class="steps">
-          <li data-step="wifi"><i></i><span data-text="ios_step_wifi"></span></li>
-          <li data-step="page"><i></i><span data-text="ios_step_page"></span></li>
-        </ol>
-        <div id="cable-qr"></div>
+    <!-- the illustrated guide for a phone on the cable, see walk.js -->
+    <section data-page="walk">
+      <div class="head"><button class="text back" data-to=""><svg><use href="#i-back"/></svg><span data-text="without_cable"></span></button><small id="walk-note" role="status"></small></div>
+      <div id="brands" hidden><p class="part" data-text="usb_brand"></p><div></div></div>
+      <div id="walk">
+        <div class="progress" role="progressbar" aria-valuemin="1"></div>
+        <div class="both">
+          <figure aria-hidden="true"></figure>
+          <div class="words"><h2></h2><p id="walk-text"></p><ol id="walk-path"></ol><p class="hint" id="walk-more"></p><button class="quiet" id="walk-do" hidden></button></div>
+        </div>
+        <p class="hint" id="walk-hint" role="status"></p>
+        <div class="row"><button class="quiet" id="walk-back" data-text="guide_back"></button><button id="walk-next" data-text="guide_next"></button><p id="walk-wait" role="status"><i class="mark" data-state="busy"></i><span></span></p></div>
       </div>
-    </section>
-    <section data-page="android">
-      <div class="way" id="air"><b data-text="without_cable"></b><p id="code"></p><small data-text="code_note"></small></div>
-      <div class="line"><div class="grow"><b data-text="with_cable"></b><small id="cable-note" role="status"></small></div>
-        <button class="quiet" id="cable-do"></button></div>
-      <ol class="steps" id="usb-steps">
-        <li data-step="debug"><i></i><span data-text="usb_step_debug"></span></li>
-        <li data-step="allow"><i></i><span data-text="usb_step_allow"></span></li>
-        <li data-step="net"><i></i><span data-text="usb_step_net"></span></li>
-      </ol>
     </section>
   </div>
 </dialog>
@@ -260,6 +277,8 @@
 
 <script src="common.js"></script>
 <script src="app.js"></script>
+<script src="devices.js"></script>
+<script src="walk.js"></script>
 <script src="welcome.js"></script>
 </body>
 </html>

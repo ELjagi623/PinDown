@@ -162,6 +162,31 @@ def _connect(address, seconds=4):
     return s
 
 
+def _first(addresses, seconds):
+    """A connection to the first of these that answers, or None. All at once: where nobody answers, each takes its full time."""
+    found, turn, left = [], threading.Condition(), [len(addresses)]
+
+    def reach(a):
+        try:
+            s = _connect(a, seconds)
+        except (OSError, ValueError):
+            s = None
+        with turn:
+            left[0] -= 1
+            if s and not found:
+                found.append(s)
+            elif s:
+                s.close()
+            turn.notify_all()
+    for a in addresses:
+        threading.Thread(target=reach, args=(a,), daemon=True).start()
+    with turn:
+        turn.wait_for(lambda: found or not left[0], seconds + 8)
+        if not found:
+            found.append(None)              # whoever comes now is too late
+        return found[0]
+
+
 def _dial(address, key):
     """Reach a paired device and check that it is the right one."""
     s = _connect(address)
@@ -976,7 +1001,7 @@ class Peers:
         now = time.time()
         with self.lock:
             if now > self.sheet:
-                self.found, self.invite = {}, None
+                self.found, self.invite, self.opened = {}, None, now
             self.sheet = now + SHEET
             self.invite = self.invite or secrets.token_urlsafe(18)
             there = {c.peer for c in self.contacts}
@@ -985,7 +1010,9 @@ class Peers:
         self.start()
         return {"name": self.name, "found": found, "pairing": dict(self.pairing) if self.pairing else None,
                 "note": "web_offline" if not self.caller.places() else "web_blocked" if self._blocked() else "",
-                "address": next(iter(self.addresses()), "").partition(":")[0]}
+                "address": next(iter(self.addresses()), "").partition(":")[0], "long": now - self.opened > 20}
+
+    opened = 0.0                                # since when the sheet is open
 
     def _blocked(self):
         """Reading the rules of the firewall takes a while, so not every second."""
@@ -996,6 +1023,8 @@ class Peers:
     def nearby_end(self):
         self.sheet, self.invite = 0.0, None
         self.answer(False)
+        if self.pairing and self.pairing["state"] in ("done", "failed"):        # told once is enough
+            self.pairing = None
 
     def code(self):
         """The QR code for the PinDown app on an iPhone."""
@@ -1034,12 +1063,7 @@ class Peers:
         """The side that asks. It commits to its key before it sees the other one, so nobody in between can choose the digits."""
         sock = None
         try:
-            for port in [""] if ":" in address else [f":{p}" for p in self.ports]:
-                try:
-                    sock = _connect(address + port, 3)
-                    break
-                except OSError:
-                    continue
+            sock = _first([address] if ":" in address else [f"{address}:{p}" for p in self.ports], 4)
             if not sock:
                 return self._fail("peer_unreachable")
             sock.settimeout(10)
