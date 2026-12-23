@@ -2145,7 +2145,8 @@ def _keep_awake(on):
         if WINDOWS:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
         elif on:
-            cmd = ["caffeinate", "-i"] if sys.platform == "darwin" else \
+            # -w: it ends with this program, also when that is killed. Otherwise the Mac would never sleep again.
+            cmd = ["caffeinate", "-i", "-w", str(os.getpid())] if sys.platform == "darwin" else \
                 ["systemd-inhibit", "--what=idle:sleep", "--who=PinDown", "--why=Downloading", "sleep", "infinity"]
             _awake.job = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif getattr(_awake, "job", None):
