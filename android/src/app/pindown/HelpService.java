@@ -13,9 +13,7 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.p2p.WifiP2pManager;
 import android.os.*;
 import android.util.Log;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -47,6 +45,8 @@ public class HelpService extends Service {
     private BluetoothLeScanner scanner;
     private volatile long rung, used;                       // when a computer last called, last sent work
     private long since, deaf;                               // calling since; not listening until
+    static final Map<String, Long> met = new ConcurrentHashMap<>();         // computer -> when it last spoke to us
+    private final Map<String, SocketAddress> askers = new ConcurrentHashMap<>();    // computer -> where it asks from
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock fast;
     private WifiManager.MulticastLock hears;
@@ -55,7 +55,7 @@ public class HelpService extends Service {
 
     /** Runs while there is a computer to help or something to send. */
     static void start(Context c) {
-        if (Store.keys(c).isEmpty() || !Store.on(c) && Store.links(c).isEmpty()) return;
+        if (!Meeting.open && (Store.keys(c).isEmpty() || !Store.on(c) && Store.links(c).isEmpty())) return;
         try {
             c.startForegroundService(new Intent(c, HelpService.class));
         } catch (RuntimeException e) {                      // Android may forbid it from the background
@@ -107,11 +107,15 @@ public class HelpService extends Service {
         f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
         f.addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION);
         f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_POWER_CONNECTED);
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, f, RECEIVER_EXPORTED); else registerReceiver(events, f);
         crew.execute(this::serve);
         crew.execute(this::answerCalls);
         listen();
         post.update(!Store.links(this).isEmpty());
+        hear();
         Update.look(this, 0);
     }
 
@@ -127,6 +131,7 @@ public class HelpService extends Service {
             alarm(false);
             crew.shutdownNow();
             rest();
+            if (hears.isHeld()) hears.release();
             try { if (server != null) server.close(); } catch (IOException e) { /* closing anyway */ }
             if (ear != null) ear.close();
         }
@@ -140,6 +145,9 @@ public class HelpService extends Service {
     /** (Re)start listening. The radio itself looks for our signal, so the phone can sleep. */
     private void listen() {
         quiet();
+        problem = null;
+        alarm(false);
+        if (!Store.radio(this)) return;                     // an ordinary network needs no Bluetooth
         BluetoothManager m = getSystemService(BluetoothManager.class);
         BluetoothAdapter a = m == null ? null : m.getAdapter();
         boolean allowed = Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
@@ -214,6 +222,8 @@ public class HelpService extends Service {
                 DatagramPacket p = new DatagramPacket(data, data.length);
                 ear.receive(p);
                 byte[] d = Arrays.copyOf(data, p.getLength());
+                if (d.length == 41 && d[0] == 'P' && d[1] == 'D' && d[2] == '?' && d[3] == '3') { sayHow(d, p); continue; }
+                if (d.length == 12 && d[0] == 'P' && d[1] == 'D' && d[2] == '?' && d[3] == '4') { sayWho(d, p); continue; }
                 if (d.length != 40 || d[0] != 'P' || d[1] != 'D' || d[2] != '?') continue;
                 for (Keys k : Store.keys(this)) {
                     byte[] question = Arrays.copyOf(d, 24);
@@ -229,13 +239,66 @@ public class HelpService extends Service {
         }
     }
 
+    /** A light question: is this phone here, how is it, and has it something for the computer? Nothing wakes up for that. */
+    private void sayHow(byte[] d, DatagramPacket from) throws IOException {
+        for (Keys k : Store.keys(this)) {
+            byte[] question = Arrays.copyOf(d, 24);
+            if (!Arrays.equals(k.id, Arrays.copyOfRange(d, 4, 8))
+                    || !Arrays.equals(Arrays.copyOf(Keys.mac(k.key, question), 16), Arrays.copyOfRange(d, 24, 40))) continue;
+            String no = Store.on(this) ? refusal() : "off";
+            byte[] how = {(byte) Math.max(0, Arrays.asList("", "low", "none", "metered", "off").indexOf(no == null ? "" : no)),
+                    (byte) Math.min(100, Store.links(this, k).size())};
+            byte[] a = Meeting.join(Keys.text("PD:3"), Meeting.join(Arrays.copyOf(Keys.mac(k.key, Keys.text("there"), question, how), 16), how));
+            ear.send(new DatagramPacket(a, a.length, from.getSocketAddress()));
+            askers.put(Keys.hex(k.id), from.getSocketAddress());
+            met.put(Keys.hex(k.id), SystemClock.elapsedRealtime());
+        }
+    }
+
+    /** A computer looks for phones to pair with. Only while the screen for that is open. */
+    private void sayWho(byte[] d, DatagramPacket from) throws IOException {
+        if (!Meeting.open) return;
+        try {
+            byte[] a = Meeting.join(new byte[]{'P', 'D', '=', '4'}, Meeting.join(Arrays.copyOfRange(d, 4, 12),
+                    new JSONObject().put("id", Store.id(this)).put("name", Store.name(this)).toString().getBytes("UTF-8")));
+            ear.send(new DatagramPacket(a, a.length, from.getSocketAddress()));
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
+    /** There is a link for a computer: tell it, over the network it last asked from and by Bluetooth. */
+    void news() {
+        post.update(true);
+        work(() -> {
+            for (Keys k : Store.keys(this)) {
+                SocketAddress there = askers.get(Keys.hex(k.id));
+                if (there == null || Store.links(this, k).isEmpty() || ear == null) continue;
+                byte[] random = new byte[16];
+                new java.security.SecureRandom().nextBytes(random);
+                byte[] a = Meeting.join(Keys.text("PD!3"), Meeting.join(random, Arrays.copyOf(Keys.mac(k.key, Keys.text("knock"), random), 16)));
+                try { for (int i = 0; i < 3 && !Store.links(this, k).isEmpty(); i++) { ear.send(new DatagramPacket(a, a.length, there)); SystemClock.sleep(700); } }
+                catch (IOException e) { /* it asks again anyway */ }
+            }
+        });
+    }
+
+    /** Questions to everybody on the network arrive only with this lock, and it costs power while the phone sleeps. */
+    void hear() {
+        if (self != this) return;
+        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        boolean want = Meeting.open || awake.isHeld() || getSystemService(PowerManager.class).isInteractive()
+                || b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        if (want && !hears.isHeld()) hears.acquire();
+        else if (!want && hears.isHeld()) hears.release();
+    }
+
     private final BroadcastReceiver events = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             String a = String.valueOf(i.getAction());
             if (a.equals(BluetoothAdapter.ACTION_STATE_CHANGED)) {
                 int now = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, 0);
                 if (now == BluetoothAdapter.STATE_ON || now == BluetoothAdapter.STATE_OFF) { listen(); post.close(); post.update(false); }
-            } else if (a.equals(Intent.ACTION_SCREEN_ON)) { if (scanner == null) listen(); }
+            } else if (a.equals(Intent.ACTION_SCREEN_ON)) { if (scanner == null) listen(); hear(); }
+            else if (a.equals(Intent.ACTION_SCREEN_OFF) || a.equals(Intent.ACTION_POWER_CONNECTED) || a.equals(Intent.ACTION_POWER_DISCONNECTED)) hear();
             else if (a.equals(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)) direct.seen();
             else if (a.equals(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)) direct.changed(i);
         }
@@ -258,8 +321,17 @@ public class HelpService extends Service {
                     try {
                         s.setSoTimeout(20000);
                         s.setTcpNoDelay(true);
-                        talk(s.getInputStream(), s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : Reach.NETWORK, () -> { });
-                    } catch (IOException e) { /* the computer simply asks again */
+                        PushbackInputStream in = new PushbackInputStream(s.getInputStream(), 4);
+                        byte[] first = new byte[4];
+                        new DataInputStream(in).readFully(first);
+                        if (Arrays.equals(first, Keys.text("PNDP"))) {
+                            Meeting.hold(this, s, in, s.getOutputStream());
+                            main.post(() -> { listen(); hear(); });
+                            return;
+                        }
+                        in.unread(first);
+                        talk(in, s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : Reach.NETWORK, () -> { });
+                    } catch (Exception e) { /* the computer simply asks again */
                     } finally {
                         room.release();
                         try { s.close(); } catch (IOException e) { /* gone already */ }
@@ -285,6 +357,11 @@ public class HelpService extends Service {
                     main.post(() -> { wakeUp(); direct.works(); });
                 }
                 Store.name(this, link.keys, q.optString("name"));
+                met.put(Keys.hex(link.keys.id), SystemClock.elapsedRealtime());
+                if (q.has("radio") && q.getBoolean("radio") != link.keys.radio) {      // the switch on the computer
+                    Store.radio(this, link.keys, q.getBoolean("radio"));
+                    main.post(this::listen);
+                }
                 if (what.equals("fetch") && way != Reach.BLUETOOTH) { fetch(link, q); return; }
                 else if (what.equals("links")) link.reply(links(link.keys));
                 else if (what.equals("took")) {
@@ -368,18 +445,18 @@ public class HelpService extends Service {
         if (self != this) return;
         if (!awake.isHeld()) {
             if (!fast.isHeld()) fast.acquire();
-            hears.acquire();
             shownAt = 0;
             main.removeCallbacks(tick);
             main.post(tick);
         }
         awake.acquire(90000);
+        hear();
     }
 
     private void rest() {
         if (awake.isHeld()) awake.release();
         if (fast.isHeld()) fast.release();
-        if (hears.isHeld()) hears.release();
+        hear();
     }
 
     private final Runnable tick = new Runnable() {

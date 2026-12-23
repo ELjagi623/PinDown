@@ -13,7 +13,8 @@ final class Keys {
     static final String LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // nothing that looks like something else
     final String code;
     final byte[] key, id;
-    volatile String name = "";                             // of the computer
+    volatile String name = "";                             // of the computer; empty until it has answered for the first time
+    volatile boolean radio = true;                         // may it call over Bluetooth? It says so itself, see HelpService.talk
 
     Keys(String code) {
         this.code = code;

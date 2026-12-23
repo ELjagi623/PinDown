@@ -47,6 +47,14 @@ final class Wifi extends ConnectivityManager.NetworkCallback {
 
     boolean ready() { return network != null; }
 
+    /** The phone's address on its Wi-Fi, or "". */
+    String address() {
+        Network n = network;
+        LinkProperties l = n == null ? null : net.getLinkProperties(n);
+        if (l != null) for (LinkAddress a : l.getLinkAddresses()) if (a.getAddress() instanceof Inet4Address) return a.getAddress().getHostAddress();
+        return "";
+    }
+
     static boolean allowed(NetworkCapabilities c) {
         return c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                 && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
