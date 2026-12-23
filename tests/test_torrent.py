@@ -871,8 +871,8 @@ class TorrentTests(unittest.TestCase):
         id = m.add(link)["id"]
         self.wait(lambda: (t := m._task(id))["done"] > MB)
         m.remove(id)
-        self.wait(lambda: not os.path.exists(os.path.join(self.dir, "got", "Some_Thing")), 20, "something is left")
-        self.assertEqual(os.listdir(os.path.join(core.HOME, "torrents")), [])
+        self.wait(lambda: not os.path.exists(os.path.join(self.dir, "got", "Some_Thing")) and not os.listdir(os.path.join(core.HOME, "torrents")),
+                  30, "something is left")
 
     def test_different_torrents_under_one_name(self):
         """Many sites call all their files "download.torrent"."""

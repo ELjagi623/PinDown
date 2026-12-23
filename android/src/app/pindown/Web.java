@@ -17,6 +17,7 @@ final class Web implements Closeable {
     InputStream body;
     private final Wifi wifi;
     private volatile Socket socket;
+    private volatile Socket line;                          // the same without encryption
     private volatile boolean closed;
 
     Web(Wifi wifi, URL url, Map<String, String> ask, List<InetAddress> known) throws IOException {
@@ -25,7 +26,7 @@ final class Web implements Closeable {
         int port = url.getPort() > 0 ? url.getPort() : safe ? 443 : 80;
         String host = url.getHost();
         try {
-            socket = wifi.connect(this, host.replace("[", "").replace("]", ""), port, known);
+            socket = line = wifi.connect(this, host.replace("[", "").replace("]", ""), port, known);
             if (closed) throw new IOException("closed");
             socket.setSoTimeout(15000);
             if (safe) {
@@ -72,8 +73,10 @@ final class Web implements Closeable {
     @Override public void close() {
         closed = true;
         wifi.done(this);
-        Socket s = socket;
-        try { if (s != null) s.close(); } catch (IOException e) { /* gone already */ }
+        // The line first: the encrypted socket wants to say goodbye, which Android forbids on the main thread, and nothing
+        // more may be sent when Wi-Fi has gone.
+        for (Socket s : new Socket[]{line, socket})
+            try { if (s != null) s.close(); } catch (IOException | RuntimeException e) { /* gone already */ }
     }
 
     private static class Part extends InputStream {
