@@ -276,12 +276,21 @@ def _stream(url, visitor, final, kind):
         _asked.now = False
 
 
+def _torrents():
+    """The module for BitTorrent. What it needs is loaded only when there is a torrent."""
+    from . import torrent
+    return torrent
+
+
 def _direct(url, visitor=None):
     final, r = follow(url, {"Range": "bytes=0-0"}, visitor)
     with r:
         if r.status not in (200, 206):
             raise status_error(r.status, False)
         h = r.headers
+        if _torrents().is_torrent(final, h.get("Content-Type") or ""):
+            r.close()
+            return _torrents().look_up(final, visitor)
         video = _stream(url, visitor, final, h.get("Content-Type") or "")
         if video:
             return video
@@ -325,8 +334,10 @@ def look_up(url, visitor=None):
         except (binascii.Error, ValueError):
             raise UserError("bad_link")
         url = url[2:-2] if url.startswith("AA") and url.endswith("ZZ") else url
-    if re.match(r"^(magnet:|ed2k:|ftp:)", url, re.I) or re.search(r"\.torrent($|\?)", url, re.I):
-        raise UserError("torrent")
+    if re.match(r"^(ed2k:|ftp:)", url, re.I):
+        raise UserError("not_web")
+    if _torrents().is_torrent(url):
+        return _torrents().look_up(url, visitor)
     if re.match(r"^(www\.)?(huggingface\.co|hf\.co)/", url, re.I):
         url = "https://" + url
     if not re.match(r"^https?://[^/\s]+", url, re.I) or re.search(r"\s", url):
@@ -343,12 +354,12 @@ def look_up(url, visitor=None):
 
 _FILE = re.compile(r"\.(zip|7z|rar|gz|tgz|xz|bz2|zst|tar|exe|msi|msix|appx|dmg|pkg|deb|rpm|appimage|apk|xapk|iso|img|"
                    r"vhdx?|vmdk|ova|qcow2|bin|gguf|ggml|safetensors|pth?|ckpt|onnx|h5|npz|parquet|arrow|jar|whl|"
-                   r"pdf|epub|mp4|mkv|mov|avi|webm|mp3|flac|wav|m4a|ttf|otf|csv|jsonl|sql|psd|blend)$", re.I)
+                   r"pdf|epub|mp4|mkv|mov|avi|webm|mp3|flac|wav|m4a|ttf|otf|csv|jsonl|sql|psd|blend|torrent)$", re.I)
 _HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login", "pricing", "tasks", "learn",
              "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
 
 
-_LINK = re.compile(r"(?:https?://|thunder://|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
+_LINK = re.compile(r"(?:https?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
 
 
 def find_link(text):
@@ -375,7 +386,7 @@ def _downloads(text):
     like using up a one-time link."""
     for url in _LINK.findall(text[:TEXT]):
         url = url.rstrip(".,;:!)]}")
-        if url.lower().startswith("thunder://"):
+        if url.lower().startswith(("thunder://", "magnet:")):
             yield url
             continue
         full = url if url.lower().startswith("http") else "https://" + url
@@ -675,6 +686,12 @@ class Limiter:
                 time.sleep(min(wait, 0.2))
             elif halt.wait(min(wait, 0.2)):
                 return
+
+    def charge(self, count):
+        """This much came in another way (torrents have a limit of their own), so the others have to wait for it."""
+        with self.lock:
+            if self.rate:
+                self.next = max(self.next, time.time() - 0.1) + count / self.rate
 
     def holding(self):
         """Is it the limit that decides the speed now? Then more connections or devices would change nothing."""

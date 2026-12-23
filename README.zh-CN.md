@@ -34,6 +34,7 @@
 - **稳定下载**：动态分段、自动重试，暂停、重启或意外退出后均可断点续传。
 - **浏览器扩展**：接管 Chrome 和 Edge 的下载，在视频上显示下载按钮，并列出网页中的全部文件。
 - **流媒体视频**：将 HLS 和 DASH 视频保存为单个 MP4 文件，可选择清晰度。
+- **BT 下载**：支持磁力链接和 `.torrent` 种子文件，可选择需要下载的文件。下载期间限制上传速度，完成后停止上传。
 - **Hugging Face**：下载完整的模型、数据集或指定文件。Hugging Face 和 GitHub Release 文件会按官方校验值进行校验。
 - **常用功能**：剪贴板链接识别、按类型分类保存、ZIP 自动解压、悬浮球显示速度，以及全部完成后睡眠或关机。
 - **自动更新**：Windows 程序、安卓 App 和浏览器扩展均可自动更新。在 Mac 上，PinDown 会打开下载页面。
@@ -114,6 +115,7 @@
 python pindown.py 链接 -o 文件夹                      # 下载
 python pindown.py 链接 --list                         # 列出文件和大小
 python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
+python pindown.py "magnet:?xt=..." -o 文件夹          # 同样支持磁力链接和 .torrent 文件
 ```
 
 已在 PinDown 窗口中配对的电脑也会参与命令行下载。重新运行同一条命令即可续传。仅当全部文件下载完成时，退出码才为 `0`。
@@ -133,7 +135,7 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 | iPhone App | 仅提供源代码，已在 iOS 模拟器中测试 |
 | Linux | 可从源码运行，尚未测试 |
 
-不支持 BT 种子、磁力链接和网盘页面。如果服务器不支持分段下载，则仅使用电脑下载。
+不支持网盘页面、ed2k 链接和 FTP 链接。BT 下载仅使用本机，在 Mac 上需要 macOS 15 或更高版本。如果服务器不支持分段下载，则仅使用电脑下载。
 
 ## 隐私
 
@@ -144,6 +146,7 @@ python pindown.py 链接 --include "*Q4_K_M*.gguf"      # 仅下载指定文件
 - 配对密钥仅保存在两台设备上。链接经过加密，所有数据均校验是否被篡改；仅在打开“添加设备”时，其他电脑才能发现此电脑。
 - 协助下载的电脑仅访问互联网地址，不会访问其所在局域网中的设备。
 - 为确认 iPhone 与电脑处于同一网络且未使用移动数据，PinDown 会通过 Cloudflare 或 ipify 比较公网 IP 地址。
+- 进行 BT 下载时，其他参与者可以看到此电脑的公网 IP 地址，所有 BT 软件均如此。
 - 检查更新时仅向 GitHub 请求一个公开文件，可在设置中关闭。
 
 ## 从源码构建
@@ -166,4 +169,4 @@ Copyright (C) 2026 PinDown contributors。PinDown 是自由软件，以 [GNU 通
 
 ## 致谢
 
-PinDown 使用了 [pywebview](https://pywebview.flowrl.com)、[Inter](https://github.com/rsms/inter) 和[思源黑体](https://github.com/adobe-fonts/source-han-sans)。
+PinDown 使用了 [pywebview](https://pywebview.flowrl.com)、[libtorrent](https://libtorrent.org)、[Inter](https://github.com/rsms/inter) 和[思源黑体](https://github.com/adobe-fonts/source-han-sans)。

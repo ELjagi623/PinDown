@@ -26,7 +26,7 @@ def category_of(files, sub):
     """`sub` is the folder name of a whole repository, empty for a single file."""
     if any(getattr(f, "stream", False) for f in files):
         return "video"
-    if sub:
+    if sub and not any(getattr(f, "torrent", "") for f in files):
         return "models"
     name = max(files, key=lambda f: f.size).path.lower()
     return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
@@ -87,6 +87,7 @@ class Manager:
             t.setdefault("media", False)
             t.setdefault("unpacked", None)
             t.setdefault("stream", False)
+            t.setdefault("torrent", "")
             t.setdefault("missing", 0)
             t.setdefault("start", None)
             if t["status"] == "running":        # was active when PinDown closed: carry on
@@ -121,7 +122,8 @@ class Manager:
                 if not (media and streams and e.key == "web_page"):
                     raise
                 sub, files = streams.look_up(link, visitor, name)
-        if name and not sub and len(files) == 1 and not core.is_hf(link):       # the browser often knows better
+        # The browser often knows the name better, but not that of what is in a torrent.
+        if name and not sub and len(files) == 1 and not core.is_hf(link) and not getattr(files[0], "torrent", ""):
             f = files[0]                    # a stream ends as a video, whatever the page calls its list
             f.path = streams._name(link, name) + os.path.splitext(f.path)[1] if getattr(f, "stream", False) else \
                 os.path.basename(core.safe_path(name))
@@ -179,12 +181,14 @@ class Manager:
                 wanted = os.path.basename(core.safe_path(name)) if name else names[0]
                 renamed = self._free_name(folder, wanted)
                 renamed = None if renamed == names[0] else renamed
-            title = renamed or (names[0] if len(files) == 1 else sub.replace("_", "/", 1))
+            torrent = getattr(files[0], "torrent", "")
+            title = renamed or (names[0] if len(files) == 1 else sub if torrent else sub.replace("_", "/", 1))
             task = {"id": f"{time.time_ns():x}", "link": link, "title": title.replace(os.sep, "/"), "names": names,
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
-                    "missing": 0, "start": start, "media": media, "stream": any(getattr(f, "stream", False) for f in files)}
+                    "missing": 0, "start": start, "media": media, "torrent": torrent,
+                    "stream": any(getattr(f, "stream", False) for f in files)}
             self.tasks.insert(0, task)
             self.rev += 1
         return task
@@ -227,7 +231,8 @@ class Manager:
         """Continue a download with a new address, for links that have expired."""
         with self.lock:
             t, (_, files) = self._task(id), self.found[link]
-            if not t or [f.path for f in files if f.path in t["names"]] != t["names"] and len(files) != 1:
+            if not t or getattr(files[0], "torrent", "") != t["torrent"] or \
+                    [f.path for f in files if f.path in t["names"]] != t["names"] and len(files) != 1:
                 raise core.UserError("other_file")
             if len(files) == 1 and len(t["names"]) == 1:
                 if t["size"] and files[0].size != t["size"] and not t["stream"]:        # those are estimates
@@ -248,12 +253,12 @@ class Manager:
             if run:
                 run.stop()
             files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
-            streams = _streams() if t.get("stream") else None
+            streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
         def clean():
             if run:
                 run.ended.wait(15)
             for f in files:
-                f.stream = bool(streams)
+                f.stream, f.torrent = bool(streams), t["torrent"]
             (streams or core).discard(files, t["folder"])
         threading.Thread(target=clean, daemon=True).start()
 
@@ -291,7 +296,8 @@ class Manager:
                     live[t["id"]] = {"stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry,
-                                     "devices": dict(run.meter.devices), "brought": t["devices"]}
+                                     "devices": dict(run.meter.devices), "brought": t["devices"],
+                                     "peers": run.snap.get("peers") if run.snap else None}
             speeds = [r.speed for r in self.jobs.values()]
             return {"rev": self.rev, "tasks": None if rev == self.rev else [dict(t) for t in self.tasks], "live": live,
                     "pc": sum(s[0] for s in speeds), "phone": sum(s[1] for s in speeds)}
@@ -343,6 +349,25 @@ class Manager:
         """The most that may come in per second, all downloads together. "0": no limit."""
         core.limit.set(float(megabytes) * 1e6)
 
+    def fair_share(self):
+        with self.lock:
+            return core.limit.rate / max(len(self.jobs), 1)
+
+    def _limit_torrents(self):
+        """Torrents keep to the limit by themselves, so tell them how much the others leave. If those want more than they
+        get, everybody gets the same."""
+        for run in self.jobs.values():
+            if not hasattr(run.job, "set_limit") or not run.snap:
+                continue
+            got = run.snap["bytes"].get("pc", 0)
+            core.limit.charge(max(got - run.charged, 0))
+            run.charged = got
+            share = self.fair_share()
+            if share and not core.limit.holding():
+                share = max(share, core.limit.rate - sum(sum(r.speed[:2]) for r in self.jobs.values() if r is not run))
+            if abs(share - run.job.limit) > share / 20 or not share and run.job.limit:
+                run.job.set_limit(share)
+
     def busy(self):
         """Is there anything left to do, now or later?"""
         with self.lock:
@@ -390,8 +415,12 @@ class Manager:
                             if self.settings.get("unpack") == "on" and t["paths"][0].lower().endswith(".zip"):
                                 self.unpacking.add(id)
                                 threading.Thread(target=self._unpack, args=(t,), daemon=True).start()
+                        elif t["torrent"]:
+                            for path in t["paths"]:
+                                _mark_from_web(path)
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
+                self._limit_torrents()
                 for t in reversed(self.tasks):
                     if len(self.jobs) >= int(self.settings["at_once"]):
                         break
@@ -432,7 +461,7 @@ class _Running:
     def __init__(self, manager, task):
         self.manager, self.task = manager, task
         self.job, self.error, self.snap, self.retry = None, None, None, None
-        self.meter, self.speed = core.Meter(), (0, 0, None)
+        self.meter, self.speed, self.charged = core.Meter(), (0, 0, None), 0
         self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
         self.began, self.ended_at = time.time(), None
         self.halt, self.ended = threading.Event(), threading.Event()
@@ -441,7 +470,8 @@ class _Running:
     def _run(self):
         t = self.task
         try:
-            sub, files = self.manager.found.get(t["link"]) or self.manager.look_up(t["link"], media=t.get("media", False))
+            sub, files = self.manager.found.get(t["link"]) or (core._torrents().again(t["torrent"], t["link"]) if t["torrent"] else
+                                                               self.manager.look_up(t["link"], media=t.get("media", False)))
             by_name = {f.path: f for f in files}
             if len(files) == len(t["names"]) == 1:
                 by_name = {t["names"][0]: files[0]}
@@ -452,10 +482,13 @@ class _Running:
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 job = _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+            elif t["torrent"]:
+                names = [t["renamed"] or t["names"][0]] if len(files) == 1 else t["names"]
+                job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], limit=self.manager.fair_share(), done=t["done"])
             elif t["renamed"] or f.path != t["names"][0]:
                 files = [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag, f.ranges,
                                          f.visitor, f.private)]
-            if not getattr(f, "stream", False):
+            if not getattr(f, "stream", False) and not t["torrent"]:
                 job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
                 job.advisor.helping = True      # others helped before the pause, so they go on
