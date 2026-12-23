@@ -508,26 +508,34 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: api._list._task(id)["status"] in ("running", "finished"))
 
     def test_the_radio_stays_off(self):
-        """Neither the start nor the sheets may use Bluetooth or a private network, unless the user has switched it on."""
+        """Neither the start nor the sheets may use Bluetooth or a private network, unless the user has switched it on.
+        The code also serves the ordinary network; it is read only while the page for Android is shown."""
         class App:
-            on, names, read = False, {}, 0
+            on, names, read, switched = False, {}, 0, []
             want = look = open = lambda *a: ([], "phone_none")
 
             def switch(self, on):
                 self.on = on
+                App.switched.append(on)
 
-            @property
-            def keys(self):                                 # reading the code makes the real one listen
+            def nearby(self):                               # makes the real one look for phones in the network
                 App.read += 1
-                return mock.Mock(pretty=lambda: "CODE")
+                return {"code": "CODE"}
+
+            def nearby_end(self):
+                pass
         api = self.api
         api._ways["air"] = App()
         for way in ("", "web", "cable", "android"):
             p = api.pairing(way)
-            self.assertEqual((p["code"], p["air"], App.read), ("", False, 0))
+            self.assertEqual((p["air"], "code" in p, App.read), (False, False, 0))
+        api.nearby("lan")
+        self.assertEqual(App.read, 0)
+        self.assertEqual((api.nearby("air")["code"], App.read), ("CODE", 1))
+        api.nearby_end()
+        self.assertEqual((App.switched, api.pairing()["air"]), ([], False))
         api.set_air(True)
-        self.assertEqual((api.pairing("web")["code"], App.read), ("", 0))
-        self.assertEqual((api.pairing("android")["code"], App.read), ("CODE", 1))
+        self.assertEqual((App.switched, api.pairing()["air"]), ([True], True))
 
     def test_devices_and_settings(self):
         api, core_ids = self.api, ["air:a", "web:b"]
@@ -541,7 +549,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(api._settings["helpers"], "off")
         self.assertEqual(self.W._load()["helpers"], "off")
         p = api.pairing()
-        self.assertEqual((p["ways"], p["code"], p["ios"], [k["own"] for k in p["known"]]), ([], "", None, [False, False]))
+        self.assertEqual((p["ways"], p["ios"], [k["own"] for k in p["known"]]), ([], None, [False, False]))
 
 
 if __name__ == "__main__":
