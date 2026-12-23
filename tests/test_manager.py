@@ -155,6 +155,91 @@ class ManagerTests(unittest.TestCase):
         self.m.resume()
         self.same_data(self.until(first, "finished")["paths"][0])
 
+    def order(self):
+        """As it is shown: the next one first."""
+        return [t["title"] for t in reversed(self.m.tasks) if t["status"] != "finished"]
+
+    def test_the_order_can_be_changed(self):
+        self.settings["at_once"] = "0"
+        a, b, c, d = (self.add(f"/file.bin?{n}", name=n) for n in "abcd")
+        self.assertEqual(self.order(), ["a", "b", "c", "d"])
+        for ids, other, after, result in ((d, b, False, "adbc"), (a, b, True, "dbac"), ([c, d], a, True, "badc"), ([d, a], None, False, "adbc"),
+                                          (a, a, True, "adbc"), (a, "gone", True, "adbc")):
+            self.m.move(ids, other, after)
+            self.assertEqual("".join(self.order()), result)
+        self.m.pause(b)
+        self.m.first([b])
+        self.assertEqual((self.order(), self.m._task(b)["status"]), (["b", "a", "d", "c"], "waiting"))
+        self.m.close()
+        self.m = self.open()
+        self.assertEqual(self.order(), ["b", "a", "d", "c"])
+        T.Site.slow = SLOW
+        self.settings["at_once"] = "1"
+        self.until(b, "running")
+        self.assertEqual({self.m._task(i)["status"] for i in (a, c, d)}, {"waiting"})
+
+    def test_several_are_paused_and_resumed(self):
+        self.settings["at_once"] = "0"
+        a, b, c = (self.add(f"/file.bin?{n}", name=n) for n in "abc")
+        states = lambda: [self.m._task(i)["status"] for i in (a, b, c)]
+        self.m.pause([a, c])
+        self.assertEqual(states(), ["paused", "waiting", "paused"])
+        self.m.pause([])
+        self.assertEqual(states(), ["paused", "waiting", "paused"])
+        self.m.resume([c])
+        self.assertEqual(states(), ["paused", "waiting", "waiting"])
+
+    def test_the_limit_of_one_download(self):
+        slow, fast = self.add("/file.bin?slow", name="slow"), self.add("/file.bin?fast", name="fast")
+        self.m.pause()
+        self.until(slow, "paused")
+        self.until(fast, "paused")
+        self.m.limit(slow, "0.5")
+        self.m.resume()
+        began = time.time()
+        while time.time() - began < 3:
+            time.sleep(0.05)
+        self.assertLess(self.m._task(slow)["done"], 3.2e6)
+        self.until(fast, "finished", wait=20)
+        self.assertNotEqual(self.m._task(slow)["status"], "finished")
+        self.assertEqual((self.m.own_limit(slow), self.m.own_limit(fast), core.limit.rate), (500_000, 0, 0))
+        self.m.limit(slow, "0")                         # while it runs
+        self.same_data(self.until(slow, "finished", wait=20)["paths"][0])
+
+    def test_a_torrent_keeps_to_the_smaller_limit(self):
+        id = self.add(start=time.time() + 3600)
+        self.addCleanup(core.limit.set, 0)
+        for all, own, share in ((0, "0", 0), (0, "2", 2_000_000), (1, "2", 1_000_000), (5, "2", 2_000_000), (5, "0", 5_000_000)):
+            self.m.set_limit(all)
+            self.m.limit(id, own)
+            self.assertEqual(self.m.fair_share(id), share)
+
+    # ---- what other devices are worth
+
+    def worth(self, *parts, before=None, others=({}, {})):
+        """Each part: seconds, MB/s of the computer, MB/s of the others, and whether a limit holds. Returns the seconds saved."""
+        w, now, done, got = manager.Worth(before), 1000.0, 0, {"pc": 0, "x": 0}
+        for seconds, pc, more, *held in parts:
+            for _ in range(int(seconds / 0.4)):
+                now += 0.4
+                got = {"pc": got["pc"] + pc * 4e5, "x": got["x"] + more * 4e5}
+                w.update(now, {"bytes": got, "done": got["pc"] + got["x"], "stage": "downloading"}, now > 1002, bool(held), others[more > 0])
+        w.update(now + 0.4, {"bytes": got, "done": got["pc"] + got["x"], "stage": "checking"}, True, False, others[1])
+        return w.saved
+
+    def test_the_time_that_devices_save(self):
+        self.assertAlmostEqual(self.worth((10, 5, 0), (600, 5, 5)), 600, delta=6)
+        self.assertAlmostEqual(self.worth((10, 5, 0), (600, 2.5, 2.5)), 0, delta=6)      # they only share the same network
+        self.assertAlmostEqual(self.worth((10, 5, 0), (600, 20, 5)), 150, delta=6)       # the computer became faster by itself
+        self.assertLess(self.worth((10, 5, 0), (600, 1, 1)), 0)                          # they are in its way
+        self.assertEqual(self.worth((600, 5, 5)), 0)                                     # nobody knows
+        self.assertEqual(self.worth((10, 5, 0, True), (600, 5, 5)), 0)                   # a limit was in force while measuring
+        self.assertAlmostEqual(self.worth((10, 5, 0), (300, 5, 5), (300, 1, 1, True)), 300, delta=12)
+        self.assertAlmostEqual(self.worth((600, 5, 5), before=(5e6, 5e6, set())), 600, delta=6)
+        self.assertAlmostEqual(self.worth((10, 5, 0), (600, 5, 5), others=({"b": 5e6}, {"b": 5e6})), 600, delta=6)
+        self.assertAlmostEqual(self.worth((10, 5, 0), (600, 5, 5), others=({"b": 5e6}, {})), 0, delta=6)     # the other download has ended
+        self.assertEqual([manager.Worth.word(*p) for p in ((29, 60), (-50, 60), (59, 600), (61.7, 600), (720, 900))], [0, 0, 0, 61, 720])
+
     def test_dead_link_can_be_replaced(self):
         T.Site.slow = SLOW
         id = self.add()

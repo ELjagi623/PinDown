@@ -32,7 +32,7 @@ QUICK = 10                                  # seconds: a file that was faster is
 FULL = 1.4                                  # seconds the ball needs to show that everything is done
 LET_GO, LET_GO_FIRST = 600, 60                # seconds without a window until its page is let go; the second: PinDown came with the computer
 SIZE, LEAST = (1000, 720), (760, 560)       # of the main window
-UNDO = 12                                   # seconds until an unfinished download that was taken off the list is really gone
+UNDO = 12                                   # seconds until a download that was taken off the list is really gone
 LOOKS = {False: ("#FFFFFF", "#1D1D1F"), True: ("#1C1C1E", "#F5F5F7")}       # dark? (page, words), as in style.css
 COLORS = ("#0071E3", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7")      # --d0 to --d5 of the pages, for the ball
 CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off"),
@@ -293,7 +293,9 @@ class Api(guide.Guide, sending.Sending):
         if done:
             all, self._quiet = [*self._quiet, task], []
             title = task["title"] if len(all) == 1 else self._t("files").format(n=len(all))
+            # Downloads that ran at the same time also saved the same minutes, so only one of its own has a figure.
             card = lambda: self._pop("finished", FINISHED, id=task["id"], title=title, size=sum(t["size"] for t in all),
+                                     saved=task["saved"] if len(all) == 1 else 0,
                                      count=max(len(task["names"]), len(all)))
         else:
             self._quiet = []
@@ -891,22 +893,32 @@ class Api(guide.Guide, sending.Sending):
         except core.UserError as e:
             return {"error": _error(e)}
 
-    def pause(self, id):
+    # `ids`: one, several, or None for all
+
+    def pause(self, ids):
         self._came_to_end = False           # stopped by hand is not finished
-        self._list.pause(id)
+        self._list.pause(ids)
 
-    def resume(self, id):
-        self._list.resume(id)
+    def resume(self, ids):
+        self._list.resume(ids)
 
-    def remove(self, id):
-        """True: it was not finished, so for a while `undo` brings it back."""
-        return self._list.remove(id, UNDO)
+    def remove(self, ids):
+        """True: for a while `undo` brings them back."""
+        return self._list.remove(ids, UNDO)
 
-    def undo(self, id):
-        self._list.undo(id)
+    def undo(self, ids):
+        self._list.undo(ids)
 
-    def clear_finished(self):
-        self._list.clear_finished()
+    def move(self, ids, other, after):
+        self._list.move(ids, other, bool(after))
+
+    def first(self, ids):
+        self._list.first(ids)
+
+    def limit(self, ids, megabytes):
+        """The speed limit of single downloads."""
+        if megabytes in CHOICES["limit"]:
+            self._list.limit(ids, megabytes)
 
     def _paths(self, id):
         t = self._list._task(id)

@@ -782,9 +782,11 @@ def range_command(device, url, lo, hi, headers=None):
 class Limiter:
     """The most that may come in per second, all downloads and devices together. Everybody who has received something
     says so with `take` and waits there until it was allowed; the sender then slows down by itself. The clock is one that
-    nobody sets: with the other one, everything would stand still for an hour when it is put back by an hour."""
+    nobody sets: with the other one, everything would stand still for an hour when it is put back by an hour.
+    A single download has one of its own, `above` which is the one for all."""
 
-    def __init__(self):
+    def __init__(self, above=None):
+        self.above = above
         self.rate = 0                   # bytes per second, 0: no limit
         self.lock, self.next, self.held = threading.Lock(), 0.0, -9.0
 
@@ -794,9 +796,12 @@ class Limiter:
 
     def room(self, most):
         """How much to read at once: little when it is slow, so that every connection keeps moving."""
+        most = self.above.room(most) if self.above else most
         return min(most, max(8192, self.rate // 32)) if self.rate else most
 
     def take(self, count, halt=None):
+        if self.above:
+            self.above.take(count, halt)
         with self.lock:
             rate, now = self.rate, time.perf_counter()
             if not rate:
@@ -818,7 +823,7 @@ class Limiter:
 
     def holding(self):
         """Is it the limit that decides the speed now? Then more connections or devices would change nothing."""
-        return bool(self.rate) and time.perf_counter() - self.held < 3
+        return bool(self.rate) and time.perf_counter() - self.held < 3 or bool(self.above) and self.above.holding()
 
 
 limit = Limiter()
@@ -1021,6 +1026,7 @@ class Download:
 
     def __init__(self, files, folder, mode="always"):
         self.mode, self.advisor, self.plan = mode, Advisor(), "alone"
+        self.cap = Limiter(limit)           # what this download alone may take per second
         self.entries = [_Entry(f, folder) for f in files]
         self.total = sum(max(f.size, 0) for f in files)
         self.lock = threading.RLock()
@@ -1258,10 +1264,10 @@ class Download:
             over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
             return 0 if over else (self.bytes["pc"] - before) / GROW_WAIT
         self.arrived.wait(1.5)
-        while limit.holding() and not self.halt.is_set() and not self.arrived.wait(1):
+        while self.cap.holding() and not self.halt.is_set() and not self.arrived.wait(1):
             pass
         speed = rate()
-        while speed and not self.refused and not limit.holding() and len(threads) < WORKERS_MAX:
+        while speed and not self.refused and not self.cap.holding() and len(threads) < WORKERS_MAX:
             s = self.snapshot()
             if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * (ENDING + 2 * self.delay.get("pc", 0)):
                 break
@@ -1302,7 +1308,7 @@ class Download:
             if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
-                self.plan = self.advisor.rest() if limit.holding() or self.offline else \
+                self.plan = self.advisor.rest() if self.cap.holding() or self.offline else \
                     self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
             plan = "needs_login" if private else "help" if self.mode == "always" else \
                 self.plan if self.mode == "auto" else "alone"
@@ -1404,7 +1410,7 @@ class Download:
         with self.lock:
             share, self.starting = (self.starting, self.starting - 1) if first and self.starting else (1, self.starting)
             found = self._gap(device, share)
-            if not found and not limit.holding():       # doing something twice would waste what is allowed
+            if not found and not self.cap.holding():       # doing something twice would waste what is allowed
                 self.idle_since = self.idle_since or time.time()
                 last = {k: self.jobs[next(iter(a))] for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit}
                 last = {k: j for k, j in last.items() if self._slow(device, j, self._rest(j))}
@@ -1710,7 +1716,7 @@ class Download:
                 f.seek(lo)
                 while True:
                     try:
-                        data = p.stdout.read1(limit.room(262144))
+                        data = p.stdout.read1(self.cap.room(262144))
                     except (OSError, ValueError):
                         data = b""
                     if not data:
@@ -1724,7 +1730,7 @@ class Download:
                         took = time.time() - began
                         self.delay[device] = (self.delay.get(device, took) + took) / 2
                     more = self._advance(job, len(data))        # counted only once they are in the file
-                    limit.take(len(data), self.halt)
+                    self.cap.take(len(data), self.halt)
                     if not more:
                         return None
         finally:
@@ -1797,10 +1803,10 @@ class Download:
                     raise UserError("changed")
                 with open(entry.part, "wb") as f:
                     while not self.halt.is_set():
-                        data = r.read1(limit.room(262144))
+                        data = r.read1(self.cap.room(262144))
                         if not data:
                             break
-                        limit.take(len(data), self.halt)
+                        self.cap.take(len(data), self.halt)
                         f.write(data)
                         got += len(data)
                         with self.lock:
