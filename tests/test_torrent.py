@@ -522,7 +522,7 @@ class TorrentTests(unittest.TestCase):
         jobs = []
         for i in range(3):
             data = self.make(f"t{i}", {"a.bin": 2 * MB, "b.bin": 2 * MB}, seed=i)
-            self.share(data, speed=2 * MB)
+            self.share(data, speed=700_000)       # not done before the second one gives up
             jobs.append((f"t{i}", self.begin(self.put(data, f"/{i}.torrent"))))
         jobs.append(("t0", self.begin(BASE + "/0.torrent", ["a.bin"])))
         self.wait(lambda: len(torrent._sessions) == 2 and sum(len(s.users) for s in torrent._sessions) == 4)
@@ -676,8 +676,8 @@ class TorrentTests(unittest.TestCase):
         self.assertEqual(after["useful"]["test:friend"], 0)
 
     def test_web_servers_through_another_device(self):
-        for name, files, mirror in (("Some_Thing", {"a b.bin": 6 * MB, "sub/c.bin": 6 * MB}, ""), ("one file.bin", {"": 12 * MB}, ""),
-                                    ("one.bin", {"": 12 * MB}, "one.bin")):
+        for name, files, mirror in (("Some_Thing", {"a b.bin": 14 * MB, "sub/c.bin": 14 * MB}, ""), ("one file.bin", {"": 28 * MB}, ""),
+                                    ("one.bin", {"": 28 * MB}, "one.bin")):
             with self.subTest(name):
                 Web.asked.clear()
                 data = self.make(name, files, tracker=False, mirror=mirror)
