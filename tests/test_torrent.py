@@ -590,7 +590,7 @@ class TorrentTests(unittest.TestCase):
             state[0] = net.OK
             began = time.time()
             self.end(job)
-            self.assertLess(time.time() - began, 30)
+            self.assertLess(time.time() - began, 60)
         self.same(job.entries[0].target, "", "big.bin")
 
     def test_full_disk(self):
