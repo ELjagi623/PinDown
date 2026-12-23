@@ -95,7 +95,7 @@ function drawSpeed() {
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     if (!others && settings.helpers !== "off") {
       const short = /^(phone_|peer_a|peer_off|adb_|searching)/.test(now.note);      // the others are whole sentences
-      lines.push(["none", -1, t("other_devices"), t(short ? now.note : "phone_none")]);
+      lines.push(["none", -1, t("other_devices"), t(short && now.note !== "phone_none" ? now.note : "others_none")]);
       if (!short && running) status = t(now.note);
     }
   }
