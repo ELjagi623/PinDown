@@ -386,6 +386,7 @@ function openNew(link = "", replace = null) {
   relink = replace;
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
   $("#take").textContent = t(replace ? "resume" : "download");
+  $("#link").placeholder = t(replace ? "paste_one" : "paste_link");
   $("#open-torrent").hidden = !!replace;
   $("#start").value = "";
   $("#start").onchange();

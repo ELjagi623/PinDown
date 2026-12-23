@@ -89,13 +89,14 @@ nav small { margin-left: auto; font-weight: 400; }
 #status { font-weight: 600; font-size: 13px; text-align: center; }
 #status:empty { display: none; }
 .speed dl { width: 100%; margin-top: 8px; display: grid; gap: 4px; }
-.speed dl div { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.speed dl div { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
 dt { color: var(--soft); }
 .speed dt { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); }
 .speed dt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dt i, .known i, #shares li i { flex: none; width: 8px; height: 8px; border-radius: 50%; transition: background .3s; }
 dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .speed dd { flex: none; text-align: right; }
+.speed [data-id="none"] dt { gap: 6px; font-size: 13px; }
 .speed dd.word { font-size: 13px; font-weight: 400; color: var(--soft); }
 .speed [data-id="none"]:hover dd { color: var(--link); }
 .speed .many { gap: 2px; font-size: 13px; }

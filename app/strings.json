@@ -1,6 +1,7 @@
 {
   "en": {
     "paste_link": "Paste links, one per line",
+    "paste_one": "Paste a link",
     "paste": "Paste",
     "download": "Download",
     "pause": "Pause",
@@ -213,7 +214,7 @@
     "torrent_reading": "Retrieving torrent information",
     "open_torrent": "Open torrent file",
     "magnet": "Magnet link",
-    "torrent_peers": "{n} peers",
+    "torrent_peers": "Peers: {n}",
     "not_web": "ed2k and FTP links are not supported.",
     "live_stream": "Live broadcasts can be downloaded once a recording is available.",
     "protected": "This video is protected by DRM and cannot be downloaded.",
@@ -336,6 +337,7 @@
   },
   "zh": {
     "paste_link": "粘贴链接，每行一个",
+    "paste_one": "粘贴链接",
     "paste": "粘贴",
     "download": "下载",
     "pause": "暂停",

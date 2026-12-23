@@ -100,7 +100,7 @@ class Api(guide.Guide):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
-        self._settings = _load()
+        self._settings, self._saving = _load(), threading.Lock()
         self._main = self._corner = self._tray = None
         self._note, self._around, self._looked = "searching", [], 0.0       # devices that could help
         self._desktop, self._ways = _optional("desktop"), {}       # helpers, by the beginning of their devices' names
@@ -151,12 +151,14 @@ class Api(guide.Guide):
         return self._text[self._settings["language"]][key]
 
     def _save(self):
-        try:
-            os.makedirs(core.HOME, exist_ok=True)
-            with open(SETTINGS, "w", encoding="utf-8") as f:
-                json.dump(self._settings, f, ensure_ascii=False, indent=1)
-        except OSError:
-            pass
+        with self._saving:              # by way of a second file: a power failure must not cost the user their settings
+            try:
+                os.makedirs(core.HOME, exist_ok=True)
+                with open(SETTINGS + ".new", "w", encoding="utf-8") as f:
+                    json.dump(self._settings, f, ensure_ascii=False, indent=1)
+                torrent._move(SETTINGS + ".new", SETTINGS, 1)
+            except OSError:
+                pass
 
     # ---- in the background
 
@@ -1198,12 +1200,13 @@ class _Tray:
     """The icon next to the clock (Windows)."""
 
     def __init__(self, api):
-        import clr
-        clr.AddReference("System.Windows.Forms")
-        clr.AddReference("System.Drawing")
-        import System.Windows.Forms as Forms
-        from System import Action
-        from System.Drawing import Icon
+        with core.dotnet:
+            import clr
+            clr.AddReference("System.Windows.Forms")
+            clr.AddReference("System.Drawing")
+            import System.Windows.Forms as Forms
+            from System import Action
+            from System.Drawing import Icon
         self.api, self.act = api, Action
         self.icon = Forms.NotifyIcon()
         self.icon.Icon = Icon(os.path.join(HERE, "ui", "icon.ico"), Forms.SystemInformation.SmallIconSize)

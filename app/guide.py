@@ -8,10 +8,12 @@ import ctypes
 import filecmp
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 
 import webview
 
@@ -73,6 +75,35 @@ def browsers():
     return {i: found[i] for i in sorted(found, key=lambda i: i != usual) if found[i]}
 
 
+def _png(handle):
+    """A Windows icon as a PNG file. Not with .NET: the tray icon loads parts of it at the same moment in another thread, and
+    now and then that ended the program at its first start."""
+    class Info(ctypes.Structure):
+        _fields_ = [("icon", ctypes.c_int), ("x", ctypes.c_uint), ("y", ctypes.c_uint), ("mask", ctypes.c_void_p), ("color", ctypes.c_void_p)]
+    user, gdi, info = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), Info()
+    user.GetDC.restype = ctypes.c_void_p
+    if not user.GetIconInfo(handle, ctypes.byref(info)):
+        raise OSError
+    screen = ctypes.c_void_p(user.GetDC(None))
+    try:
+        n = 64
+        head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, n, -n, 1, 32, 0, 0, 0, 0, 0, 0), 40)
+        dots = ctypes.create_string_buffer(n * n * 4)
+        if gdi.GetDIBits(screen, ctypes.c_void_p(info.color), 0, n, dots, head, 0) != n:
+            raise OSError
+    finally:
+        user.ReleaseDC(None, screen)
+        for bitmap in (info.mask, info.color):
+            gdi.DeleteObject(ctypes.c_void_p(bitmap))
+    dots = bytearray(dots.raw)
+    dots[0::4], dots[2::4] = dots[2::4], dots[0::4]             # Windows begins with blue
+    if not any(dots[3::4]):                                     # an old icon that knows nothing of transparency
+        dots[3::4] = b"\xff" * (n * n)
+    rows = b"".join(b"\0" + dots[i:i + n * 4] for i in range(0, len(dots), n * 4))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 6, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
 def icon(program):
     """The browser's own picture, taken from the installed program, as an address for <img>; "" if that does not work."""
     try:
@@ -81,15 +112,7 @@ def icon(program):
             if ctypes.windll.user32.PrivateExtractIconsW(program, 0, 64, 64, ctypes.byref(handle), ctypes.byref(number), 1, 0) != 1 or not handle:
                 return ""
             try:
-                import clr
-                clr.AddReference("System.Drawing")
-                from System import IntPtr
-                from System.Drawing import Icon
-                from System.Drawing.Imaging import ImageFormat
-                from System.IO import MemoryStream
-                stream = MemoryStream()
-                Icon.FromHandle(IntPtr(handle.value)).ToBitmap().Save(stream, ImageFormat.Png)
-                data = bytes(stream.ToArray())
+                data = _png(handle)
             finally:
                 ctypes.windll.user32.DestroyIcon(handle)
         elif MAC:

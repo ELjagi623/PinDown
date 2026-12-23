@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -52,6 +53,14 @@ class GuideTests(unittest.TestCase):
             return f.read()
 
     # ---- the folder
+
+    @unittest.skipUnless(core.WINDOWS, "Windows only")
+    def test_the_icon_is_read_without_dotnet(self):
+        """The tray icon loads .NET in another thread at the same moment: two at once ended the program at its first start."""
+        code = "import sys; sys.path.insert(0, sys.argv[1]); from app import guide; before = 'clr' in sys.modules; " \
+               "print(guide.icon(sys.executable)[:32], before or 'clr' not in sys.modules)"
+        r = subprocess.run([sys.executable, "-c", code, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "data:image/png;base64,iVBORw0KGg True", r.stderr)
 
     def test_folder_is_laid_out_and_kept_up_to_date(self):
         self.assertEqual(guide.lay_out(self.source), guide.folder())
