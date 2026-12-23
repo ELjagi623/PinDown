@@ -357,7 +357,8 @@ class Downloads(T.Tests):
             entry.done = {0, 1, 2}
             entry.save()
             d = self.fetch(BASE + "/file.bin")
-            self.assertEqual(sum(d.bytes.values()), len(T.DATA) - 3 * piece)
+            again = sum(d.bytes.values()) - (len(T.DATA) - 3 * piece)       # a little more when work was taken off somebody
+            self.assertTrue(0 <= again < piece / 2, again)
             os.remove(os.path.join(self.dir, "file.bin"))
 
 

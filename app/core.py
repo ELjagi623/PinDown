@@ -1378,10 +1378,9 @@ class Download:
         k = next((n for n in range(2, e.piece // least + 1) if e.piece % n == 0 and e.piece // n <= size), k)
         if not k:
             return False
-        old, count = e.piece, e.count
         parts = lambda n: range(n * k, min((n + 1) * k, e.count))
         done, have, free, was = e.done, e.have, self.free[e], {n: a for (x, n), a in self.active.items() if x is e}
-        e._cut(old // k)
+        e._cut(e.piece // k)
         e.done, e.have = {m for n in done for m in parts(n)}, {}
         self.free[e] = {m for n in free for m in parts(n)}
         for n in was:

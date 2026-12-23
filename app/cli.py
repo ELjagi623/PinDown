@@ -25,7 +25,7 @@ def main():
         s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected Android "
                                 "phone and paired computers when it takes long. Run the same command again to resume.")
-    p.add_argument("link", help="direct file link, a Hugging Face model, folder or file page, a magnet link, or a .torrent file")
+    p.add_argument("link", help="direct file link, a Hugging Face or ModelScope model, folder or file page, a GitHub release page, a magnet link, or a .torrent file")
     p.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
     p.add_argument("-i", "--include", action="append", metavar="PATTERN",
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
