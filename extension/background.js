@@ -23,7 +23,46 @@ async function storeOf(tab) {
 async function send(url, more, tab) {
   const finalUrl = more.finalUrl || url;
   const cookies = await cookiesFor(new Set([url, finalUrl]), await storeOf(tab));
-  return ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl });
+  const answer = await ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl });
+  if (answer?.take && cookies.length && !tab?.incognito) await remember([url, finalUrl], finalUrl);
+  return answer;
+}
+
+// ---- a site wants to see the cookies again
+// PinDown never saves them, so after a restart it lacks those for what is not finished. They are given only for addresses that
+// went from here to PinDown before; of these, nothing but a checksum is kept.
+
+const KEEP = 14 * 864e5;
+let memory = Promise.resolve();
+
+async function mark(url) {
+  const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url.split("#")[0]));
+  return [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function remember(urls, last) {
+  return memory = memory.then(async () => {
+    const { sent = {} } = await chrome.storage.local.get("sent"), when = Date.now();
+    for (const url of urls) sent[await mark(url)] = { when, last: last && new URL(last).origin + "/" };
+    const newest = Object.entries(sent).filter(([, s]) => when - s.when < KEEP).sort((a, b) => b[1].when - a[1].when).slice(0, 1000);
+    await chrome.storage.local.set({ sent: Object.fromEntries(newest) });
+    if (!await chrome.alarms.get("wanted")) await chrome.alarms.create("wanted", { periodInMinutes: 1 });
+  }).catch(() => {});
+}
+
+async function visit() {
+  const { sent = {} } = await chrome.storage.local.get("sent"), late = Object.values(sent).every((s) => Date.now() - s.when > KEEP);
+  const r = late ? {} : await ask("wanted", {}, 3);
+  if (!r) return;                                     // PinDown is closed
+  if (!r.signed) {                                    // nothing is left that could need them
+    await chrome.alarms.clear("wanted");
+    await chrome.storage.local.remove("sent");
+    return;
+  }
+  for (const w of r.wanted) {
+    const known = sent[await mark(w.link)];
+    if (known) await ask("visit", { id: w.id, agent: navigator.userAgent, cookies: await cookiesFor(new Set([w.link, known.last || w.link])) }, 5);
+  }
 }
 
 // ---- downloads the browser starts
@@ -61,7 +100,7 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["common.js", "media.js"] }).catch(() => {});
   }
 });
-chrome.runtime.onStartup.addListener(renew);
+chrome.runtime.onStartup.addListener(() => { renew(); visit(); });
 
 // PinDown brings a newer extension along when it is updated. The files are in place then and only have to be loaded again.
 async function renew() {
@@ -73,7 +112,7 @@ async function renew() {
   chrome.runtime.reload();
 }
 chrome.alarms.create("renew", { delayInMinutes: 1, periodInMinutes: 30 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); if (a.name === "wanted") visit(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;
@@ -178,6 +217,7 @@ async function batch(items, referrer, tab) {
     const cookies = await cookiesFor(new Set(some.map((f) => f.url)), storeId);
     const answer = await ask("batch", { items: some, referrer, agent: navigator.userAgent, cookies });
     if (!answer) return taken ? { taken } : null;
+    if (answer.taken && cookies.length && !tab?.incognito) await remember(some.map((f) => f.url));
     taken += answer.taken || 0;
   }
   return { taken };

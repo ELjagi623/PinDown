@@ -146,6 +146,9 @@
         </div>
       </div>
       <label class="line"><span data-text="limit"></span><select id="limit"></select></label>
+      <div class="line"><div class="grow"><span data-text="proxy"></span><small id="proxy-note"></small></div>
+        <input type="text" id="proxy-address" placeholder="127.0.0.1:7890" autocomplete="off" spellcheck="false" data-label="proxy" hidden>
+        <select id="proxy" data-label="proxy"><option value="system" data-text="proxy_system"></option><option value="none" data-text="proxy_none"></option><option value="own" data-text="proxy_own"></option></select></div>
       <label class="line"><div class="grow"><span data-text="unpack"></span><small data-text="unpack_note"></small></div><input type="checkbox" role="switch" data-setting="unpack"></label>
       <label class="line"><span data-text="when_done"></span><select id="when-done">
         <option value="nothing" data-text="nothing"></option><option value="sleep" data-text="sleep"></option><option value="off" data-text="shut_down"></option>

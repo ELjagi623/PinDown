@@ -150,6 +150,7 @@ function describe(x) {
   if (x.status === "paused") return [t("paused"), part];
   if (planned(x)) return [t("scheduled"), when(x.start), about(x.size, x.stream)];
   if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
+  if (l.retry && l.stage === "reading") return [problem(l.retry), l.done ? part : ""];
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [problem(l.retry), part];
@@ -286,6 +287,8 @@ function openMenu(x, left, top, alignRight) {
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(stopped ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
   items.push(["details", () => details(x)], ["copy_link", () => copyLink(x.link)]);
+  if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
+  if (stopped && x.page) items.push(["open_page", () => api.open_page(x.id)]);
   if (stopped) items.push(["new_link", () => openNew("", x)]);
   if (finished) items.push(["again", () => openNew(x.link)]);
   items.push(null, ["remove", () => api.remove(x.id)]);
@@ -360,7 +363,7 @@ function drawOffer() {
   box.classList.toggle("on", !!offer);
   if (!offer) return;
   $(".mark", box).dataset.state = offer.state;
-  put($("span", box), offer.state === "ok" ? offer.title : offer.state === "busy" ? t("check_link") : problem(offer.error));
+  put($("span", box), offer.state === "ok" ? offer.title : offer.state === "busy" && !offer.error ? t("check_link") : problem(offer.error));
   put($("small", box), offer.state === "ok" ? contents(offer) : offer.state === "bad" ? offer.link : "");
   $("#offer-take").hidden = $("#offer-options").hidden = offer.state !== "ok";
 }
@@ -418,6 +421,16 @@ function consider(wait) {
   const go = () => Array.isArray(value) ? inspectAll(value) : inspect(value);
   if (wait) typing = setTimeout(go, wait); else go();
 }
+/* What is behind a link. Without a network it asks until there is one, as long as `still` says that somebody wants to know. */
+async function lookUp(link, still, waiting) {
+  for (;;) {
+    const r = await api.look_up(link);
+    if (!r.wait || !still()) return r.wait ? { error: r.wait } : r;
+    waiting(r.wait);
+    await new Promise((go) => setTimeout(go, 2500));
+    if (!still()) return { error: r.wait };
+  }
+}
 /* Several links: each has its own line in the list, and what can't be downloaded says why. */
 function inspectAll(links) {
   const key = links.join("\n");
@@ -427,7 +440,9 @@ function inspectAll(links) {
   let next = 0;
   const work = async () => {
     while (next < links.length && check === mine) {
-      const one = mine.all[next++], r = await api.look_up(one.link);
+      const one = mine.all[next++];
+      const r = await lookUp(one.link, () => check === mine && $("#new").open, (why) => { mine.wait = one.error = why; drawAll(); });
+      mine.wait = null;
       Object.assign(one, r, { state: r.error || r.variants ? "bad" : "ok", on: !r.error && !r.variants });
       if (r.variants) one.error = { key: "many_versions" };
       if (check === mine) drawAll();
@@ -441,7 +456,7 @@ function drawAll() {
   for (const id of ["name", "quality", "sound", "category"]) $(`#${id}-line`).hidden = true;
   $("#picker").hidden = false;
   box.dataset.state = $(".mark", box).dataset.state = !ready ? "busy" : all.some((o) => o.state === "ok") ? "ok" : "bad";
-  put($("span", box), ready ? t("links", { n: all.length }) : t("check_link"));
+  put($("span", box), ready ? t("links", { n: all.length }) : check.wait ? problem(check.wait) : t("check_link"));
   put($("small", box), "");
   if (!folder) $("#new-folder").textContent = settings.folder;
   const list = $("#picker ul");
@@ -467,7 +482,7 @@ function inspect(value) {
   if (check.link === value && check.state !== "bad") return check.promise;
   const mine = check = { link: value, state: "busy" };
   drawCheck();
-  mine.promise = api.look_up(value).then((r) => {
+  mine.promise = lookUp(value, () => check === mine && $("#new").open, (why) => { mine.wait = why; drawCheck(); }).then((r) => {
     Object.assign(mine, r, { state: r.error ? "bad" : "ok" });
     if (check === mine) drawCheck();
   });
@@ -480,7 +495,7 @@ function drawCheck() {
   if (!check.state) { delete box.dataset.state; return; }
   if (check.all) { drawAll(); return; }
   box.dataset.state = $(".mark", box).dataset.state = check.state;
-  put($("span", box), check.state === "busy" ? t(/^magnet:/i.test(check.link) ? "torrent_reading" : "check_link") : ok ? check.title : problem(check.error));
+  put($("span", box), check.state === "busy" ? check.wait ? problem(check.wait) : t(/^magnet:/i.test(check.link) ? "torrent_reading" : "check_link") : ok ? check.title : problem(check.error));
   put($("small", box), ok ? contents(check) : "");
   if (!ok) return;
   const many = check.files.length > 1;
@@ -609,12 +624,14 @@ function translate() {
   for (const o of $$("#limit option")) o.textContent = o.value === "0" ? t("unlimited") : o.value + " MB/s";
   $("#folder").textContent = settings.folder;
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
+  drawProxy();
   drawBrowsers();
   drawList(); drawSpeed(); drawOffer();
 }
 $("#open-settings").onclick = async () => {
   Object.assign(settings, (await api.boot()).settings);
   for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
+  $("#proxy-address").value = settings.proxy_address;
   translate();
   drawKnown(await api.pairing());
   $("#settings").showModal();
@@ -639,6 +656,19 @@ for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.
 $("#limit").onchange = (e) => { settings.limit = e.target.value; api.set("limit", settings.limit); };
 $("#when-done").onchange = (e) => api.when_done(e.target.value);
 for (const c of $$("[data-setting]")) c.onchange = () => api.set(c.dataset.setting, c.checked ? "on" : "off");
+$("#proxy").onchange = (e) => { settings.proxy = e.target.value; api.set("proxy", settings.proxy); drawProxy(); if (settings.proxy === "own") $("#proxy-address").focus(); };
+$("#proxy-address").onchange = async (e) => {
+  const v = e.target.value.trim(), r = v ? await api.set_proxy(v) : { address: "" };
+  if (r.error) { toast(problem(r.error)); return; }
+  if (!v) api.set("proxy_address", "");
+  settings.proxy_address = e.target.value = r.address;
+};
+$("#proxy-address").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
+function drawProxy() {
+  $("#proxy").value = settings.proxy;
+  $("#proxy-address").hidden = settings.proxy !== "own";
+  put($("#proxy-note"), settings.proxy === "none" ? "" : t("proxy_note"));
+}
 $("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };
 
 /* ---------- new versions ---------- */

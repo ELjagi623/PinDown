@@ -29,12 +29,16 @@ import urllib.request
 import zipfile
 from collections import deque
 
+from . import net
+from .net import UserError
+
 PIECE_MIN, PIECE_MAX = 1024 * 1024, 16 * 1024 * 1024   # small files get small pieces
 WORKERS = 8                       # connections per device
 WORKERS_MAX = 32                  # for the computer, on sites that limit each connection
 GROW_WAIT = 3                     # seconds of measuring before and after adding connections
-NET_PATIENCE = 15 * 60            # seconds without any success before giving up
+NET_PATIENCE = 15 * 60            # seconds without any success before giving up on a server; a network that is gone has forever
 SITE_PATIENCE = 60
+AGAIN = 5                         # attempts for a file that can only be fetched as a whole
 PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
@@ -49,14 +53,6 @@ HOME = os.path.join(os.path.expanduser("~"), ".pindown")       # settings and Go
 WINDOWS = os.name == "nt"
 
 
-class UserError(Exception):
-    """A problem to show to the user. `key` names a text in strings.json."""
-
-    def __init__(self, key, **values):
-        super().__init__(key)
-        self.key, self.values = key, values
-
-
 # ---------------------------------------------------------------- web
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -64,7 +60,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_opener = urllib.request.build_opener(_NoRedirect)
+_opener = net.opener(_NoRedirect)     # through the proxy that is set at that moment
 
 
 def hf_token():
@@ -201,12 +197,19 @@ class RemoteFile:
             if self._link and self._link != bad and time.time() - self._when < LINK_LIFETIME:
                 return self._link
             url, r = follow(self.page_url, {"Range": "bytes=0-0"}, self.visitor)
-            code = r.status
+            code, page = r.status, _is_page(r)
             r.close()
             if code not in (200, 206):
                 raise status_error(code, is_hf(self.page_url))
+            if page and code == 200:                    # the login page of a site or of the network
+                raise UserError("network_login" if net.login_page(self.page_url, url) else "web_page")
             self._link, self._when = url, time.time()
             return url
+
+
+def _is_page(r):
+    """Is this answer something to read in a browser, not a file?"""
+    return "text/html" in (r.headers.get("Content-Type") or "").lower() and "attachment" not in (r.headers.get("Content-Disposition") or "").lower()
 
 
 def _hf_parse(url):
@@ -298,8 +301,8 @@ def _direct(url, visitor=None):
         ranges = r.status == 206 and bool(m)
         size = int(m.group(1)) if ranges else int(h.get("Content-Length") or -1)
         disp = h.get("Content-Disposition") or ""
-        if "text/html" in (h.get("Content-Type") or "").lower() and "attachment" not in disp.lower():
-            raise UserError("web_page")
+        if _is_page(r):
+            raise UserError("network_login" if net.login_page(url, final) else "web_page")
         name = r.headers.get_filename() if disp else None
         star = re.search(r"filename\*\s*=\s*utf-8''([^;]+)", disp, re.I)
         if star:
@@ -659,8 +662,8 @@ def range_command(device, url, lo, hi, headers=None):
             "--speed-limit", "2000", "--speed-time", "15", "-r", f"{lo}-{hi}"]
     if headers.get("Referer"):
         args += ["-e", headers["Referer"]]
-    if device == "pc":                  # cookies come over stdin, where other programs cannot read them
-        return [CURL, *args, *(["-K", "-"] if headers.get("Cookie") else []), url]
+    if device == "pc":                  # open_range adds the way it goes and, over stdin, what other programs must not see
+        return [CURL, *args, url]
     # Bound to the Wi-Fi address: if Wi-Fi drops, the transfer fails instead of moving to mobile data.
     args = ["curl", *args, "--interface", _wifi.get(device, "wlan0"), "--no-styled-output", "-o", "-", url]
     # "| cat": without it curl thinks it is writing to a screen and refuses to send binary data.
@@ -725,13 +728,18 @@ def open_range(device, remote, link, lo, hi):
         except Exception:
             raise UserError("no_connection")
     command = range_command(device, link, lo, hi, extra) if extra else range_command(device, link, lo, hi)
+    way, secret = net.curl(link) if device == "pc" else ([], [])
     cookie = extra and extra.get("Cookie")
-    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.PIPE if cookie else subprocess.DEVNULL, creationflags=NO_WINDOW)
     if cookie:
+        quoted = cookie.replace("\\", "\\\\").replace('"', '\\"')
+        secret.append(f'header = "Cookie: {quoted}"')
+    if way or secret:
+        command = [command[0], *way, *(["-K", "-"] if secret else []), *command[1:]]
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.PIPE if secret else subprocess.DEVNULL, creationflags=NO_WINDOW)
+    if secret:
         try:
-            quoted = cookie.replace("\\", "\\\\").replace('"', '\\"')
-            p.stdin.write(f'header = "Cookie: {quoted}"\n'.encode("utf-8"))
+            p.stdin.write("\n".join([*secret, ""]).encode("utf-8"))
             p.stdin.close()
         except OSError:
             pass
@@ -750,6 +758,7 @@ class _Entry:
         self.by = {}                      # device -> bytes it brought, also before a restart
         self.digest, self.asking = None, None       # a checksum the site publishes elsewhere
         self.spread = True                # may write anywhere in the file without delay
+        self.doubt, self.was = False, ""  # there is progress, but from an address or version that may be another file
         self.have = {}                    # unfinished piece -> bytes already on disk from its start
         self.piece = min(max(remote.size // 256, PIECE_MIN), PIECE_MAX)
         self.count = max(1, (remote.size + self.piece - 1) // self.piece)
@@ -775,8 +784,8 @@ class _Entry:
         try:
             with open(self.state, encoding="utf-8") as f:
                 s = json.load(f)
-            if (s["size"], s["id"], s["piece"]) == (r.size, r.identity, self.piece) and r.identity \
-                    and os.path.getsize(self.part) == r.size:
+            if (s["size"], s["piece"]) == (r.size, self.piece) and os.path.getsize(self.part) == r.size:
+                self.doubt, self.was = s["id"] != r.identity or not r.identity, str(s["id"])
                 self.done = {n for n in s["done"] if 0 <= n < self.count}
                 self.by = {str(d): int(n) for d, n in s.get("by", {}).items()}
                 for n, got in s["have"]:
@@ -789,12 +798,24 @@ class _Entry:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.done, self.have, self.by = set(), {}, {}
         if not self.done and not self.have:
-            open(self.part, "wb").close()
-            self.spread = _sparse(self.part, True)
-            with open(self.part, "r+b") as f:
-                f.truncate(max(r.size, 0))
+            self.begin()
         else:
             self.spread = _sparse(self.part, True)
+
+    def begin(self):
+        """Nothing is there yet, or nothing that can be used."""
+        self.done, self.have, self.by, self.doubt = set(), {}, {}, False
+        open(self.part, "wb").close()
+        self.spread = _sparse(self.part, True)
+        with open(self.part, "r+b") as f:
+            f.truncate(max(self.remote.size, 0))
+
+    def samples(self, count=4, size=65536):
+        """[(first byte, last byte), ...] of what is there, spread over the file, to compare with what the site has now."""
+        there = sorted([(self.bounds(n)[0], self.bounds(n)[1] + 1) for n in self.done] +
+                       [(self.bounds(n)[0], self.bounds(n)[0] + got) for n, got in self.have.items()])
+        picks = sorted({round(i * (len(there) - 1) / max(count - 1, 1)) for i in range(count)})
+        return [(max(lo, end - size), end - 1) for lo, end in (there[i] for i in picks)]
 
     def save(self, moving=None):
         """`moving` holds the pieces that are arriving right now, like `have`."""
@@ -903,7 +924,9 @@ class Download:
         self.turned_away = {}               # phone -> how often the site said no
         self.sleepy = set()                 # phones whose connections just failed
         self.stage, self.error = "downloading", None
-        self.fail_since, self.last_fail = None, None
+        self.fail_since, self.last_fail, self.failed = None, None, 0.0
+        self.offline, self.awake = None, True       # since when the network is gone; is the computer kept from sleeping?
+        self.relinked = False               # the user gave a new address: it has to lead to the same file
         self.base, self.next_id = 0, 0
         self.started = time.time()
         self.checked = 0
@@ -942,6 +965,14 @@ class Download:
             guard = _lock(first.part + ".lock")
             for e in self.entries:
                 e.prepare()
+                self.base += e.bytes_done()     # so that the progress is seen while some of it is compared
+                if e.doubt and not self._same(e):
+                    if self.halt.is_set():
+                        self.stage = "paused"
+                        return
+                    if self.relinked:
+                        raise UserError("other_file")
+                    e.begin()
             self.base = sum(e.bytes_done() for e in self.entries)
             for e in self.entries:
                 if not e.finished and not e.remote.sha256 and _GITHUB_FILE.match(e.remote.page_url):
@@ -964,7 +995,9 @@ class Download:
                 watcher = threading.Thread(target=self._watch, daemon=True)
                 watcher.start()
                 for t in threads:           # the list may still grow while this runs
-                    t.join()
+                    while t.is_alive():
+                        t.join(5)
+                        doze(self)
                 self.arrived.set()
                 self.stage = "stopping" if self.halt.is_set() else self.stage
                 self._kill_all()
@@ -996,10 +1029,70 @@ class Download:
                     pass
             _keep_awake(False)
 
+    def _same(self, entry):
+        """Does the site still have what we have? Compares some of it. Another address, or a mark that a site gives anew
+        for every server it has, is no reason to throw everything away."""
+        if not entry.remote.ranges or entry.remote.sha256 and re.fullmatch(r"[0-9a-f]{64}", entry.was):       # two checksums
+            return False
+        for lo, hi in entry.samples():
+            with open(entry.part, "rb") as f:
+                f.seek(lo)
+                mine = f.read(hi - lo + 1)
+            try:
+                theirs = self._patiently(lambda: self._sample(entry.remote, lo, hi), entry.remote.page_url)
+            except UserError:
+                if self.halt.is_set():
+                    return False
+                raise
+            if mine != theirs:
+                return False
+        entry.doubt = False
+        return True
+
+    @staticmethod
+    def _sample(remote, lo, hi):
+        p = open_range("pc", remote, remote.link(), lo, hi)
+        try:
+            code, headers = _read_head(p.stdout)
+            data = p.stdout.read(hi - lo + 1) if code == 206 else b""
+        finally:
+            _end(p)
+        if code != 206:
+            raise UserError("changed") if code == 200 else status_error(code, False) if code else UserError("no_connection")
+        if headers.get("content-range") != f"bytes {lo}-{hi}/{remote.size}":
+            raise UserError("changed")
+        if len(data) != hi - lo + 1:
+            raise UserError("no_connection")
+        return data
+
+    # ---- the network is gone
+
+    def _patiently(self, work, link):
+        """Do something that needs the network, and wait while that is away."""
+        try:
+            return net.patiently(work, link, self.halt.is_set, self._gone, SITE_PATIENCE)
+        finally:
+            self._gone(None)
+
+    def _gone(self, why):
+        with self.lock:
+            self.last_fail = why
+            self.offline = (self.offline or time.time()) if why and why.key in net.WAIT else None
+            if self.offline:
+                self.fail_since = None
+
+    def _wait_for_network(self, why):
+        """Not an error, however long it takes. Another device may go on meanwhile."""
+        self._gone(why)
+        if net.wait(lambda: self.halt.is_set() or self._finished_all(), 3):
+            with self.lock:
+                if self.offline:
+                    self._gone(None)
+
     def _save_all(self):
         with self.lock:
             for e in self.entries:
-                if not e.finished and e.remote.ranges and (e.done or e.have or e.by):
+                if not e.finished and not e.doubt and e.remote.ranges and (e.done or e.have or e.by):
                     self._save(e)
 
     def _save(self, entry):
@@ -1061,7 +1154,7 @@ class Download:
             if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
-                self.plan = self.advisor.rest() if limit.holding() else \
+                self.plan = self.advisor.rest() if limit.holding() or self.offline else \
                     self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
             plan = "needs_login" if private else "help" if self.mode == "always" else \
                 self.plan if self.mode == "auto" else "alone"
@@ -1088,7 +1181,8 @@ class Download:
                 for s in usable:
                     if s not in woken:
                         tell(s, self._title())
-                    if s not in woken or (s in sleepy and time.time() - woken[s] > 60):
+                    # While the network is gone, its screen would light up all night for nothing.
+                    if s not in woken or (s in sleepy and time.time() - woken[s] > 60 and not self.offline):
                         wake(s, s in woken)
                         woken[s] = time.time()
                     crew[s] = [t for t in crew.get(s, []) if t.is_alive()]
@@ -1210,7 +1304,8 @@ class Download:
                     if i in self.procs:
                         _kill(self.procs[i])
                 self.active.pop((e, n), None)
-                self.fail_since, self.last_fail = None, None
+                if job.device == "pc" or not self.offline:      # others may have a network of their own
+                    self.fail_since, self.last_fail, self.offline = None, None, None
                 self._save(e)
             elif not tries:
                 self.active.pop((e, n), None)
@@ -1270,6 +1365,12 @@ class Download:
                 if job.got:                 # it worked for a while, so just connect again
                     self._rest_a_moment(0.5)
                     continue
+                if device == "pc":
+                    why = net.explain(why, link or job.entry.remote.page_url, self.halt.is_set)
+                    if why.key in net.WAIT:
+                        bad = None          # there is nothing wrong with the link
+                        self._wait_for_network(why)
+                        continue
                 if why.key in ("denied", "too_many", "site_error"):
                     self.refused = True     # perhaps too many connections for this site
                     if extra:
@@ -1282,14 +1383,16 @@ class Download:
                         bad = None
                     self.sleepy.add(device)
                 else:                       # phone trouble must never end the download
+                    now = time.time()
                     with self.lock:
-                        self.fail_since = self.fail_since or time.time()
-                        self.last_fail = why
-                        lasted = time.time() - self.fail_since
-                    # Network trouble often passes, so wait longer for it than for a refusal.
-                    if lasted > (NET_PATIENCE if why.key == "no_connection" else SITE_PATIENCE):
+                        if not self.fail_since or now - self.failed > 2 * 60:       # the computer was asleep in between
+                            self.fail_since = now
+                        self.last_fail, self.failed = why, now
+                        lasted = now - self.fail_since
+                    # A server that is silent often comes back, so wait longer for it than after a refusal.
+                    if lasted > (NET_PATIENCE if why.key in net.LOST else SITE_PATIENCE):
                         self._fatal(why)
-                self._rest_a_moment(3)
+                self._rest_a_moment(15 if self.offline else 3)
             else:
                 bad = None
 
@@ -1371,7 +1474,8 @@ class Download:
         small = bool(entry.remote.git_sha1)
         if not small:
             self.phone_note = "no_ranges"
-        for attempt in range(4):
+        attempt = 0
+        while True:
             before = self.base
             try:
                 self._whole_once(entry)
@@ -1379,36 +1483,51 @@ class Download:
             except (UserError, OSError, http.client.HTTPException) as e:
                 if getattr(e, "errno", None) == errno.ENOSPC:
                     raise UserError("disk_full_now")
+                with self.lock:
+                    came, self.base = self.base - before, before
                 if self.halt.is_set():
                     return
-                with self.lock:
-                    self.base = before
-                if attempt == 3 or not small:
-                    raise e if isinstance(e, UserError) else UserError("no_connection")
-                self.halt.wait(2 * (attempt + 1))
+                if isinstance(e, OSError) and e.filename:       # the disk, not the network
+                    raise
+                why = net.explain(e if isinstance(e, UserError) else UserError("no_connection"), entry.remote.page_url, self.halt.is_set)
+                if why.key in net.WAIT:
+                    self._wait_for_network(why)
+                    continue
+                attempt += 1
+                if attempt >= AGAIN or not small and why.key not in net.LOST:
+                    raise why
+                # What came is lost, because this site always begins at the start. That must not look like a fault of ours.
+                self.last_fail = UserError("starts_over") if came and not small else why
+                self.halt.wait(2 * attempt)
+        self.last_fail = None
         if not self.halt.is_set():
             entry.done = set(range(entry.count))
             if entry.remote.size > 0:
                 entry.save()
 
     def _whole_once(self, entry):
-        _, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
+        final, r = follow(entry.remote.page_url, visitor=entry.remote.visitor)
         got, entry.by = 0, {}
-        with r, open(entry.part, "wb") as f:
+        with r:                         # what comes is looked at before a byte of it is written
             if r.status != 200:
                 raise status_error(r.status, is_hf(entry.remote.page_url))
-            while not self.halt.is_set():
-                data = r.read1(limit.room(262144))
-                if not data:
-                    break
-                limit.take(len(data), self.halt)
-                f.write(data)
-                got += len(data)
-                with self.lock:
-                    self.base += len(data)
-                    self.bytes["pc"] += len(data)
-                    self.useful["pc"] += len(data)
-                    entry.by["pc"] = got
+            if _is_page(r) and not entry.remote.git_sha1:
+                raise UserError("network_login" if net.login_page(entry.remote.page_url, final) else "web_page")
+            if entry.remote.size >= 0 and int(r.headers.get("Content-Length") or entry.remote.size) != entry.remote.size:
+                raise UserError("changed")
+            with open(entry.part, "wb") as f:
+                while not self.halt.is_set():
+                    data = r.read1(limit.room(262144))
+                    if not data:
+                        break
+                    limit.take(len(data), self.halt)
+                    f.write(data)
+                    got += len(data)
+                    with self.lock:
+                        self.base += len(data)
+                        self.bytes["pc"] += len(data)
+                        self.useful["pc"] += len(data)
+                        entry.by["pc"] = got
         if not self.halt.is_set() and entry.remote.size >= 0 and got != entry.remote.size:
             raise UserError("no_connection")
 
@@ -1722,6 +1841,15 @@ def _keep_awake(on):
             _awake.job = None
     except OSError:
         pass
+
+
+def doze(job):
+    """Called now and then by the thread that keeps the computer awake: while `job` only waits for the network, the
+    computer may go to sleep after a while."""
+    awake = not job.offline or net.worth_staying_awake(job.offline)
+    if awake != job.awake:
+        job.awake = awake
+        _keep_awake(awake)
 
 
 class Meter:

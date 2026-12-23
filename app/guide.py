@@ -127,12 +127,13 @@ def icon(program):
         return ""
 
 
-def start(program):
-    """Open a new window of the browser. The keyboard is in its address bar then. Returns whether it worked."""
+def start(program, address=None):
+    """Open a new window of the browser. The keyboard is in its address bar then. With an address: open that. Returns whether
+    it worked."""
     # The browser lives longer than PinDown and starts other programs: it must not inherit what our bootloader left.
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
     try:
-        subprocess.Popen(["open", "-na", program, "--args", "--new-window"] if MAC else [program, "--new-window"], env=clean, close_fds=True)
+        subprocess.Popen(["open", "-na", program, "--args", address or "--new-window"] if MAC else [program, address or "--new-window"], env=clean, close_fds=True)
         return True
     except OSError:
         return False
