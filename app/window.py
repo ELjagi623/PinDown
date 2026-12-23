@@ -414,9 +414,15 @@ class Api(guide.Guide):
                 self._pop("progress", PROGRESS, id=added["id"], title=r["title"], source=name)
 
     def _open_new(self, link):
-        """Many versions behind one link: let the user choose."""
-        self._show()
-        self._main.evaluate_js(f"openNew({json.dumps(link)})")
+        """Many versions or files behind one link: let the user choose."""
+        def show():
+            end = time.time() + 20              # a browser or a phone may be faster than our own page
+            self._main.events.loaded.wait(20)
+            while self._main.evaluate_js("typeof settings") != "object" and time.time() < end:
+                time.sleep(0.1)
+            self._show()
+            self._main.evaluate_js(f"openNew({json.dumps(link)})")
+        threading.Thread(target=show, daemon=True).start()
 
     # ---- downloads from the browser
 
@@ -447,7 +453,7 @@ class Api(guide.Guide):
         media, height = data.get("media") is True, data["height"] if isinstance(data.get("height"), int) else 0
         link, final = (str(data.get(k) or "") for k in ("url", "finalUrl"))
         if link.lower().startswith("magnet:"):
-            threading.Thread(target=self._open_new, args=(link,), daemon=True).start()
+            self._open_new(link)
             return {"take": True}
         name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
         size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
