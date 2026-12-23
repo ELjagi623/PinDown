@@ -1,5 +1,6 @@
 """Checks FTP links against the small server of ftpserver.py, and the unpacking of RAR and 7z.  Run: python tests/test_extras.py"""
 import base64
+import multiprocessing
 import os
 import shutil
 import ssl
@@ -24,6 +25,17 @@ LOCKED_7Z = ("N3q8ryccAAQ7PTGiEAAAAAAAAABiAAAAAAAAAMbAOpexJMoa+iXbHJhcT8mypCQuAQ
 HIDDEN_7Z = ("N3q8ryccAATRPKnNgAAAAAAAAAAuAAAAAAAAAM1N46TDPp04xIdA2BBD2vuKY3zuRlg0q3eeBDEgflyON9exdx71bDky7SWIxNxd7dpyQS/LndQPJlx9"
              "YW+GQ8Lf/LUczIndxBkCIRaAhJoZ9FZL2CJ4nim0bjrQLgKt00geNT8a2+B/gCGx2sJMUzpp4VKMrCChBd5qMwGDkjUCczSYMhcGEAEJcAAHCwEAASQG"
              "8QcBElMPov8nGqOvxPuvD4dxrdDwOwxiCgGX/INwAAA=")
+
+
+def _dies(paths, pipe):
+    """Instead of the reading process: it is gone in the middle of a file, as after a crash in the library."""
+    pipe.send(("file", "half.bin", 10))
+    pipe.send(("data", b"12345"))
+    os._exit(5)
+
+
+def _hangs(paths, pipe):
+    time.sleep(60)
 
 
 class Folder(unittest.TestCase):
@@ -230,6 +242,30 @@ class ArchiveTests(Folder):
         cuts = [self.put(f"s.7z.{i + 1:03}", seven[i * 40_000:(i + 1) * 40_000]) for i in range(len(seven) // 40_000 + 1)]
         os.remove(os.path.join(self.dir, "s.7z"))
         self.assertEqual(self.inside(after.unpack(cuts[0])), ["big.bin", "x/中文.txt"])
+
+    def test_a_library_that_crashes_or_hangs(self):
+        path = self.put("a.rar", rar.rar4([(b"a.txt", b"x")]))
+        with mock.patch.object(archive, "_serve", _dies):
+            self.assertEqual(self.refused(path), "the library ended")
+        with mock.patch.object(archive, "_serve", _hangs), mock.patch.object(archive, "SILENT", 1):
+            self.assertEqual(self.refused(path), "no answer")
+        with mock.patch.object(archive, "_serve", _hangs):
+            asked = time.time()
+            with self.assertRaises(after.Unusable):
+                after.unpack(path, stopped=lambda: time.time() - asked > 1)
+        self.assertEqual(os.listdir(self.dir), ["a.rar"])
+        self.assertEqual(multiprocessing.active_children(), [])
+
+    def test_second_names_and_files_without_a_kind(self):
+        def told(paths):
+            yield "a.txt", 3, iter([b"abc"])
+            yield "b.txt", None, "a.txt"
+        path = self.put("a.rar", b"")
+        with mock.patch.object(archive, "apart", lambda files, stopped: (x for x in told(files))):
+            folder = after.unpack(path)
+            self.assertEqual(self.read(os.path.join(folder, "b.txt")), b"abc")
+        with mock.patch.object(archive, "apart", lambda files, stopped: (x for x in [("b.txt", None, "../a.txt")])):
+            self.assertEqual(self.refused(path), "link")
 
     def test_what_is_one_archive(self):
         for name in ("a.zip", "a.rar", "a.r00", "a.part1.rar", "a.part2.rar", "s.7z.001", "s.7z.002"):

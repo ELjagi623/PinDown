@@ -1,11 +1,15 @@
 """RAR and 7z, read with libarchive, which Windows 10 and later and macOS bring with them (it is what their `tar` uses).
-Only reading: names and bytes come out, and the caller decides where they go. Split archives are read as one stream."""
+Only reading: names and bytes come out, and the caller decides where they go. Split archives are read as one stream.
+The library reads in a process of its own (`apart`): a file from the internet that makes it crash or hang ends that
+process and not PinDown."""
 import bisect
 import ctypes
 import ctypes.util
+import multiprocessing
 import os
 import struct
 import sys
+import time
 import zlib
 
 from . import links
@@ -13,6 +17,7 @@ from . import links
 _OK, _END, _WARN = 0, 1, -20
 _FILE_TYPE, _REGULAR = 0o170000, 0o100000
 _BLOCK = 256 * 1024
+SILENT = 120                # seconds without a word after which the reading process is given up
 _P = ctypes.c_void_p
 _READ = ctypes.CFUNCTYPE(ctypes.c_ssize_t, _P, _P, ctypes.POINTER(_P))
 _SEEK = ctypes.CFUNCTYPE(ctypes.c_int64, _P, _P, ctypes.c_int64, ctypes.c_int)
@@ -175,7 +180,7 @@ def _library():
                     ("read_data", ctypes.c_ssize_t, [_P, _P, ctypes.c_size_t]), ("error_string", ctypes.c_char_p, [_P]),
                     ("entry_pathname", ctypes.c_char_p, [_P]), ("entry_pathname_utf8", ctypes.c_char_p, [_P]),
                     ("entry_filetype", ctypes.c_uint, [_P]), ("entry_size", ctypes.c_int64, [_P]),
-                    ("entry_size_is_set", ctypes.c_int, [_P]), ("entry_is_encrypted", ctypes.c_int, [_P])):
+                    ("entry_size_is_set", ctypes.c_int, [_P]), ("entry_is_encrypted", ctypes.c_int, [_P]), ("entry_hardlink_utf8", ctypes.c_char_p, [_P])):
                 function = getattr(lib, "archive_" + f)
                 function.restype, function.argtypes = result, args
             if hasattr(lib, "archive_read_support_format_rar5"):        # not in the oldest Windows 10
@@ -190,7 +195,8 @@ def _library():
 
 def entries(paths):
     """Yield (name, size or None, pieces) for every ordinary file. `pieces` gives its bytes and has to be used up before
-    the next one is asked for. Raises Broken."""
+    the next one is asked for; for a file that is stored as a second name of an earlier one (a hard link), it is that
+    name instead. Raises Broken."""
     lib = _library()
     with Volumes(paths) as source:
         sums = _checksums(source)
@@ -235,10 +241,14 @@ def entries(paths):
                 number += 1
                 if lib.archive_entry_is_encrypted(entry):
                     raise Broken("password")
-                if lib.archive_entry_filetype(entry) & _FILE_TYPE != _REGULAR:
+                if lib.archive_entry_filetype(entry) & _FILE_TYPE not in (_REGULAR, 0):     # some say nothing about it
                     continue                # folders are made as needed; links could point anywhere
                 name, check = _name(lib, entry), sums[number] if number < len(sums) else None
                 size = lib.archive_entry_size(entry) if lib.archive_entry_size_is_set(entry) else None
+
+                if target := lib.archive_entry_hardlink_utf8(entry):
+                    yield name, None, target.decode("utf-8", "replace")
+                    continue
 
                 def pieces(size=size, check=check):
                     total = crc = 0
@@ -255,3 +265,64 @@ def entries(paths):
                 yield name, size, pieces()
         finally:
             lib.archive_read_free(a)
+
+
+def _serve(paths, pipe):
+    """The reading process: what `entries` finds, sent through the pipe."""
+    try:
+        for name, size, pieces in entries(paths):
+            pipe.send(("file", name, size))
+            if isinstance(pieces, str):
+                pipe.send(("same", pieces))
+                continue
+            for data in pieces:
+                pipe.send(("data", data))
+            pipe.send(("end",))
+        pipe.send(("done",))
+    except Broken as e:
+        pipe.send(("broken", str(e)))
+    except Exception as e:              # also what ctypes makes of a crash on Windows
+        pipe.send(("broken", type(e).__name__))
+
+
+def apart(paths, stopped=lambda: False):
+    """Like `entries`, read by another process. Raises Broken."""
+    context = multiprocessing.get_context("spawn")          # the same everywhere; forking a program with threads is unsafe
+    here, there = context.Pipe(False)
+    process = context.Process(target=_serve, args=(paths, there), daemon=True)
+
+    def word():
+        since = time.monotonic()
+        while not here.poll(0.2):
+            if stopped():
+                raise Broken("stopped")
+            if time.monotonic() - since > SILENT:
+                raise Broken("no answer")
+        try:
+            said = here.recv()
+        except (EOFError, OSError):
+            raise Broken("the library ended")
+        if said[0] == "broken":
+            raise Broken(said[1])
+        return said
+
+    def pieces(said):
+        while said[0] == "data":
+            yield said[1]
+            said = word()
+
+    try:
+        try:
+            process.start()
+        except OSError as e:
+            raise Broken(f"no process: {e}")
+        there.close()                   # so that the end of the other one is noticed
+        while (said := word())[0] != "done":
+            first = word()
+            yield said[1], said[2], first[1] if first[0] == "same" else pieces(first)
+    finally:
+        there.close()
+        if process.pid:
+            process.kill()
+            process.join(10)
+        here.close()

@@ -104,11 +104,12 @@ def unpack(path, stopped=lambda: False, mark=lambda path: None):
     size = sum(os.path.getsize(f) for f in files)
     most = max(SMALL, size * RATIO)
     room = shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free - ROOM
+    source = None
     try:
         zipped = files[0].lower().endswith(".zip") or files[0].lower().endswith(".zip.001")
-        source = _zip(files, most, room) if zipped else archive.entries(files)
+        source = _zip(files, most, room) if zipped else archive.apart(files, stopped)
         os.mkdir(_long(work))
-        seen, count, told, came = set(), 0, 0, 0
+        seen, count, told, came, written = set(), 0, 0, 0, {}
         for name, length, pieces in source:
             count += 1
             told += length or 0
@@ -127,6 +128,14 @@ def unpack(path, stopped=lambda: False, mark=lambda path: None):
                 out = f"{first} ({k}){ext}"
             seen.add(core.same_name(out))
             os.makedirs(_long(os.path.dirname(out)), exist_ok=True)
+            if isinstance(pieces, str):             # the same as an earlier file, which is copied
+                if pieces not in written:
+                    raise Unusable("link")
+                told += os.path.getsize(_long(written[pieces]))
+                if told > min(most, room):
+                    raise Unusable("grows too much")
+                pieces = _again(written[pieces])
+            written[name] = out
             with open(_long(out), "xb") as f:
                 for data in pieces:
                     came += len(data)
@@ -148,8 +157,16 @@ def unpack(path, stopped=lambda: False, mark=lambda path: None):
     except (archive.Broken, zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, ValueError, zlib.error) as e:
         raise Unusable(str(e) if isinstance(e, archive.Broken) else type(e).__name__)
     finally:
+        if source:
+            source.close()                  # ends the reading process
         if os.path.isdir(_long(work)):
             shutil.rmtree(_long(work), ignore_errors=True)
+
+
+def _again(path):
+    with open(_long(path), "rb") as f:
+        while data := f.read(1024 * 1024):
+            yield data
 
 
 def _zip(files, most, room):

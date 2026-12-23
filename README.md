@@ -156,7 +156,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone app | Source code only, tested in the iOS Simulator |
 | Linux | From source, not tested |
 
-Pages of other cloud drives and ed2k links are not supported; downloads from cloud drives can be passed on by the browser extension. BitTorrent downloads need macOS 15 or later on a Mac; iPhones, iPads and phones without a cable do not take part in them. If a server does not support partial downloads, only the computer is used, as it is for FTP. A user name and password go into the link (`ftp://name:password@host/file`); `ftp://` is not encrypted. Archives that require a password are not extracted, and some versions of Windows 10 cannot extract 7z.
+Pages of other cloud drives and ed2k links are not supported; downloads from cloud drives can be passed on by the browser extension. BitTorrent downloads need macOS 15 or later on a Mac; iPhones, iPads and phones without a cable do not take part in them. If a server does not support partial downloads, only the computer is used, as it is for FTP. A user name and password go into the link (`ftp://name:password@host/file`); `ftp://` is not encrypted. RAR and 7z are read by the library that comes with Windows and macOS, so what can be extracted depends on the version of the system: some versions of Windows 10 cannot extract 7z. Archives that require a password are not extracted, nor are 7z archives made with certain filters (such as those for ARM programs) or a few solid RAR archives; these are reported as failed, and the archive stays as it is. Links stored inside an archive are left out.
 
 ## Privacy
 
