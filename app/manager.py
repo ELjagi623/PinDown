@@ -41,7 +41,7 @@ def _mark_from_web(path):
     """What browsers do too: Windows then checks the file before it is run or opened."""
     if core.WINDOWS:
         try:
-            with open(path + ":Zone.Identifier", "w", encoding="ascii") as f:
+            with open(after._long(path) + ":Zone.Identifier", "w", encoding="ascii") as f:
                 f.write("[ZoneTransfer]\r\nZoneId=3\r\n")
         except OSError:             # not on every disk
             pass
@@ -170,7 +170,10 @@ class Manager:
         folder = os.path.normpath(os.path.join(folder or self.folder_for(category), sub))
         names = [f.path for f in files]
         with self.lock:
+            torrent = getattr(files[0], "torrent", "")
             old = self.same(link)
+            if torrent:                 # the same one may come by a magnet link and as a file, and one file name may stand for two
+                old = next((t for t in self.tasks if t["torrent"] == torrent and t["names"] == names and t["status"] != "finished"), None)
             if old and old["names"] == names:
                 self.resume(old["id"])
                 if start and old["status"] == "waiting":
@@ -181,7 +184,6 @@ class Manager:
                 wanted = os.path.basename(core.safe_path(name)) if name else names[0]
                 renamed = self._free_name(folder, wanted)
                 renamed = None if renamed == names[0] else renamed
-            torrent = getattr(files[0], "torrent", "")
             title = renamed or (names[0] if len(files) == 1 else sub if torrent else sub.replace("_", "/", 1))
             task = {"id": f"{time.time_ns():x}", "link": link, "title": title.replace(os.sep, "/"), "names": names,
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
@@ -224,7 +226,9 @@ class Manager:
         with self.lock:
             for t in self.tasks:
                 if id in (None, t["id"]) and t["status"] in ("paused", "error") or id == t["id"] and later(t):
-                    t["status"], t["error"], t["start"] = "waiting", None, None
+                    t["status"], t["error"] = "waiting", None
+                    if id:                      # "Resume all" does not start what is planned for the night
+                        t["start"] = None
                     self.rev += 1
 
     def relink(self, id, link):
@@ -410,14 +414,9 @@ class Manager:
                         t["done"] = t["size"] = t["size"] or t["done"]
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
-                            if t["category"] != "models":
-                                _mark_from_web(t["paths"][0])
                             if self.settings.get("unpack") == "on" and t["paths"][0].lower().endswith(".zip"):
                                 self.unpacking.add(id)
                                 threading.Thread(target=self._unpack, args=(t,), daemon=True).start()
-                        elif t["torrent"]:
-                            for path in t["paths"]:
-                                _mark_from_web(path)
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
                 self._limit_torrents()
@@ -470,8 +469,11 @@ class _Running:
     def _run(self):
         t = self.task
         try:
-            sub, files = self.manager.found.get(t["link"]) or (core._torrents().again(t["torrent"], t["link"]) if t["torrent"] else
-                                                               self.manager.look_up(t["link"], media=t.get("media", False)))
+            found = self.manager.found.get(t["link"])
+            if found and getattr(found[1][0], "torrent", "") != t["torrent"]:       # another file lies there by now
+                found = None
+            sub, files = found or (core._torrents().again(t["torrent"], t["link"]) if t["torrent"] else
+                                   self.manager.look_up(t["link"], media=t.get("media", False)))
             by_name = {f.path: f for f in files}
             if len(files) == len(t["names"]) == 1:
                 by_name = {t["names"][0]: files[0]}
@@ -499,6 +501,9 @@ class _Running:
                 if self.halt.is_set():
                     job.stop()
                 job.thread.join()
+                if job.stage == "finished" and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
+                    for e in job.entries:       # here, because thousands of files take a while
+                        _mark_from_web(e.target)
         except core.UserError as e:
             self.error = e
         except Exception as e:      # never leave a task running for ever

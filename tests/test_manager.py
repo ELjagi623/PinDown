@@ -89,6 +89,9 @@ class ManagerTests(unittest.TestCase):
         self.assertTrue(manager.later(self.m._task(id)))
         self.m.pause(id)
         self.assertEqual(self.m._task(id)["status"], "paused")
+        self.m.resume()                             # nor does it make it start now after "pause all"
+        self.assertTrue(manager.later(self.m._task(id)))
+        self.m.pause(id)
         self.m.resume(id)
         self.same_data(self.until(id, "finished")["paths"][0])
         soon = self.add(name="soon.bin", start=time.time() + 8)

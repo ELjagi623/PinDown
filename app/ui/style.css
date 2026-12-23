@@ -182,7 +182,7 @@ dialog.leaving::backdrop { animation: vanish .26s ease-in forwards; }
 .pages { display: grid; margin: 0 -4px; padding: 0 4px; }
 .pages > section { grid-area: 1 / 1; display: flex; flex-direction: column; min-width: 0; visibility: hidden; opacity: 0; transition: opacity .2s; }
 .pages .line { min-height: 54px; padding: 7px 0; }
-.pages .line + .line, .known:not(:empty), .known:not(:empty) + .line { border-top: 1px solid var(--line); }
+.pages .line + .line, .known:not(:empty), .known + .line { border-top: 1px solid var(--line); }
 .pages > .on { visibility: visible; opacity: 1; }
 .known li, #shares li { display: flex; align-items: center; gap: 10px; min-height: 34px; }
 .known:not(:empty) { padding: 6px 0; }
@@ -204,7 +204,7 @@ dialog.leaving::backdrop { animation: vanish .26s ease-in forwards; }
 #link-form, #address-form { display: flex; align-items: center; padding: 5px; border-radius: 13px; background: var(--fill); }
 #link-form:focus-within, #address-form:focus-within { outline: 3px solid color-mix(in srgb, var(--blue) 45%, transparent); }
 #link-form textarea, #address-form input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 0; outline: 0; background: none; user-select: text; -webkit-user-select: text; }
-#link-form #link { display: block; resize: none; padding: 7px 10px; line-height: 22px; white-space: pre; overflow: auto; scrollbar-width: none; }
+#link-form #link { display: block; resize: none; padding: 0; border: solid transparent; border-width: 7px 10px; line-height: 22px; white-space: pre; overflow: auto; scrollbar-width: none; }
 #link::-webkit-scrollbar { display: none; }
 #link-form button { align-self: flex-start; }
 #link-form button, #address-form button { height: 36px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .1); color: var(--ink); border-radius: 10px; }
@@ -231,6 +231,7 @@ dialog.leaving::backdrop { animation: vanish .26s ease-in forwards; }
 #start-line { gap: 8px; }
 #start-note { display: block; margin-top: -4px; }
 #start-note[hidden] { display: none; }
+#new > .row { position: sticky; bottom: -22px; margin: -6px -22px -22px; padding: 6px 22px 22px; background: linear-gradient(transparent, var(--card) 6px); }      /* in a small window the rest moves below it */
 #name, select { height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--fill); outline-offset: 0; }
 select { appearance: none; -webkit-appearance: none; padding-right: 30px; font-weight: 500; background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3' fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right 11px center / 10px 14px no-repeat; }
 #name { flex: 1; min-width: 0; max-width: 300px; user-select: text; -webkit-user-select: text; }

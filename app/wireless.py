@@ -540,9 +540,10 @@ class Wireless:
                 air = False
                 if core.WINDOWS:
                     try:
-                        import clr
-                        clr.AddReference(os.path.join(HERE, "PinDown.Native.dll"))
-                        from PinDown import Air as air
+                        with core.dotnet:
+                            import clr
+                            clr.AddReference(os.path.join(HERE, "PinDown.Native.dll"))
+                            from PinDown import Air as air
                         if self.open_:              # PinDown ended without closing its hotspot
                             air.CloseLeftover()
                             self.open_ = False

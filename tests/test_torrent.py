@@ -1,4 +1,5 @@
 """Checks BitTorrent downloads against sharers in this process. Nothing leaves this computer.  Run: python tests/test_torrent.py"""
+import base64
 import http.server
 import json
 import os
@@ -336,7 +337,7 @@ class TorrentTests(unittest.TestCase):
                 s = job.snapshot()
                 self.assertEqual((s["done"], s["total"], s["by"]), (sum(FILES.values()),) * 2 + ({"pc": sum(FILES.values())},))
                 self.assertEqual(job.checked, len(FILES))
-                self.assertEqual(os.listdir(os.path.join(core.HOME, "torrents")), [])
+                self.wait(lambda: not os.listdir(os.path.join(core.HOME, "torrents")), 5, "what was remembered of it is left")
                 shutil.rmtree(os.path.join(self.dir, "got"))
                 Web.peers.clear()
 
@@ -822,6 +823,38 @@ class TorrentTests(unittest.TestCase):
         m.remove(id)
         self.wait(lambda: not os.path.exists(os.path.join(self.dir, "got", "Some_Thing")), 20, "something is left")
         self.assertEqual(os.listdir(os.path.join(core.HOME, "torrents")), [])
+
+    def test_different_torrents_under_one_name(self):
+        """Many sites call all their files "download.torrent"."""
+        from app import window
+        one, two = (self.make(n, {"": s * MB}, seed=s) for n, s in (("one.bin", 1), ("two.bin", 2)))
+        self.share(one), self.share(two)
+        m = self.manage()
+        link = self.put(one)
+        m.look_up(link)
+        first = m.add(link, start=time.time() + 3600)["id"]
+        self.put(two)                                           # now something else lies there
+        m.look_up(link)
+        second = m.add(link)["id"]
+        self.assertNotEqual(first, second)
+        m.resume(first)
+        for id in (first, second):
+            self.until(id, "finished")
+        self.assertEqual(self.got(), ["one.bin", "two.bin"])
+        self.same(os.path.join(self.dir, "got", "one.bin"), "", "one.bin")
+        self.same(os.path.join(self.dir, "got", "two.bin"), "", "two.bin")
+        paths = [window.Api.keep_torrent(None, "download.torrent", base64.b64encode(d).decode()) for d in (one, two, one)]
+        self.assertEqual((len(set(paths)), paths[0]), (2, paths[2]))
+        self.assertEqual([core.look_up(p)[1][0].path for p in paths[:2]], ["one.bin", "two.bin"])
+
+    def test_the_same_torrent_twice_is_one_download(self):
+        data = self.make()
+        self.share(data, speed=MB)
+        m, a, b = self.manage(), self.put(data), self.magnet(data)
+        m.look_up(a), m.look_up(b)
+        id = m.add(a)["id"]
+        self.assertEqual(m.add(b)["id"], id)
+        self.assertNotEqual(m.add(b, [0])["id"], id)            # but not other files of it
 
     def test_name_and_link_can_be_changed(self):
         data = self.make("film.mkv", {"": 6 * MB})

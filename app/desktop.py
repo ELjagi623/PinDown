@@ -10,6 +10,8 @@ import os
 import sys
 import threading
 
+from . import core
+
 WINDOWS = os.name == "nt"
 HERE = getattr(sys, "_MEIPASS", None)
 HERE = os.path.join(HERE, "app") if HERE else os.path.dirname(os.path.abspath(__file__))
@@ -30,9 +32,10 @@ def _native():
             _tried = True
             try:
                 if WINDOWS and os.path.exists(DLL):
-                    import clr
-                    clr.AddReference(DLL)
-                    from PinDown import Ball, Card
+                    with core.dotnet:
+                        import clr
+                        clr.AddReference(DLL)
+                        from PinDown import Ball, Card
                     Ball.Away = Card.Away = AWAY
                     _parts = Ball, Card
                     atexit.register(Ball.Close)

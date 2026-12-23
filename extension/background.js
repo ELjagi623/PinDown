@@ -195,7 +195,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       return now;
     });
   } else if (m.do === "magnet" && tab && /^magnet:/i.test(m.url)) {
-    return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 6) : null));
+    return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 15) : null));
   } else if (m.do === "font") {
     return answer(fetch("fonts/Inter.woff2").then((r) => r.arrayBuffer()).then((b) => {
       let s = "";
