@@ -897,6 +897,8 @@ class _Entry:
                             self.have[n] = got
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.done, self.have, self.by = set(), {}, {}
+        if not r.ranges:
+            return                          # fetched as a whole, which makes the file anew
         if not self.done and not self.have:
             open(self.part, "wb").close()
             self.spread = _sparse(self.part, True)
