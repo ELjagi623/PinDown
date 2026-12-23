@@ -2,6 +2,7 @@
 import base64
 import concurrent.futures
 import ctypes
+import hashlib
 import json
 import os
 import subprocess
@@ -737,11 +738,13 @@ class Api(guide.Guide):
 
     def keep_torrent(self, name, data):
         """A .torrent file was dropped on the page, which does not know where it lies. Returns the path of our copy."""
-        path = os.path.join(core.HOME, "torrents", os.path.basename(core.safe_path(str(name))))
+        stem, ext = os.path.splitext(os.path.basename(core.safe_path(str(name))))
         try:
             data = base64.b64decode(data)
-            if not path.lower().endswith(".torrent") or len(data) > torrent.TORRENT_MAX:
+            if ext.lower() != ".torrent" or len(data) > torrent.TORRENT_MAX:
                 return ""
+            # Many sites call all of theirs the same, so the name alone would mix them up.
+            path = os.path.join(core.HOME, "torrents", f"{stem[:80]} {hashlib.sha256(data).hexdigest()[:8]}{ext}")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
                 f.write(data)
@@ -798,7 +801,7 @@ class Api(guide.Guide):
 
     def _paths(self, id):
         t = self._list._task(id)
-        return [p for p in (t["paths"] if t else []) if os.path.exists(p)]
+        return [p for p in (t["paths"] if t else []) if os.path.exists(after._long(p))]
 
     def open_file(self, id):
         paths = self._paths(id)
