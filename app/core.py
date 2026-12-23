@@ -38,6 +38,7 @@ SITE_PATIENCE = 60
 PATIENCE = 2                      # help a slow connection only if it needs longer than this to finish
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 5                    # seconds between notes of what has arrived, for the case of a crash
+LINKS, TEXT = 200, 100_000        # the most links taken from one text; how much of it is read
 LINK_LIFETIME = 40 * 60           # Hugging Face links live one hour; renew earlier
 UA = "PinDown/1.0"
 HF_HOSTS = ("huggingface.co", "www.huggingface.co", "hf.co")
@@ -347,15 +348,36 @@ _HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login
              "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
 
 
-def find_link(text):
-    """The first link in a copied text that looks like a download, or None.
+_LINK = re.compile(r"(?:https?://|thunder://|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
 
-    Only such links are opened without being asked: opening any copied link could trigger something,
+
+def find_link(text):
+    """The first link in a copied text that looks like a download, or None."""
+    return next(_downloads(text), None)
+
+
+def find_links(text):
+    """All of them, each once."""
+    return list(dict.fromkeys(_downloads(text)))[:LINKS]
+
+
+def links_in(text):
+    """What the user wants when pasting this: every line if all are links, else what looks like a download,
+    else the first link of any kind."""
+    lines = list(dict.fromkeys(filter(None, map(str.strip, text[:TEXT].splitlines()))))
+    if lines and all(re.fullmatch(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co)/)\S+", x, re.I) for x in lines):
+        return lines[:LINKS]
+    return find_links(text) or _LINK.findall(text[:TEXT])[:1]
+
+
+def _downloads(text):
+    """Only such links are opened without being asked: opening any copied link could trigger something,
     like using up a one-time link."""
-    for url in re.findall(r"(?:https?://|thunder://|\b(?:huggingface\.co|hf\.co)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", text[:5000], re.I):
+    for url in _LINK.findall(text[:TEXT]):
         url = url.rstrip(".,;:!)]}")
         if url.lower().startswith("thunder://"):
-            return url
+            yield url
+            continue
         full = url if url.lower().startswith("http") else "https://" + url
         try:
             p = urllib.parse.urlsplit(full)
@@ -365,13 +387,12 @@ def find_link(text):
         if is_hf(full):
             if len(seg) >= 2 and seg[0] not in _HF_PAGES and \
                     (seg[0] != "datasets" or len(seg) >= 3):
-                return full
+                yield full
         elif seg and p.hostname and not re.search(r"/(blob|tree)/", p.path):
             values = [v for _, v in urllib.parse.parse_qsl(p.query)]
             if _FILE.search(seg[-1]) or any(_FILE.search(v) for v in values) or \
                     (p.hostname.lower() == "github.com" and len(seg) > 3 and seg[2] == "archive"):
-                return full
-    return None
+                yield full
 
 
 # ---------------------------------------------------------------- devices
@@ -623,6 +644,46 @@ def range_command(device, url, lo, hi, headers=None):
     return [adb_path() or "adb", "-s", device, "exec-out", " ".join(shlex.quote(a) for a in args) + " | cat"]
 
 
+# ---------------------------------------------------------------- the speed limit
+
+class Limiter:
+    """The most that may come in per second, all downloads and devices together. Everybody who has received something
+    says so with `take` and waits there until it was allowed; the sender then slows down by itself."""
+
+    def __init__(self):
+        self.rate = 0                   # bytes per second, 0: no limit
+        self.lock, self.next, self.held = threading.Lock(), 0.0, 0.0
+
+    def set(self, rate):
+        with self.lock:
+            self.rate, self.next, self.held = max(0, int(rate)), 0.0, 0.0
+
+    def room(self, most):
+        """How much to read at once: little when it is slow, so that every connection keeps moving."""
+        return min(most, max(8192, self.rate // 32)) if self.rate else most
+
+    def take(self, count, halt=None):
+        with self.lock:
+            rate, now = self.rate, time.time()
+            if not rate:
+                return
+            self.next = due = max(self.next, now - 0.1) + count / rate
+            if due > now + 0.02:
+                self.held = now
+        while (wait := due - time.time()) > 0 and self.rate == rate:
+            if halt is None:
+                time.sleep(min(wait, 0.2))
+            elif halt.wait(min(wait, 0.2)):
+                return
+
+    def holding(self):
+        """Is it the limit that decides the speed now? Then more connections or devices would change nothing."""
+        return bool(self.rate) and time.time() - self.held < 3
+
+
+limit = Limiter()
+
+
 # ---------------------------------------------------------------- the download
 
 def open_range(device, remote, link, lo, hi):
@@ -773,6 +834,12 @@ class Advisor:
             self.word, self.decided = "soon" if long else "alone", self.decided or settled
         return self.word
 
+    def rest(self):
+        """The speed limit holds the computer back, so its speed says nothing. Measure anew afterwards."""
+        self.samples.clear()
+        self.since = None
+        return "help" if self.helping else "alone"
+
     def _speed(self, span):
         """Bytes per second over the last `span` seconds, or None if it is too early to say."""
         now, last = self.samples[-1]
@@ -919,8 +986,10 @@ class Download:
             over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
             return 0 if over else (self.bytes["pc"] - before) / GROW_WAIT
         self.arrived.wait(1.5)
+        while limit.holding() and not self.halt.is_set() and not self.arrived.wait(1):
+            pass
         speed = rate()
-        while speed and not self.refused and len(threads) < WORKERS_MAX:
+        while speed and not self.refused and not limit.holding() and len(threads) < WORKERS_MAX:
             threads.extend(self._spawn("pc", extra=True) for _ in range(WORKERS))
             self.arrived.wait(1.5)
             now = rate()
@@ -962,7 +1031,8 @@ class Download:
             if self.mode == "auto" and not private and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
-                self.plan = self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
+                self.plan = self.advisor.rest() if limit.holding() else \
+                    self.advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
             plan = "needs_login" if private else "help" if self.mode == "always" else \
                 self.plan if self.mode == "auto" else "alone"
             if plan != "help":
@@ -1077,7 +1147,8 @@ class Download:
                 self.free[e].discard(n)
             else:
                 single = [k for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit
-                          and all(self.jobs[i].seconds_for(self._rest(self.jobs[i])) > PATIENCE for i in a)]
+                          and all(self.jobs[i].seconds_for(self._rest(self.jobs[i])) > PATIENCE for i in a)
+                          and not limit.holding()]          # fetching something twice would waste what is allowed
                 if not single:
                     return None
                 e, n = min(single, key=lambda k: max(self.active[k].values()))
@@ -1232,7 +1303,7 @@ class Download:
                 left = entry.bounds(job.n)[1] - lo + 1          # of the current piece
                 while True:
                     try:
-                        data = p.stdout.read1(min(left, 262144))
+                        data = p.stdout.read1(min(left, limit.room(262144)))
                     except (OSError, ValueError):
                         data = b""
                     if not data:
@@ -1253,6 +1324,7 @@ class Download:
                             new = max(0, min(new, len(data)))
                             self.useful[device] = self.useful.get(device, 0) + new
                             entry.by[device] = entry.by.get(device, 0) + new
+                    limit.take(len(data), self.halt)
                     if not left:
                         if not self._complete(job):
                             return None
@@ -1296,9 +1368,10 @@ class Download:
             if r.status != 200:
                 raise status_error(r.status, is_hf(entry.remote.page_url))
             while not self.halt.is_set():
-                data = r.read1(262144)
+                data = r.read1(limit.room(262144))
                 if not data:
                     break
+                limit.take(len(data), self.halt)
                 f.write(data)
                 got += len(data)
                 with self.lock:

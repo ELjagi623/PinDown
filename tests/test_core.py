@@ -365,6 +365,47 @@ class Tests(unittest.TestCase):
         }.items():
             self.assertEqual(core.find_link(text), link, text)
 
+    def test_links_in_a_text_that_was_pasted(self):
+        for text, links in (("https://x.com/a.zip\r\n\r\nhttps://x.com/get?id=1\nhttps://x.com/a.zip\n", ["https://x.com/a.zip", "https://x.com/get?id=1"]),
+                            ("Part 1: https://x.com/a.zip, part 2: https://x.com/b.zip. More at https://x.com/help", ["https://x.com/a.zip", "https://x.com/b.zip"]),
+                            ("see https://x.com/get?id=1 and https://x.com/2", ["https://x.com/get?id=1"]),
+                            ("hf.co/a/b\nmagnet:?xt=urn:btih:abc", ["hf.co/a/b", "magnet:?xt=urn:btih:abc"]), ("Note: nothing here", []), ("", [])):
+            self.assertEqual(core.links_in(text), links, text)
+        self.assertEqual(len(core.find_links("\n".join(f"https://x.com/{i}.zip" for i in range(500)))), core.LINKS)
+
+    def limited(self, rate):
+        core.limit.set(rate)
+        self.addCleanup(core.limit.set, 0)
+
+    def test_the_limit_holds_for_all_devices_together(self):
+        core.find_phones = lambda: (["fake"], "phone_ready")
+        self.limited(len(DATA) / 4)
+        began = time.time()
+        d = self.get(sha=SHA)
+        self.check(d)
+        self.assertTrue(3.5 < time.time() - began < 8, time.time() - began)
+        self.assertLess(sum(d.bytes.values()), len(DATA) * 1.1, "nothing is fetched twice for the sake of speed")
+
+    def test_the_limit_can_change_while_downloading(self):
+        self.limited(len(DATA) / 60)
+        began = time.time()
+        d = self.get(sha=SHA, wait=0)
+        time.sleep(2)
+        self.assertLess(d.snapshot()["done"], len(DATA) / 8)
+        core.limit.set(0)
+        d.thread.join(20)
+        self.check(d)
+        self.assertLess(time.time() - began, 15)
+
+    def test_the_limit_does_not_call_the_phone(self):
+        self.fast()
+        calls = []
+        core.find_phones = lambda: calls.append(1) or (["fake"], "phone_ready")
+        self.limited(len(DATA) / 5)
+        d = self.get(mode="auto")
+        self.check(d)
+        self.assertEqual((calls, set(d.useful)), ([], {"pc"}))
+
     def test_bad_links(self):
         for bad in ("", "hello", "file:///c:/x", BASE + "/page", BASE + "/missing", "https://huggingface.co/Qwen"):
             with self.assertRaises(core.UserError, msg=bad):

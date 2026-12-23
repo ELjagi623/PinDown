@@ -546,7 +546,8 @@ class Peers:
                 command[1:1] = ["-q", "--resolve", f"{where.hostname}:{where.port or (443 if where.scheme.lower() == 'https' else 80)}:"
                                 + ",".join(f"[{a}]" if ":" in a else a for a in at)]
             p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
-            while data := p.stdout.read1(65536):
+            while data := p.stdout.read1(core.limit.room(65536)):
+                core.limit.take(len(data))          # what this computer fetches for others counts as well
                 line.send(b"D", data)
                 with self.lock:
                     self.brought[peer] = self.brought.get(peer, 0) + len(data)

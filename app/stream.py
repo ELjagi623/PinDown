@@ -1241,8 +1241,10 @@ class StreamDownload:
             over = self.halt.wait(core.GROW_WAIT / 2)
             return 0 if over or not self.left else (self.bytes["pc"] - before) / core.GROW_WAIT * 2
         self.halt.wait(1)
+        while core.limit.holding() and self.left and not self.halt.wait(1):
+            pass
         speed = rate()
-        while speed and len(threads) < WORKERS_MAX and self.limit >= len(threads):
+        while speed and not core.limit.holding() and len(threads) < WORKERS_MAX and self.limit >= len(threads):
             threads.extend(self._spawn("pc", len(threads) + i) for i in range(WORKERS))
             self.limit = len(threads)
             self.halt.wait(0.7)
@@ -1258,7 +1260,7 @@ class StreamDownload:
             part = None
             if self.queue:
                 part = self.queue.popleft()
-            elif self.active:
+            elif self.active and not core.limit.holding():
                 usual = sorted(self.times)[len(self.times) // 2] if self.times else 5
                 slow = [p for p in self.active if len(p.tries) == 1 and time.time() - p.began > max(2, 2.5 * usual)]
                 part = min(slow, key=lambda p: p.began, default=None)
@@ -1448,7 +1450,8 @@ class StreamDownload:
                 f.truncate(have)
                 f.seek(have)
                 while want is None or got < want:
-                    n = r.readinto(buffer if want is None else buffer[:min(BLOCK, want - got)])
+                    room = core.limit.room(BLOCK)
+                    n = r.readinto(buffer[:room if want is None else min(room, want - got)])
                     if not n:
                         break
                     if part.done or s.missing or self.halt.is_set():
@@ -1459,6 +1462,7 @@ class StreamDownload:
                         skip, data = skip - cut, data[cut:]
                     self._write(f, data)
                     self._count("pc", part, attempt, f.tell(), len(data))
+                    core.limit.take(n, self.halt)
                 size = f.tell()
             good = got == length and not r.will_close
             if want is not None and got < want or not size:
@@ -1585,7 +1589,8 @@ class StreamDownload:
             if self.mode == "auto" and now - asked >= 1:
                 asked, s = now, self.snapshot()
                 advisor.helping = advisor.helping or core.together
-                self.advice = advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
+                self.advice = advisor.rest() if core.limit.holding() else \
+                    advisor.update(now, s["bytes"], s["total"] - s["done"], self.settled)
             if self.mode == "auto":
                 plan = self.advice
             if plan == "help" and not checked:
@@ -1661,7 +1666,7 @@ class StreamDownload:
             got = 0
             with open(new, "wb", buffering=0) as f:
                 while got < size:
-                    data = p.stdout.read1(min(size - got, BLOCK))
+                    data = p.stdout.read1(min(size - got, core.limit.room(BLOCK)))
                     if not data:
                         raise UserError("no_connection")
                     if part.done or s.missing or self.halt.is_set():
@@ -1669,6 +1674,7 @@ class StreamDownload:
                     self._write(f, data)
                     got += len(data)
                     self._count(device, part, attempt, got, len(data))
+                    core.limit.take(len(data), self.halt)
             good = True
         finally:
             core._kill(p)

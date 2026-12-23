@@ -76,6 +76,27 @@ class ManagerTests(unittest.TestCase):
         self.m = self.open()
         self.assertEqual([(x["title"], x["status"]) for x in self.m.tasks], [("b_c.pdf", "finished")])
 
+    def test_a_download_waits_for_its_time(self):
+        id = self.add(start=time.time() + 3600)
+        time.sleep(1)
+        t = self.m._task(id)
+        self.assertEqual((t["status"], self.m.moving(), self.m.busy()), ("waiting", False, True))
+        self.m.close()
+        self.m = self.open()                        # the time is remembered
+        time.sleep(1)
+        self.assertEqual(self.m._task(id)["status"], "waiting")
+        self.m.resume()                             # "resume all" is not meant for it
+        self.assertTrue(manager.later(self.m._task(id)))
+        self.m.pause(id)
+        self.assertEqual(self.m._task(id)["status"], "paused")
+        self.m.resume(id)
+        self.same_data(self.until(id, "finished")["paths"][0])
+        soon = self.add(name="soon.bin", start=time.time() + 2)
+        now = self.add(name="now.bin", start=time.time() + 3600)
+        self.m.resume(now)
+        self.until(now, "finished", wait=1.9)
+        self.until(soon, "finished")
+
     def test_pause_resume_and_remove(self):
         T.Site.slow = SLOW
         id = self.add()

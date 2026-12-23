@@ -28,7 +28,8 @@ REST = 8                                    # seconds the ball stays, in grey, w
 QUICK = 10                                  # seconds: a file that was faster is not worth a card while others follow
 FULL = 1.4                                  # seconds the ball needs to show that everything is done
 COLORS = ("#0071E3", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#30B0C7")      # --d0 to --d5 of the pages, for the ball
-CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off")}
+CHOICES = {"at_once": ("1", "2", "3", "4", "5", "8"), "helpers": ("auto", "always", "off"),
+           "limit": ("0", "0.5", "1", "2", "5", "10", "20", "50")}
 ONE_ONLY = "Local\\PinDown.Show"            # signals the running PinDown when it is started again
 
 
@@ -65,8 +66,18 @@ def _error(e):
     return {"key": e.key, "values": e.values}
 
 
+def _next(clock):
+    """The next moment at which a clock shows "HH:MM", or None."""
+    if not core.re.fullmatch(r"[0-2]?\d:[0-5]\d", clock or ""):
+        return None
+    now = time.localtime()
+    hour, minute = map(int, clock.split(":"))
+    at = [time.mktime((now.tm_year, now.tm_mon, now.tm_mday + d, hour, minute, 0, 0, 0, -1)) for d in (0, 1)]
+    return at[0] if at[0] > time.time() else at[1]
+
+
 def _load():
-    s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3",
+    s = {"language": "en", "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on"}
@@ -155,7 +166,7 @@ class Api:
                 mark = _clipboard_mark()
                 if mark != self._copied:
                     self._copied = mark
-                    link = None if _clipboard_private() else core.find_link(_clipboard())
+                    link = None if _clipboard_private() else "\n".join(core.find_links(_clipboard()))
                     if link and link != self._own and not self._list.same(link):
                         threading.Thread(target=self._check, args=(link,), daemon=True).start()
             if self._tray:
@@ -200,6 +211,12 @@ class Api:
 
     def _check(self, link):
         """A download link was copied: find out what it is and offer it."""
+        if "\n" in link:                    # several: they are read when the user wants them
+            links = link.split("\n")
+            self._offer = {"link": link, "state": "ok", "title": self._t("links").format(n=len(links)), "count": len(links), "size": 0,
+                           "variants": True, "note": core.urllib.parse.unquote(links[0].split("?")[0].rstrip("/").rsplit("/", 1)[-1])}
+            self._pop("offer", OFFER, **self._offer)
+            return
         mine = self._offer = {"link": link, "state": "busy"}
         r = self.look_up(link)
         if self._offer is not mine:
@@ -640,6 +657,8 @@ class Api:
             if key == "helpers":
                 self._list.set_mode(value)
                 self._looked = 0.0
+            elif key == "limit":
+                self._list.set_limit(value)
             elif key == "ball":
                 self._ball_off = False
             elif key == "language":
@@ -651,7 +670,11 @@ class Api:
 
     def paste(self):
         text = _clipboard()
-        return core.find_link(text) or text[:2000]
+        return "\n".join(core.links_in(text)) or text[:2000]
+
+    def links(self, text):
+        """The links in a text that was pasted or dropped."""
+        return core.links_in(str(text))
 
     def own_copy(self, link):
         self._own = link                    # do not offer a link that was copied from the list
@@ -687,7 +710,8 @@ class Api:
         """What can be chosen for a video."""
         return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language}
 
-    def add(self, link, picks, name, category, folder, quality=None, language=None):
+    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None):
+        """`start`: "HH:MM", the next time it is that late; None: now."""
         try:
             if link not in self._list.found:
                 self._list.look_up(link)
@@ -695,9 +719,19 @@ class Api:
                 link = self._list.choose(link, quality, language)
             if self._offer and self._offer["link"] == link:
                 self._offer = None
-            return {"id": self._list.add(link, picks, name, category, folder)["id"]}
+            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start))["id"]}
         except core.UserError as e:
             return {"error": _error(e)}
+
+    def add_all(self, links, folder, start=None):
+        """Several links that were looked up. The first one begins first."""
+        if self._offer and "\n" in self._offer["link"]:
+            self._offer = None
+        added, bad = None, None
+        for link in links:
+            r = self.add(link, None, None, None, folder, start=start)
+            added, bad = added or r.get("id"), bad or r.get("error")
+        return {"id": added} if added else {"error": bad}
 
     def relink(self, id, link):
         try:

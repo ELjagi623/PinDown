@@ -30,10 +30,12 @@ def main():
     p.add_argument("-i", "--include", action="append", metavar="PATTERN",
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
     p.add_argument("-l", "--list", action="store_true", help="list the files and sizes, download nothing")
+    p.add_argument("--limit", type=float, default=0, metavar="MB/S", help="the most to download per second, such as 2.5 (default: no limit)")
     who = p.add_mutually_exclusive_group()
     who.add_argument("--phone", action="store_true", help="use the other devices from the start (default: when it is worth it)")
     who.add_argument("--no-phone", action="store_true", help="use this computer only")
     a = p.parse_args()
+    core.limit.set(max(a.limit, 0) * 1e6)
     try:
         sub, files = core.look_up(a.link)
         if a.include:

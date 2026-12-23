@@ -90,6 +90,7 @@ function drawSpeed() {
   } else {
     tested = null;
     setDial(now.devices);
+    if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
     if (running && others && ["no_gain", "no_ranges", "needs_login"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     if (!others && settings.helpers !== "off") {
@@ -138,14 +139,16 @@ const visible = () => {
 function when(seconds) {
   const d = new Date(seconds * 1000), today = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
   const ago = Math.round((day(today) - day(d)) / 864e5), loc = lang === "zh" ? "zh-CN" : "en-US";
-  if (ago < 2) return `${t(ago ? "yesterday" : "today")} ${d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+  if (ago < 2 && ago > -2) return `${t(["tomorrow", "today", "yesterday"][ago + 1])} ${d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false })}`;
   return d.toLocaleDateString(loc, { month: "short", day: "numeric", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
 }
+const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
   if (x.status === "finished") return [size(x.size), when(x.ended), x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
+  if (planned(x)) return [t("scheduled"), when(x.start), about(x.size, x.stream)];
   if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
@@ -165,7 +168,7 @@ function makeRow(x) {
 function updateRow(x) {
   const li = rows.get(x.id), l = live[x.id], done = l?.done ?? x.done, total = l?.size || x.size;
   if (!li) return;
-  const f = total ? Math.min(done / total, 1) : 0, action = x.status === "finished" ? "folder" : ["paused", "error"].includes(x.status) ? "play" : "pause";
+  const f = total ? Math.min(done / total, 1) : 0, action = x.status === "finished" ? "folder" : ["paused", "error"].includes(x.status) || planned(x) ? "play" : "pause";
   li.dataset.status = x.status;
   put($(".title", li), x.title);
   $(".title", li).title = x.title;
@@ -177,7 +180,7 @@ function updateRow(x) {
     button.dataset.action = action;
     button.innerHTML = icon(action);
   }
-  button.title = t({ folder: "show_folder", play: "resume", pause: "pause" }[action]);
+  button.title = t({ folder: "show_folder", play: planned(x) ? "start_now" : "resume", pause: "pause" }[action]);
   button.setAttribute("aria-label", button.title);
   $(".more", li).setAttribute("aria-label", t("more"));
 }
@@ -259,7 +262,7 @@ async function act(promise) {
 }
 function mainAction(x) {
   if (x.status === "finished") act(api.show_file(x.id));
-  else if (["paused", "error"].includes(x.status)) api.resume(x.id);
+  else if (["paused", "error"].includes(x.status) || planned(x)) api.resume(x.id);
   else api.pause(x.id);
 }
 function openItem(x) { if (x.status === "finished") act(x.names.length > 1 ? api.show_file(x.id) : api.open_file(x.id)); else details(x); }
@@ -280,6 +283,7 @@ function openMenu(x, left, top, alignRight) {
   const finished = x.status === "finished", stopped = ["paused", "error"].includes(x.status), items = [];
   if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
+  else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(stopped ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
   items.push(["details", () => details(x)], ["copy_link", () => copyLink(x.link)]);
   if (stopped) items.push(["new_link", () => openNew("", x)]);
@@ -382,16 +386,74 @@ function openNew(link = "", replace = null) {
   relink = replace;
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
   $("#take").textContent = t(replace ? "resume" : "download");
+  $("#start").value = "";
+  $("#start").onchange();
   useLink(link);
   if (!$("#new").open) $("#new").showModal();
   $("#link").focus();
 }
 window.openNew = openNew;
 function forget() { clearTimeout(typing); check = { link: "" }; folder = null; drawCheck(); }
+/* The field grows with its lines, one link in each. */
+function fitLink() { const e = $("#link"), n = e.value.split("\n").length; e.style.height = Math.min(n, 5) * 22 + 14 + "px"; }
+const lines = (value) => [...new Set(value.split("\n").map((v) => v.trim()).filter(Boolean))];
 function useLink(value) {
   forget();
   $("#link").value = value;
-  if (checkable(value.trim())) inspect(value.trim());
+  fitLink();
+  consider(0);
+}
+/* Look the links up, a moment after the last key. */
+function consider(wait) {
+  const all = lines($("#link").value), value = all.length > 1 && !relink ? all : all[0];
+  if (!value || !(Array.isArray(value) ? value.every(checkable) : checkable(value))) return;
+  const go = () => Array.isArray(value) ? inspectAll(value) : inspect(value);
+  if (wait) typing = setTimeout(go, wait); else go();
+}
+/* Several links: each has its own line in the list, and what can't be downloaded says why. */
+function inspectAll(links) {
+  const key = links.join("\n");
+  if (check.link === key) return check.promise;
+  const mine = check = { link: key, state: "busy", all: links.map((link) => ({ link, state: "busy", on: false })) };
+  drawCheck();
+  let next = 0;
+  const work = async () => {
+    while (next < links.length && check === mine) {
+      const one = mine.all[next++], r = await api.look_up(one.link);
+      Object.assign(one, r, { state: r.error || r.variants ? "bad" : "ok", on: !r.error && !r.variants });
+      if (r.variants) one.error = { key: "many_versions" };
+      if (check === mine) drawAll();
+    }
+  };
+  return mine.promise = Promise.all([1, 2, 3, 4, 5, 6].map(work)).then(() => { mine.state = "ok"; if (check === mine) drawAll(); });
+}
+function drawAll() {
+  const all = check.all, box = $("#verdict"), ready = check.state === "ok";
+  $("#choices").classList.add("on");
+  for (const id of ["name", "quality", "sound", "category"]) $(`#${id}-line`).hidden = true;
+  $("#picker").hidden = false;
+  box.dataset.state = $(".mark", box).dataset.state = !ready ? "busy" : all.some((o) => o.state === "ok") ? "ok" : "bad";
+  put($("span", box), ready ? t("links", { n: all.length }) : t("check_link"));
+  put($("small", box), "");
+  if (!folder) $("#new-folder").textContent = settings.folder;
+  const list = $("#picker ul");
+  all.forEach((o, i) => {
+    let li = list.children[i];
+    if (li?.dataset.link !== o.link) {
+      li = document.createElement("li");
+      li.dataset.link = o.link;
+      li.innerHTML = '<label><input type="checkbox"><span></span><small></small></label>';
+      $("input", li).value = i;
+      if (list.children[i]) list.children[i].replaceWith(li); else list.append(li);
+    }
+    li.dataset.state = o.state;
+    $("input", li).disabled = o.state !== "ok";
+    $("input", li).checked = o.on;
+    put($("span", li), o.title || o.link);
+    put($("small", li), o.state === "ok" ? contents(o) : o.state === "bad" ? problem(o.error) : "");
+  });
+  while (list.children.length > all.length) list.lastChild.remove();
+  count();
 }
 function inspect(value) {
   if (check.link === value && check.state !== "bad") return check.promise;
@@ -408,6 +470,7 @@ function drawCheck() {
   $("#choices").classList.toggle("on", ok && !relink);
   $("#take").disabled = check.state === "busy" || check.state === "bad";
   if (!check.state) { delete box.dataset.state; return; }
+  if (check.all) { drawAll(); return; }
   box.dataset.state = $(".mark", box).dataset.state = check.state;
   put($("span", box), check.state === "busy" ? t("check_link") : ok ? check.title : problem(check.error));
   put($("small", box), ok ? contents(check) : "");
@@ -415,6 +478,7 @@ function drawCheck() {
   const many = check.files.length > 1;
   $("#picker").hidden = !many;
   $("#name-line").hidden = many;
+  $("#category-line").hidden = false;
   $("#name").value = many ? "" : check.files[0].name;
   $("#category").value = check.category;
   const s = check.stream, named = (o) => o.label === "audio" ? t("audio") : o.label;
@@ -437,19 +501,38 @@ function drawCheck() {
 }
 const boxes = () => $$("#picker input");
 function count() {
+  if (check.all) {
+    const good = check.all.filter((o) => o.state === "ok"), on = good.filter((o) => o.on);
+    put($("#picked"), t("selected", { n: on.reduce((n, o) => n + o.count, 0), size: size(on.reduce((n, o) => n + Math.max(o.size, 0), 0)) }));
+    put($("#toggle-all"), t(on.length && on.length === good.length ? "none" : "select_all"));
+    $("#take").disabled = check.state !== "ok" || !on.length;
+    return;
+  }
   if (!check.files || check.files.length < 2) return;
   const on = boxes().filter((b) => b.checked).map((b) => check.files[b.value]);
   put($("#picked"), !on.length && check.variants ? t("choose_version") : t("selected", { n: on.length, size: size(on.reduce((n, f) => n + f.size, 0)) }));
   put($("#toggle-all"), t(on.length === check.files.length ? "none" : "select_all"));
   $("#take").disabled = !on.length;
 }
-$("#picker ul").onchange = count;
-$("#toggle-all").onclick = () => { const on = boxes().some((b) => !b.checked); boxes().forEach((b) => { b.checked = on; }); count(); };
+const chosenBoxes = () => { if (check.all) boxes().forEach((b, i) => { check.all[i].on = b.checked; }); count(); };
+$("#picker ul").onchange = chosenBoxes;
+$("#toggle-all").onclick = () => { const all = boxes().filter((b) => !b.disabled), on = all.some((b) => !b.checked); all.forEach((b) => { b.checked = on; }); chosenBoxes(); };
 $("#link").oninput = () => {
   forget();
-  const value = $("#link").value.trim();
-  if (checkable(value)) typing = setTimeout(inspect, 700, value);
+  fitLink();
+  consider(700);
 };
+$("#link").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#take").click(); } };
+$("#link").onpaste = async (e) => {                      // only the links of a longer text, each in its own line
+  e.preventDefault();
+  const plain = e.clipboardData.getData("text/plain"), found = await api.links(plain), box = $("#link");
+  box.setRangeText(found.join("\n") || plain.trim(), box.selectionStart, box.selectionEnd, "end");
+  forget();
+  fitLink();
+  consider(0);
+};
+const startTime = () => $("#start").value ? $("#start-time").value || null : null;
+$("#start").onchange = () => { const later = !!$("#start").value; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
 $("#paste").onclick = async () => { useLink(await api.paste()); $("#link").focus(); };
 $("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
@@ -457,9 +540,16 @@ $("#new-change").onclick = async () => { const p = await api.pick_folder($("#new
 $("#link-form").onsubmit = (e) => { e.preventDefault(); $("#take").click(); };
 $("#name").onkeydown = (e) => { if (e.key === "Enter") $("#take").click(); };
 $("#take").onclick = async () => {
-  const value = $("#link").value.trim();
+  const all = lines($("#link").value), value = all[0];
   if (!value) { $("#link").focus(); return; }
   clearTimeout(typing);
+  if ($("#start").value && !$("#start-time").value) { $("#start-time").focus(); return; }
+  if (all.length > 1 && !relink) {
+    if (check.link !== all.join("\n") || check.state !== "ok") { inspectAll(all); return; }       // let the user see them first
+    added(await api.add_all(check.all.filter((o) => o.on).map((o) => o.link), folder, startTime()));
+    closeSheet($("#new"));
+    return;
+  }
   if (check.state !== "ok") {
     await inspect(value);
     if (check.state === "ok" && check.files.length > 1 && !relink) return;     // let the user choose first
@@ -471,7 +561,7 @@ $("#take").onclick = async () => {
   } else {
     const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0];
     added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, folder,
-      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [])));
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime()));
   }
   closeSheet($("#new"));
 };
@@ -501,6 +591,7 @@ function translate() {
   for (const e of $$("[data-hint]")) { e.placeholder = t(e.dataset.hint); e.setAttribute("aria-label", e.placeholder); }
   for (const b of $$("nav button")) put($("span", b), t(b.dataset.view));
   for (const o of $$("#category option")) o.textContent = t(o.value);
+  for (const o of $$("#limit option")) o.textContent = o.value === "0" ? t("unlimited") : o.value + " MB/s";
   $("#folder").textContent = settings.folder;
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
   $("#extension-note").textContent = t(settings.browser_seen === "on" ? "connected" : "extension_note");
@@ -531,6 +622,7 @@ $("#show-extension").onclick = () => api.show_extension();
 for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawKnown(await api.pairing()); };
 for (const r of $$("[name=at_once]")) r.onchange = () => api.set("at_once", r.value);
 for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.value; api.set("helpers", r.value); translate(); };
+$("#limit").onchange = (e) => { settings.limit = e.target.value; api.set("limit", settings.limit); };
 $("#when-done").onchange = (e) => api.when_done(e.target.value);
 for (const c of $$("[data-setting]")) c.onchange = () => api.set(c.dataset.setting, c.checked ? "on" : "off");
 $("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };
@@ -727,10 +819,10 @@ addEventListener("keydown", (e) => {
   }
 });
 addEventListener("dragover", (e) => e.preventDefault());
-addEventListener("drop", (e) => {
+addEventListener("drop", async (e) => {
   e.preventDefault();
-  const link = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain")).split(/\s/)[0];
-  if (link) openNew(link);
+  const found = await api.links(e.dataTransfer.getData("text/uri-list").replace(/^#.*$/gm, "") || e.dataTransfer.getData("text/plain"));
+  if (found.length) openNew(found.join("\n"));
 });
 
 whenReady(async () => {
@@ -742,6 +834,7 @@ whenReady(async () => {
   lang = settings.language;
   $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
   $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
+  $("#limit").replaceChildren(...["0", "0.5", "1", "2", "5", "10", "20", "50"].map((v) => new Option("", v, false, v === settings.limit)));
   $(`[name=language][value=${lang}]`).checked = true;
   ($(`[name=at_once][value="${settings.at_once}"]`) || $("[name=at_once][value='3']")).checked = true;
   $(`[name=helpers][value=${settings.helpers}]`).checked = true;

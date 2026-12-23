@@ -32,6 +32,11 @@ def category_of(files, sub):
     return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
 
 
+def later(task):
+    """Does it wait for the time the user has set?"""
+    return task["status"] == "waiting" and (task.get("start") or 0) > time.time()
+
+
 def _mark_from_web(path):
     """What browsers do too: Windows then checks the file before it is run or opened."""
     if core.WINDOWS:
@@ -65,6 +70,7 @@ class Manager:
         self.jobs = {}                  # task id -> _Running
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
         self.tasks = self._load()       # newest first
+        self.set_limit(settings.get("limit", "0"))
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -82,6 +88,7 @@ class Manager:
             t.setdefault("unpacked", None)
             t.setdefault("stream", False)
             t.setdefault("missing", 0)
+            t.setdefault("start", None)
             if t["status"] == "running":        # was active when PinDown closed: carry on
                 t["status"] = "waiting"
         return tasks
@@ -119,7 +126,7 @@ class Manager:
             f.path = streams._name(link, name) + os.path.splitext(f.path)[1] if getattr(f, "stream", False) else \
                 os.path.basename(core.safe_path(name))
         with self.lock:
-            self.found = {**dict(list(self.found.items())[-9:]), link: (sub, files)}
+            self.found = {**dict(list(self.found.items())[-core.LINKS:]), link: (sub, files)}
         return sub, files
 
     def choose(self, link, quality=None, language=None):
@@ -153,8 +160,8 @@ class Manager:
         with self.lock:
             return next((t for t in self.tasks if t["link"] == link and t["status"] != "finished"), None)
 
-    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None):
-        """Put a link that was looked up on the list. Returns the task."""
+    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None):
+        """Put a link that was looked up on the list. `start`: not before this time. Returns the task."""
         sub, files = found or self.found[link]
         files = [files[i] for i in picks] if picks is not None else files
         category = category or category_of(files, sub)
@@ -164,6 +171,8 @@ class Manager:
             old = self.same(link)
             if old and old["names"] == names:
                 self.resume(old["id"])
+                if start and old["status"] == "waiting":
+                    old["start"] = start
                 return old
             renamed = None
             if len(files) == 1 and not sub:
@@ -175,7 +184,7 @@ class Manager:
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
                     "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None, "paths": [], "unpacked": None,
-                    "missing": 0, "media": media, "stream": any(getattr(f, "stream", False) for f in files)}
+                    "missing": 0, "start": start, "media": media, "stream": any(getattr(f, "stream", False) for f in files)}
             self.tasks.insert(0, task)
             self.rev += 1
         return task
@@ -210,8 +219,8 @@ class Manager:
     def resume(self, id=None):
         with self.lock:
             for t in self.tasks:
-                if id in (None, t["id"]) and t["status"] in ("paused", "error"):
-                    t["status"], t["error"] = "waiting", None
+                if id in (None, t["id"]) and t["status"] in ("paused", "error") or id == t["id"] and later(t):
+                    t["status"], t["error"], t["start"] = "waiting", None, None
                     self.rev += 1
 
     def relink(self, id, link):
@@ -315,9 +324,9 @@ class Manager:
             return all
 
     def moving(self):
-        """Is anything downloading, or about to?"""
+        """Is anything downloading, or about to? What waits for its time does not count."""
         with self.lock:
-            return any(t["status"] in ("waiting", "running") for t in self.tasks)
+            return any(t["status"] in ("waiting", "running") and not later(t) for t in self.tasks)
 
     def paused(self):
         with self.lock:
@@ -330,7 +339,12 @@ class Manager:
                 if run.job:
                     run.job.mode = mode
 
+    def set_limit(self, megabytes):
+        """The most that may come in per second, all downloads together. "0": no limit."""
+        core.limit.set(float(megabytes) * 1e6)
+
     def busy(self):
+        """Is there anything left to do, now or later?"""
         with self.lock:
             return bool(self.unpacking) or any(t["status"] in ("waiting", "running") for t in self.tasks)
 
@@ -351,6 +365,7 @@ class Manager:
             t["took"] = run.before[0] + (run.ended_at or time.time()) - run.began
 
     def _loop(self):
+        awake = False
         while not self.over.wait(0.4):
             ended = []
             with self.lock:
@@ -380,18 +395,23 @@ class Manager:
                 for t in reversed(self.tasks):
                     if len(self.jobs) >= int(self.settings["at_once"]):
                         break
-                    if t["status"] == "waiting":
-                        t["status"] = "running"
+                    if t["status"] == "waiting" and not later(t):
+                        t["status"], t["start"] = "running", None
                         self.jobs[t["id"]] = _Running(self, dict(t))
                         self.rev += 1
                 if not self.jobs:
                     core.together = False       # everything is done: the next download decides anew
+                planned = any(map(later, self.tasks))
                 save = self._saved != self.rev or (self.jobs and time.time() - self._saved_at > 5)
             if save:
                 self._save()
+            if planned != awake:                # a computer that sleeps would miss the time
+                awake = planned
+                core._keep_awake(awake)
             for t in ended:
                 self.on_end(t)
-
+        if awake:
+            core._keep_awake(False)
 
     def _unpack(self, t):
         folder = ""                     # stays empty when the archive is better opened by hand

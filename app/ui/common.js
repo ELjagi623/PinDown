@@ -18,7 +18,7 @@ function time(s, exact) {
   return m < 60 ? `${m} ${t("minute")}` : `${Math.floor(m / 60)} ${t("hour")} ${m % 60} ${t("minute")}`;
 }
 /* What a link holds, in a few words. */
-const contents = (o) => o.count === 1 ? about(o.size, o.stream) : t("files", { n: o.count }) + (o.variants ? "" : comma() + size(o.size));
+const contents = (o) => o.note ? o.note : o.count === 1 ? about(o.size, o.stream) : t("files", { n: o.count }) + (o.variants ? "" : comma() + size(o.size));
 const put = (el, value) => { if (el.textContent !== value) el.textContent = value; };
 
 function whenReady(start) {

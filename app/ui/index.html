@@ -78,7 +78,7 @@
 <dialog id="new">
   <h2 id="new-title"></h2>
   <form id="link-form">
-    <input id="link" type="text" autocomplete="off" spellcheck="false" data-hint="paste_link">
+    <textarea id="link" rows="1" autocomplete="off" spellcheck="false" data-hint="paste_link"></textarea>
     <button type="button" id="paste" data-text="paste"></button>
   </form>
   <div id="verdict" role="status"><p><i class="mark"></i><span></span><small></small></p></div>
@@ -90,9 +90,12 @@
     <label class="line" id="name-line"><span data-text="name"></span><input id="name" type="text" spellcheck="false" autocomplete="off"></label>
     <label class="line" id="quality-line"><span data-text="quality"></span><select id="quality"></select></label>
     <label class="line" id="sound-line"><span data-text="sound_language"></span><select id="sound"></select></label>
-    <label class="line"><span data-text="type"></span><select id="category"></select></label>
+    <label class="line" id="category-line"><span data-text="type"></span><select id="category"></select></label>
     <div class="line"><div class="grow"><span data-text="save_to"></span><small id="new-folder"></small></div>
       <button class="text" id="new-change" data-text="change"></button></div>
+    <div class="line"><div class="grow"><span data-text="start"></span><small id="start-note" data-text="start_note" hidden></small></div>
+      <input id="start-time" type="time" value="01:00" required hidden>
+      <select id="start"><option value="" data-text="start_now"></option><option value="later" data-text="scheduled"></option></select></div>
   </div></div>
   <div class="row"><button class="quiet" data-close data-text="cancel"></button><button id="take"></button></div>
 </dialog>
@@ -140,6 +143,7 @@
           <label><input type="radio" name="at_once" value="5"><span>5</span></label>
         </div>
       </div>
+      <label class="line"><span data-text="limit"></span><select id="limit"></select></label>
       <label class="line"><div class="grow"><span data-text="unpack"></span><small data-text="unpack_note"></small></div><input type="checkbox" role="switch" data-setting="unpack"></label>
       <label class="line"><span data-text="when_done"></span><select id="when-done">
         <option value="nothing" data-text="nothing"></option><option value="sleep" data-text="sleep"></option><option value="off" data-text="shut_down"></option>
