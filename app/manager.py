@@ -17,7 +17,7 @@ _KEEP = ("id", "link", "title", "names", "renamed", "folder", "category", "statu
 def category_of(files, sub):
     """`sub` is the folder name of a whole repository, empty for a single file."""
     if any(getattr(f, "stream", False) for f in files):
-        return "video"
+        return "music" if getattr(files[0], "path", "").lower().endswith(".m4a") else "video"
     if sub and not any(getattr(f, "torrent", "") or getattr(f, "release", False) for f in files):
         return "models"
     name = max(files, key=lambda f: f.size).path.lower()

@@ -400,7 +400,8 @@ class ManagerTests(unittest.TestCase):
             link = S.BASE + page
             _, files = self.m.look_up(link, name=name)
             self.assertTrue(files[0].stream)
-            last = files[0].qualities[-1]["key"]
+            self.assertEqual([q["key"] for q in files[0].qualities], ["1080p", "360p", "audio"])
+            last = "360p"
             for height, want in ((360, "360p"), (400, "360p"), (800, "1080p"), (0, None)):       # what the extension's button sends
                 self.assertEqual(self.m.choose_height(link, height), link + f"#quality={want}" if want else link)
                 self.assertEqual(files[0].quality, want or "1080p")
@@ -413,6 +414,9 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(t["link"], chosen)
             self.assertEqual(t["title"], "AC DC_ live.mp4" if name else "watch.mp4")
             self.assertGreater(os.path.getsize(t["paths"][0]), 1000)
+        self.m.look_up(S.BASE + "m.m3u8", name="live.ts")
+        t = self.until(self.m.add(self.m.choose_height(S.BASE + "m.m3u8", -1))["id"], "finished")       # only the sound
+        self.assertEqual((t["category"], t["missing"], t["title"]), ("music", 0, "live.m4a"))
 
     # ---- archives
 

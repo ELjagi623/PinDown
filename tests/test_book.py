@@ -112,7 +112,7 @@ class BookTests(unittest.TestCase):
             self.assertEqual(book.Book(self.path).login(BASE + "/x"), (NAME, WORD))
             again.entries[0]["secret"] = base64.b64encode(b"x" * 200).decode()
             self.assertIsNone(again.login(BASE + "/x"))
-        with mock.patch.object(core, "WINDOWS", False):                         # a Mac: only until the end
+        with mock.patch.object(book, "WINDOWS", False):                         # a Mac: only until the end
             core.sites.put({"site": "mac.example", "user": "a"}, "b")
             self.assertEqual(core.sites.login("https://mac.example/"), ("a", "b"))
             self.assertEqual(book.Book(self.path).login("https://mac.example/"), ("a", ""))

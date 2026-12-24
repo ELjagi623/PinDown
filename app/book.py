@@ -12,9 +12,8 @@ import re
 import threading
 import urllib.parse
 
-from . import core
-
 FIELDS = ("site", "user", "secret", "connections", "agent", "referer")
+WINDOWS = os.name == "nt"
 MOST = 32                                   # connections of one download
 
 
@@ -40,7 +39,7 @@ def _windows(name, data):
 def hide(text):
     """The text as only this user on this computer can read it, or "" where the system offers nothing for that."""
     try:
-        return base64.b64encode(_windows("CryptProtectData", text.encode("utf-8"))).decode("ascii") if core.WINDOWS and text else ""
+        return base64.b64encode(_windows("CryptProtectData", text.encode("utf-8"))).decode("ascii") if WINDOWS and text else ""
     except OSError:
         return ""
 
@@ -48,7 +47,7 @@ def hide(text):
 def show(secret):
     """The text again, or None: another user, another computer, or damaged."""
     try:
-        return _windows("CryptUnprotectData", base64.b64decode(secret)).decode("utf-8") if core.WINDOWS and secret else None
+        return _windows("CryptUnprotectData", base64.b64decode(secret)).decode("utf-8") if WINDOWS and secret else None
     except (OSError, ValueError):
         return None
 

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -73,6 +74,14 @@ class LeaveTests(unittest.TestCase):
         self.assertEqual(self.left(False), (False, False))
         self.assertEqual(self.left(True, busy=True), (False, True))
         self.assertEqual(self.left(True, obeying=1), (False, True))
+
+
+class StartTests(unittest.TestCase):
+    def test_each_part_can_be_the_first(self):
+        """The command line, the window and the tests begin with different ones."""
+        for name in ("book", "cli", "core", "extra", "grab", "kinds", "lists", "manager", "orders", "peek", "queues", "stream"):
+            r = subprocess.run([sys.executable, "-c", f"import app.{name}"], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), name)
 
 
 class SettingTests(unittest.TestCase):
