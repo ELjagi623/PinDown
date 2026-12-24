@@ -13,6 +13,7 @@ import email.utils
 import errno
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import random
@@ -46,6 +47,7 @@ SITE_PATIENCE = 60
 AGAIN = 5                         # attempts for a file that can only be fetched as a whole
 GAIN = 1                          # seconds that must be won before work is taken off a connection
 ENDING = 4                        # in the last seconds, first see whether the others get faster by themselves
+SOON = 1024 * 1024                # the length of a piece while a file is played
 STUCK = 20                        # seconds without data before another device's connection is dropped
 SAVE_EVERY = 2                    # seconds between notes of what has arrived, for the case of a crash
 LINKS, TEXT = 500, 1_000_000      # the most links taken from one text; how much of it is read
@@ -1047,6 +1049,7 @@ class _Job:
     def __init__(self, id, entry, n, last, device="pc"):
         self.id, self.entry, self.n, self.last, self.device = id, entry, n, last, device
         self.got, self.over = 0, False
+        self.leave = self.brief = False                 # it is needed elsewhere; it only takes what a player needs next: see Download.steer
         self.moved, self.file = time.time(), None       # when data last came; the open file
         self.marks = deque([(time.time(), 0)], 4)       # (time, bytes) now and then, for the recent speed
 
@@ -1147,6 +1150,7 @@ class Download:
         self.stage, self.error = "downloading", None
         self.fail_since, self.last_fail, self.failed = None, None, 0.0
         self.offline, self.awake = None, True       # since when the network is gone; is the computer kept from sleeping?
+        self.aims, self.ready, self.steered = [], False, 0.0         # what is played, see play.py; is it known what is on the disk?
         self.relinked = False               # the user gave a new address: it has to lead to the same file
         self.base, self.next_id = 0, 0
         self.started = time.time()
@@ -1195,6 +1199,7 @@ class Download:
                         raise UserError("other_file")
                     e.begin()
             self.base = sum(e.bytes_done() for e in self.entries)
+            self.ready = True
             for e in self.entries:
                 if not e.finished and not e.remote.sha256 and _GITHUB_FILE.match(e.remote.page_url):
                     e.asking = threading.Thread(target=self._ask_digest, args=(e,), daemon=True)
@@ -1505,7 +1510,8 @@ class Download:
         `first`: this connection is one of several that begin at the same time."""
         with self.lock:
             share, self.starting = (self.starting, self.starting - 1) if first and self.starting else (1, self.starting)
-            found = self._gap(device, share)
+            ahead = self._ahead(device) if self.aims else None
+            found = ahead or self._gap(device, share)
             if not found and not self.cap.holding():       # doing something twice would waste what is allowed
                 self.idle_since = self.idle_since or time.time()
                 last = {k: self.jobs[next(iter(a))] for k, a in self.active.items() if len(a) == 1 and (device, k[0]) not in self.unfit}
@@ -1526,6 +1532,7 @@ class Download:
             self.next_id += 1
             self.active.setdefault((e, n), {})[self.next_id] = start
             job = self.jobs[self.next_id] = _Job(self.next_id, e, n, last, device)
+            job.brief = bool(ahead)
             return job
 
     def _gap(self, device, share=1):
@@ -1552,6 +1559,114 @@ class Download:
             e, a, b = best
             best = e, a, min(b, a + max(1, -(-open_ // share // e.piece)) - 1)
         return best
+
+    # ---- a file that is played meanwhile: what the player needs next goes first
+
+    def there(self, file, at):
+        """How many bytes of this file lie on the disk from `at` on, without a gap."""
+        with self.lock:
+            e = self.entries[file]
+            if e.finished or self.stage in ("checking", "finished") and not self.error:
+                return e.remote.size - at
+            if not self.ready:
+                return 0
+            if not e.remote.ranges:                         # it comes from its beginning to its end
+                try:
+                    return min(e.by.get("pc", 0), os.path.getsize(e.part)) - at
+                except OSError:
+                    return 0
+            n, end = at // e.piece, at
+            while n < e.count and end - at < 16 * SOON:
+                lo, hi = e.bounds(n)
+                if n not in e.done:
+                    end = max(end, lo + max([e.have.get(n, 0), *self.active.get((e, n), {}).values()]))
+                    break
+                n, end = n + 1, hi + 1
+            return end - at
+
+    def read(self, file, at, count):
+        e = self.entries[file]
+        return peep(e.target if e.finished else e.part, at, count)
+
+    def steer(self):
+        """Connections that work far from where a player reads come over; what they have brought is kept."""
+        with self.lock:
+            now = time.time()
+            if now - self.steered < 1:
+                return
+            self.steered = now
+            jobs = [self.jobs[i] for a in self.active.values() for i in a]
+            speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
+            for aim in self.aims:
+                e, places = self.entries[aim.file], aim.now()
+                if not places or e not in self.free:
+                    continue
+                if e.piece > SOON and e.spread:
+                    self._refine(e, SOON)
+                for j in jobs:                              # what one has begun before is not meant to be kept from the others
+                    if j.entry is e and not j.brief:
+                        far = min((d for at in places if (d := j.n * e.piece - at) > 0), default=0)
+                        j.brief, j.last = True, min(j.last, j.n + self._stretch(j.device, far, speed) // e.piece)
+                kept, open_ = self._reserved(e, jobs, places, speed), []
+                for at in places:                           # what nobody is heading for, the next first
+                    free = (n for n in range(at // e.piece, e.count) if n in self.free[e] and (n not in kept or n == at // e.piece))
+                    open_ += [n * e.piece - at for n in itertools.islice(free, len(jobs))]
+                away = lambda j: min((d for at in places if (d := j.n * e.piece - at) > -e.piece), default=1 << 60) if j.entry is e else 1 << 60
+                far = sorted((j for j in jobs if not j.leave), key=lambda j: (-away(j), j.device != "pc"))
+                for j, d in zip(far, sorted(open_)):
+                    if away(j) > d + max(4 * SOON, speed * 4):
+                        j.leave = True
+
+    def _reserved(self, e, jobs, places, speed):
+        """The pieces that somebody will reach by himself before a player could need them."""
+        out = set()
+        for j in jobs:
+            if j.entry is e and j.brief and not j.leave:
+                pace, rest = self._pace(j.device), self._rest(j)
+                for n in range(j.n + 1, j.last + 1):
+                    ahead = min((d for at in places if (d := n * e.piece - at) > 0), default=1 << 60)
+                    if pace and speed and (rest + (n - j.n) * e.piece) / pace > 1 + ahead / speed:
+                        break
+                    out.add(n)
+        return out
+
+    def _stretch(self, device, far, speed):
+        """How much one connection takes at a time, so many bytes ahead of the player: little where it reads next, so that many
+        bring it together, but enough to be worth a new connection."""
+        seconds = max(1, 3 * self.delay.get(device, 0)) + (far / speed / 4 if speed else 0)
+        return int(self._pace(device) * min(seconds, 30)) or SOON
+
+    def _ahead(self, device):
+        """The stretch that a player needs next, or None if everything from there on is taken. Each one is short, so that the file
+        grows without gaps, but long enough for the connection to pay off; the farther ahead of the player, the longer."""
+        jobs, best = None, None
+        for aim in self.aims:
+            e, places = self.entries[aim.file], aim.now()
+            if e not in self.free or not places or (device, e) in self.unfit:
+                continue
+            if jobs is None:
+                jobs = [self.jobs[i] for a in self.active.values() for i in a]
+                speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
+            kept = self._reserved(e, jobs, places, speed)
+            for at in places:
+                n = at // e.piece
+                slow = [self.jobs[i] for i in self.active.get((e, n), ())]
+                if len(slow) == 1 and not self.cap.holding():
+                    rest = self._rest(slow[0])
+                    needs = self._seconds(slow[0], rest)
+                    if needs > 3 and (slow[0].device != device or needs > rest * 1e6) and self._together(device, rest, needs) < needs / 2:
+                        return e, n, n                      # everybody waits for this one: the faster of the two wins
+                while n < e.count and (n not in self.free[e] or n in kept and n > at // e.piece):
+                    n += 1
+                if n < e.count and (not best or n * e.piece - at < best[0]):
+                    best = n * e.piece - at, e, n, kept
+        if not best:
+            return None
+        far, e, n, kept = best
+        last, most = n, max(1, round(self._stretch(device, far, speed) / e.piece))
+        while last + 1 < n + most and last + 1 in self.free[e] and last + 1 not in e.have and last + 1 not in kept:
+            last += 1
+        return e, n, last
 
     def _pace(self, device):
         """Bytes per second of one connection of this device, as far as known, else 0."""
@@ -1682,7 +1797,7 @@ class Download:
                 e.by[device] = e.by.get(device, 0) + new
                 if tries[job.id] == hi - lo + 1 and not self._complete(job):
                     return False
-        return True
+            return not job.leave
 
     def _give_back(self, job):
         """The connection ended early: keep what arrived and free the piece."""
@@ -2171,6 +2286,25 @@ def _sparse(path, on):
                 ctypes.byref(got), None))
     except OSError:
         return False
+
+
+def peep(path, at, count):
+    """Read a part of a file that others write, rename or delete at the same time, without being in their way."""
+    if len(path) >= 240 and WINDOWS and not path.startswith("\\\\"):
+        path = "\\\\?\\" + os.path.abspath(path)
+    if not WINDOWS:
+        with open(path, "rb", buffering=0) as f:
+            f.seek(at)
+            return f.read(count)
+    import msvcrt
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.restype, create.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    handle = create(path, 0x80000000, 7, None, 3, 0x80, None)       # others may write, rename and delete it
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    with os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb", buffering=0) as f:
+        f.seek(at)
+        return f.read(count)
 
 
 def _kill(p):

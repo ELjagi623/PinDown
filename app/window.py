@@ -140,6 +140,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         with open(os.path.join(HERE, "strings.json"), encoding="utf-8") as f:
             self._text = json.load(f)
         self._list = manager.Manager(self._settings, self._ended)
+        self._list.player.tell = self._player_says
         self._begin_extra()
         self._update = update.Updater(self._updated, lambda: self._settings["updates"] == "on")
         self._extension = _extension_version()
@@ -808,7 +809,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
                  update=self._update_state(), zoom=self._settings["zoom"], away=self._away,
-                 sending=self._sending_state(), steam=self._steam.state() if self._steam else None)
+                 sending=self._sending_state(), steam=self._steam.state() if self._steam else None, said=self._said)
         return s
 
     def set(self, key, value):
@@ -1002,6 +1003,20 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             _open(unpacked if unpacked and os.path.isdir(unpacked) else paths[0])
         except OSError:                     # no program for this type: show it instead
             self.show_file(id)
+
+    # ---- playing during the download
+
+    _said = None                        # the newest words about it: {n, key, values}
+
+    def _player_says(self, key, values):
+        self._said = {"n": (self._said or {"n": 0})["n"] + 1, "key": key, "values": values}
+
+    def play(self, id, file=0):
+        """Open a file that is still coming in the player, as soon as enough is there."""
+        return self._error_of(self._list.player.play, id, int(file))
+
+    def play_stop(self, id):
+        self._list.player.stop(id)
 
     def show_file(self, id):
         paths = self._paths(id)

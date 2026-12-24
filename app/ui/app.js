@@ -178,7 +178,7 @@ function describe(x) {
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [brief(l.retry), part];
   if (l.recorded != null) return [t("recording", { t: time(l.recorded, true) }), size(l.done), rate(l.pc)];
-  return [part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
+  return [l.play ? t("play_preparing") : "", part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
 function makeRow(x) {
@@ -394,6 +394,7 @@ async function poll() {
     if (s.test?.result) tested = s.test.result;
     if (s.test?.error) toast(problem(s.test.error));
   }
+  if (s.said && "said" in now && s.said.n !== now.said?.n) toast(problem(s.said), null, 7);
   const queues = JSON.stringify(now.queues) !== JSON.stringify(s.queues);
   now = s;
   if (queues && !s.tasks) drawList();
@@ -492,7 +493,7 @@ $(".list").onclick = (e) => { if (!putDown && e.target === $(".list") || !putDow
 /* ---------- menu ---------- */
 /* Each entry: its words, what it does, and perhaps {danger, text, value, more, on}. null: a line. */
 function openMenu(all, left, top, alignRight) {
-  const items = all.length > 1 ? forSeveral(all) : forOne(all[0]), waits = all.filter((x) => x.status !== "finished");
+  const items = all.length > 1 ? forSeveral(all) : forOne(all[0], left, top, alignRight), waits = all.filter((x) => x.status !== "finished");
   const at = items.reduce((n, it, i) => it && ["pause", "record_stop", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
   if (waits.length && waits.every((x) => x.status !== "running") && ids(tasks.slice(0, waits.length)).some((id) => !waits.some((x) => x.id === id))) more.push(["first", () => { bringIn(tasks[0].id); api.first(ids(waits)); }]);
   if (waits.length) {
@@ -515,9 +516,13 @@ function forSeveral(all) {
   items.push(null, [all.every((x) => x.status === "finished") ? "remove" : "remove_unfinished", () => takeOff(all)]);
   return items[0] ? items : items.slice(1);
 }
-function forOne(x) {
+function forOne(x, left, top, alignRight) {
   const finished = x.status === "finished", halted = stopped(x), items = [];
   if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
+  const plays = live[x.id]?.plays || [], play = (n) => act(api.play(x.id, n));
+  if (live[x.id]?.play) items.push(["play_stop", () => api.play_stop(x.id)]);
+  else if (plays.length === 1) items.push(["play", () => play(plays[0][0])]);
+  else if (plays.length) items.push(["play", () => showMenu(plays.map(([n, name]) => ["", () => play(n), { text: name.length > 60 ? "…" + name.slice(-58) : name }]), left, top, alignRight), { more: true }]);
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(halted ? ["resume", () => api.resume(x.id)] : [live[x.id]?.recorded != null ? "record_stop" : "pause", () => api.pause(x.id)]);

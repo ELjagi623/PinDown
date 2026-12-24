@@ -296,7 +296,8 @@ class _Segment:
         self.url, self.duration, self.lo, self.hi = url, duration, lo, hi
         self.key, self.map = key, map                   # key: (address, iv); map: the segment with the setup
         self.shift, self.optional = shift, optional     # seconds to take off; the site may not have it
-        self.track = self.n = 0
+        self.track = self.n = self.period = 0
+        self.begin = 0.0                                # when it is played, in seconds from the start of the video
         self.name, self.parts, self.job = "", [], None
         self.missing, self.bad, self.data, self.known = False, 0, None, False
 
@@ -328,10 +329,11 @@ class _Plan:
         """(track, number, segment) in the order in which they are played."""
         out, start = [], 0.0
         numbers = [0] * self.count
-        for p in self.periods:
+        for i, p in enumerate(self.periods):
             for track, (_, segments) in enumerate(p):
                 at = start
                 for s in segments:
+                    s.begin, s.period = at, i
                     out.append((at, track, numbers[track], s))
                     numbers[track] += 1
                     at += s.duration
@@ -1012,6 +1014,8 @@ class StreamDownload:
         self.turned_away, self.advice, self.next_id = {}, "alone", 0
         self.advisor = core.Advisor()
         self.cap = core.Limiter(core.limit)        # what this download alone may take per second
+        self.plan, self.ready, self.pieces, self.maps = None, False, [], []       # pieces: the segments of each track
+        self.aims, self.hold = [], None                 # what is played, see play.py; keeps the parts when they are still needed
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
@@ -1097,7 +1101,7 @@ class StreamDownload:
                 t.join(max(0, end - time.time()))
             if guard:
                 guard.close()
-            if self.stage == "finished":
+            if self.stage == "finished" and not (self.hold and self.aims and self.hold(self)):
                 _clear(self.work)
             core._keep_awake(False)
 
@@ -1153,6 +1157,8 @@ class StreamDownload:
             self.tracks[track].duration += s.duration
             self._plan_segment(s, f"{track}-{n:05d}", there)
         self.maps = list(maps.values())
+        self.pieces = [[s for track, _, s in all_ if track == i] for i in range(plan.count)]
+        self.ready = True
         self.limit_missing = max(1, len(all_) // 50)
 
     def _save(self):
@@ -1328,8 +1334,10 @@ class StreamDownload:
     def _take(self, device):
         """The next part, or at the end one that somebody else is slow with."""
         with self.lock:
-            part = None
-            if self.queue:
+            part = self._needed() if self.aims else None
+            if part:
+                pass
+            elif self.queue:
                 part = self.queue.popleft()
             elif self.active and not self.cap.holding():
                 usual = sorted(self.times)[len(self.times) // 2] if self.times else 5
@@ -1346,6 +1354,40 @@ class StreamDownload:
             part.tries[attempt] = 0
             self.active.add(part)
             return part, attempt
+
+    # ---- a video that is played meanwhile, see play.py
+
+    def plan_ready(self):
+        """Could a player follow the list of its parts? Not when a part is the whole film, and not when the number of tracks changes."""
+        plan = self.plan or self.remote.plan
+        return bool(plan) and not self.remote.live and plan.count <= 2 and all(
+            len(p) == plan.count and all(len(segments) > 1 and max(s.duration for s in segments) < 60 for _, segments in p) for p in plan.periods)
+
+    def piece(self, track, n):
+        """A segment by its number, "m": the setup of others. None if there is no such."""
+        found = {s.n: s for s in self.maps}.get(n) if track == "m" else self.pieces[track][n] if track < len(self.pieces) and n < len(self.pieces[track]) else None
+        return found if self.ready else None
+
+    def steer(self):
+        """Nothing to do: every part is short, and `_take` asks where the player is."""
+
+    def _needed(self):
+        """The part that a player needs next: still to fetch, or one that somebody is slow with. None: the usual order."""
+        places = [at for aim in self.aims for at in aim.now()]
+        if not places:
+            return None
+        usual, now = sorted(self.times)[len(self.times) // 2] if self.times else 5, time.time()
+        late = [p for p in self.active if len(p.tries) == 1 and now - p.began > max(2, 2.5 * usual)
+                and any(-p.segment.duration <= p.segment.begin - at <= 10 for at in places)]
+        if late and not self.cap.holding():
+            return min(late, key=lambda p: p.began)
+        far = lambda p: min((d for at in places if (d := p.segment.begin + p.segment.duration - at) > 0), default=None) if p.segment.duration else 0
+        best = min(((d, i) for i, p in enumerate(self.queue) if (d := far(p)) is not None), default=None)
+        if not best:
+            return None
+        part = self.queue[best[1]]
+        del self.queue[best[1]]
+        return part
 
     def _worker(self, device, number):
         while not self.halt.is_set():
