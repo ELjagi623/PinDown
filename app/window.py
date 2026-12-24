@@ -120,6 +120,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._ball_on = self._ball_off = False      # it is on the screen; the user does not want it for now
         self._ball_data, self._rest = {}, 0.0       # what it shows; when everything was paused
         self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
+        self._obeying, self._leave_after = 0, False     # orders from the command line
         self._perform = after.perform
         self._quiet = []                            # finished without a card
         self._locked_out = False                    # the network wants a login, and the user was told
@@ -418,6 +419,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
 
     def _finish_up(self):
         """Put the computer to sleep or shut it down, after a warning, if the user wanted that."""
+        self._leave_when_done()
         if self._then == "nothing" or self._busy() or self._leaving:
             if self._ending:
                 self._ending = None             # cancelled, or there is something new to download
@@ -493,7 +495,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if action == "ping":
             self._looking = time.time()
             running = [{k: r[k] for k in ("id", "title", "fraction", "speed", "left")} for r in self._list.running()]
-            return {"app": "PinDown", "extension": self._extension, "leave": self._settings["browser_leave"], "helpers": self._settings["helpers"], "note": self._why(), "running": running,
+            return {"app": "PinDown", "extension": self._extension, "helpers": self._settings["helpers"], "note": self._why(), "running": running,
                     "devices": [{"name": d["name"] or self._t("computer" if d["kind"] == "pc" else "phone"), "kind": d["kind"],
                                  "state": d["state"]} for d in self._devices()],
                     "speed": sum(r["speed"] for r in running), "take": False}
@@ -510,6 +512,14 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             return {"app": "PinDown", "taken": bool(id) and self._list.visit(id, visitor)}
         if action == "batch":
             return {"taken": self._take_batch(data)}
+        if action == "links":                   # links of a page: the user chooses among them here
+            links = [str(i.get("url")) for i in data.get("items") or () if isinstance(i, dict) and
+                     core.re.match(r"(https?|ftps?)://[^/\s]+|magnet:\?|ed2k://|thunder://", str(i.get("url") or ""), core.re.I)][:core.LINKS]
+            for link in links:
+                self._list.visitors[self._list.address(link)] = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+            if links:
+                self._open_new("\n".join(links))
+            return {"app": "PinDown", "take": bool(links)}
         if action == "grab":                    # the user wants to see what is on this website
             start = str(data.get("url") or "")
             self._list.visitors[self._list.address(start)] = core.Visitor(data.get("cookies") or (), "", str(data.get("agent") or ""))
@@ -526,6 +536,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
         size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
         visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+        if not data.get("chosen") and name.rpartition(".")[2].lower() in core.re.findall(r"[^\s,;.*]+", self._settings["browser_leave"].lower()):
+            return {"take": False}
         chosen = bool(data.get("chosen")) or media      # picked by hand: no need to ask
         began, found, ready = time.time(), {}, threading.Event()
 
@@ -559,8 +571,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if sub and (getattr(files[0], "torrent", "") or getattr(files[0], "release", False) or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
             self._open_new(found["link"])
             return {"take": True}
-        if self._settings["browser_dialog"] == "on" and not media and not data.get("chosen") is True:
-            self._open_new(found["link"])       # the name from the browser is kept with what was found
+        if self._settings["browser_dialog"] == "on" and not media:
+            self._open_new(found["link"], {"name": files[0].path if len(files) == 1 and not sub else "", "folder": ""})
             return {"take": True}
         old = self._list.continues(files)
         try:

@@ -821,7 +821,12 @@ const startTime = () => $("#start").value === "later" ? $("#start-time").value :
 $("#start").onchange = () => { const later = $("#start").value === "later"; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
 $("#open-torrent").onclick = async () => { const p = await api.pick_torrents(); if (p) useLink(p); };
 $("#paste").onclick = async () => { useLink(some((await api.paste()).split("\n")).join("\n")); $("#link").focus(); };
-$("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
+$("#quality").onchange = () => {
+  const name = $("#name"), sound = $("#quality").value === "audio";
+  name.value = name.value.replace(/\.(mp4|m4a)$/i, sound ? ".m4a" : ".mp4");
+  drawQuality();
+};
+const drawQuality = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
 $("#new-change").onclick = async () => { const p = await api.pick_folder($("#new-folder").textContent); if (p) { folder = p; $("#new-folder").textContent = p; } };
 $("#link-form").onsubmit = (e) => { e.preventDefault(); $("#take").click(); };

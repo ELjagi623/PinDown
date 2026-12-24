@@ -44,7 +44,10 @@ function rules() { return chrome.storage.local.get(RULES); }
 function bare(host) { return host.toLowerCase().replace(/^www\./, ""); }
 function site(url) { try { return bare(new URL(url).hostname); } catch { return ""; } }
 /** A listed site includes the sites below it: example.com also means files.example.com. */
-function covers(list, host) { return !!host && list.map(bare).some((h) => host === h || host.endsWith("." + h)); }
+function covers(list, host) {
+  return !!host && list.map(bare).some((h) => h.includes("*") ? new RegExp("^" + h.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$").test(host)
+    : host === h || host.endsWith("." + h));
+}
 /** hosts: the page, and where the file lies. */
 function allowed(r, hosts) {
   return r.on && (r.mode === "only" ? hosts.some((h) => covers(r.only, h)) : !hosts.some((h) => covers(r.skip, h)));

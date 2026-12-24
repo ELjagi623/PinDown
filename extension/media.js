@@ -14,6 +14,7 @@
 
   const files = new Map();          // address -> {url, size, type, time}
   const streams = new Map();        // address -> {url, kind, time, info}
+  const tracks = new Map();         // the same for picture and sound that come as two files; and which of them it is
   const locked = new WeakSet();     // players with protected media
   const inside = new Set();         // players inside web components, which the page does not list
   const videos = document.getElementsByTagName("video"), audios = document.getElementsByTagName("audio");
@@ -26,8 +27,11 @@
   function note({ url, kind, size, type }) {
     url = plain(url);
     if (kind === "file") files.set(url, { url, size: size || files.get(url)?.size || 0, type, time: Date.now() });
-    else if (!streams.has(url)) streams.set(url, { url, kind, time: Date.now() });
-    for (const m of [files, streams]) if (m.size > 80) m.delete(m.keys().next().value);
+    else if (kind === "track") {                          // one file has many addresses, on several servers
+      const key = new URL(url).pathname;
+      tracks.set(key, { ...tracks.get(key), url, size, time: Date.now() });
+    } else if (!streams.has(url)) streams.set(url, { url, kind, time: Date.now() });
+    for (const m of [files, streams, tracks]) if (m.size > 80) m.delete(m.keys().next().value);
     recount();
   }
 
@@ -65,7 +69,7 @@
         r.options.push({ url, apart: !!sound[a.AUDIO], group: a.AUDIO, rate: +(a["AVERAGE-BANDWIDTH"] || a.BANDWIDTH) || 0, height: +/x(\d+)/i.exec(a.RESOLUTION || "")?.[1] || 0 });
       }
     });
-    r.master = r.options.length > 0;
+    r.master = r.options.length > 0; r.sound = Object.keys(sound).length > 0;
     // Sound in a list of its own is only complete together with the main list.
     for (const o of r.options) if (o.apart || sound[o.group]) o.url = base;
     r.live = !r.master && !/#EXT-X-ENDLIST|#EXT-X-PLAYLIST-TYPE:\s*VOD/.test(text);
@@ -83,7 +87,7 @@
         if (height) options.push({ url: base, height, rate: +tag(one, "bandwidth") || 0 });
       }
     }
-    return { parts: [], options, master: options.length > 0, locked: /<(\w+:)?ContentProtection\b/.test(text), live: tag(mpd, "type") === "dynamic",
+    return { parts: [], options, master: options.length > 0, sound: /<AdaptationSet\b[^>]*="audio["/]/.test(text) || /<Representation\b[^>]*="audio\//.test(text), locked: /<(\w+:)?ContentProtection\b/.test(text), live: tag(mpd, "type") === "dynamic",
       seconds: (+time[1] || 0) * 86400 + (+time[2] || 0) * 3600 + (+time[3] || 0) * 60 + (+time[4] || 0) };
   }
 
@@ -107,6 +111,26 @@
     })();
   }
 
+  /** "video", "audio", "locked" or "": says the head of the file. */
+  function headOf(track) {
+    return track.is ??= (async () => {
+      try {
+        const r = await fetch(track.url, { headers: { Range: "bytes=0-16383" }, signal: AbortSignal.timeout(8000) });
+        const s = r.status === 206 ? new TextDecoder("latin1").decode(await r.arrayBuffer()) : "";
+        return !s.includes("moov") ? "" : /pssh|encv|enca/.test(s) ? "locked" : s.includes("vide") ? s.includes("soun") ? "both" : "video" : s.includes("soun") ? "audio" : "";
+      } catch { return ""; }
+    })();
+  }
+  /** Picture and sound that this player reads from two files, as one address that PinDown understands. */
+  async function pair(el) {
+    const all = [...tracks.values()].filter((x) => x.time > since - 3000).sort((a, b) => b.time - a.time).slice(0, 12), kinds = await Promise.all(all.map(headOf));
+    if (kinds.includes("locked")) { locked.add(el); return null; }
+    const last = (k) => all[kinds.indexOf(k)], video = last("video"), audio = last("audio"), both = last("both");
+    if (!video || !audio) return both ? { url: both.url, height: 0, size: both.size, ext: ".mp4" } : null;
+    const length = isFinite(el.duration) ? "&length=" + el.duration.toFixed(1) : "";
+    return { url: `${video.url}#sound=${encodeURIComponent(audio.url)}${length}`, main: video.url, height: el.videoHeight, size: video.size + audio.size, ext: ".mp4" };
+  }
+
   // ---- what a player offers
 
   const isAudio = (el) => el.localName === "audio" || !el.videoWidth && el.readyState > 0;
@@ -122,8 +146,9 @@
     return m ? m[0].toLowerCase() : /webm/.test(type) ? ".webm" : /mpeg/.test(type) ? ".mp3" : /ogg/.test(type) ? ".ogg" : audio ? type.includes("mp4") ? ".m4a" : ".mp3" : ".mp4";
   };
 
-  const fromStream = (s, r) => (r.options.length ? r.options : [{ url: s.url, rate: 0, height: 0 }]).map((o) => (
-    { url: o.url, main: s.url, height: o.height, size: o.rate * r.seconds / 8, ext: ".mp4", stream: true }));
+  const fromStream = (s, r) => !r.live && r.sound && r.options.some((o) => o.height) ? [...options(s, r), { ...options(s, r)[0], url: s.url, height: -1, size: 0 }] : options(s, r);
+  const options = (s, r) => (r.options.length ? r.options : [{ url: s.url, rate: 0, height: 0 }]).map((o) => (
+    { url: o.url, main: s.url, height: o.height, size: o.rate * r.seconds / 8, ext: ".mp4", stream: true, live: r.live }));
 
   /** Usable playlists, without those that belong to another one. protectedToo: one of them is protected. */
   async function lists(from) {
@@ -131,7 +156,7 @@
     for (const s of from) { const r = await look(s); if (r) all.push({ s, r }); }
     const parts = new Set(all.flatMap(({ r }) => r.parts));
     const mains = all.filter(({ s }) => !parts.has(s.url));
-    return { good: mains.filter(({ r }) => !r.locked && !r.live && !(r.seconds && r.seconds < 10)), protectedToo: mains.some(({ r }) => r.locked) };
+    return { good: mains.filter(({ s, r }) => !r.locked && !(r.live && s.kind === "dash") && (r.live || !(r.seconds && r.seconds < 10))), protectedToo: mains.some(({ r }) => r.locked) };
   }
   const recent = (map) => { const all = [...map.values()], now = all.filter((x) => x.time > since - 3000); return now.length ? now : all; };
 
@@ -159,10 +184,13 @@
     // The player is fed by a script. Find the playlist it reads.
     let { good, protectedToo } = await lists(recent(streams));
     if (good.length > 1 || protectedToo) {
-      const same = good.filter(({ r }) => r.seconds && Math.abs(r.seconds - el.duration) < 2.5);
+      const same = good.filter(({ r }) => r.live ? !isFinite(el.duration) : r.seconds && Math.abs(r.seconds - el.duration) < 2.5);
       if (same.length || protectedToo) good = same;
     }
     if (good.length) { const { s, r } = good[good.length - 1]; return fromStream(s, r); }
+    const two = !protectedToo && !streams.size && await pair(el);
+    if (two) return small(audio, two.size, el.duration) ? null : [two];
+    if (locked.has(el)) return null;
     const file = !protectedToo && recent(files).filter((f) => !small(audio, f.size) && !players().some((p) => plain(p.currentSrc) === f.url)).pop();
     return file && !streams.size ? [{ url: file.url, height: 0, size: file.size, ext: extension(file.url, file.type, audio) }] : null;
   }
@@ -199,7 +227,7 @@
       if (el.mediaKeys || locked.has(el)) covered = true;
       if (/^https?:/i.test(el.currentSrc)) used.add(plain(el.currentSrc));
       const o = await offers(el);
-      if (o) add(o[0], el);
+      if (o) add(o[0].url.includes("#sound=") ? { ...o[0], main: o[0].url } : o[0], el);
     }
     if (!covered && !ad()) {
       // Players that are not part of the page, like most music players.
@@ -292,7 +320,7 @@
   }
 
   function idle() {
-    const get = make("button", "get", draw(ARROW, ""), make("span", "", t("button"))), shut = make("button", "shut", draw(CROSS, ""));
+    const get = make("button", "get", draw(ARROW, ""), make("span", "", t(offered[0].live ? "button_live" : "button"))), shut = make("button", "shut", draw(CROSS, ""));
     shut.title = t("button_close", here);
     get.onclick = (e) => e.isTrusted && press();
     shut.onclick = (e) => e.isTrusted && close();
@@ -309,7 +337,7 @@
     if (offered.length === 1) return get(offered[0]);
     if (box.all.querySelector(".menu")) return box.all.querySelector(".menu").remove();
     box.all.append(make("div", "menu", ...offered.map((o) => {
-      const b = make("button", "", make("span", "", o.height + "p"), make("small", "", o.size ? (o.stream ? "≈ " : "") + megabytes(o.size) : ""));
+      const b = make("button", "", make("span", "", o.height < 0 ? t("sound_only") : o.height + "p"), make("small", "", o.size ? (o.stream ? "≈ " : "") + megabytes(o.size) : ""));
       b.onclick = (e) => e.isTrusted && get(o);
       return b;
     })));
@@ -439,7 +467,10 @@
   });
 
   /** Magnet links belong to PinDown too. If it is closed or this site is left out, the browser goes on as always. */
+  let insert = false;
+  const held = (e) => { if (e.key === "Insert") insert = e.type === "keydown"; };
   function clicked(e) {
+    if (e.isTrusted && !e.button && insert && alive()) say({ do: "leave", force: true });      // PinDown is to download this one in any case
     if (e.isTrusted && !e.button && e.altKey && alive()) say({ do: "leave" });      // the browser is to download this one
     const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
     if (!e.isTrusted || e.button || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || !/^magnet:/i.test(link?.href) || !alive()) return;
@@ -447,6 +478,8 @@
     say({ do: "magnet", url: link.href }).then((r) => { if (!r?.take) location.href = link.href; });
   }
   document.addEventListener("click", clicked, true);
+  for (const n of ["keydown", "keyup"]) document.addEventListener(n, held, true);
+  addEventListener("blur", () => { insert = false; });
 
   /** The extension was removed or replaced. */
   function stop() {

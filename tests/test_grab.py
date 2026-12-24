@@ -53,8 +53,9 @@ class Web(T.Site):
             return self.reply(200, b"p{}", Content_Type="text/css")
         if re.search(r"\.(pdf|zip|docx|png|jpg|css)$", path):
             size = 500 if path.endswith("exam.docx") else 3000
-            m = re.match(r"bytes=0-0$", self.headers.get("Range") or "")
-            return self.reply(206, b"x", Content_Range=f"bytes 0-0/{size}") if m else self.reply(200, b"x" * size)
+            m = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range") or "")
+            lo, hi = (int(m[1]), min(int(m[2] or size), size - 1)) if m else (0, size - 1)
+            return self.reply(206 if m else 200, b"x" * (hi - lo + 1), **({"Content_Range": f"bytes {lo}-{hi}/{size}"} if m else {}))
         self.reply(404)
 
 

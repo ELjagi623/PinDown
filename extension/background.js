@@ -70,15 +70,16 @@ async function visit() {
 async function offer(item) {
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId) return false;
-  const { leave } = await chrome.storage.session.get("leave");
+  const { leave, force } = await chrome.storage.session.get(["leave", "force"]), wanted = Date.now() - force < 10000;
   if (Date.now() - leave < 10000) {                    // clicked with Alt: this one stays with the browser
     await chrome.storage.session.remove("leave");
     return false;
   }
   const name = (item.filename || "").split(/[\\/]/).pop();
   const r = await rules(), size = Math.max(item.fileSize, item.totalBytes, 0);
-  if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6 && !/\.torrent$/i.test(name))) return false;
-  const answer = await send(item.url, { finalUrl: item.finalUrl, name, size, referrer: item.referrer });
+  if (wanted) await chrome.storage.session.remove("force");        // clicked with Insert: PinDown takes it, whatever the rules say
+  else if (!allowed(r, [site(item.referrer || item.url), site(url)]) || (size && size < r.small * 1e6 && !/\.torrent$/i.test(name))) return false;
+  const answer = await send(item.url, { finalUrl: item.finalUrl, name, size, referrer: item.referrer, ...(wanted && { chosen: true }) });
   return !!answer?.take;
 }
 
@@ -97,6 +98,9 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: "link", title: chrome.i18n.getMessage("menu"), contexts: ["link", "image", "video", "audio"] });
+  chrome.contextMenus.create({ id: "chosen", title: chrome.i18n.getMessage("menu_chosen"), contexts: ["selection"] });
+  chrome.contextMenus.create({ id: "all", title: chrome.i18n.getMessage("menu_all"), contexts: ["page"] });
+  chrome.contextMenus.create({ id: "grab", title: chrome.i18n.getMessage("menu_grab"), contexts: ["page"] });
   ask("ping", {}, 3);
   const { skip } = await rules();
   if (skip.length) chrome.storage.local.set({ skip: [...new Set(skip.map(bare))] });
@@ -120,13 +124,42 @@ chrome.alarms.create("renew", { delayInMinutes: 1, periodInMinutes: 30 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); if (a.name === "wanted") visit(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const url = info.linkUrl || info.srcUrl;
-  if (!/^(https?|magnet):/i.test(url)) return;
-  const answer = await send(url, { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
+  const url = info.linkUrl || info.srcUrl, page = info.frameUrl || info.pageUrl || tab?.url || "";
+  let answer;
+  if (info.menuItemId === "grab") {
+    if (!/^https?:/i.test(page)) return;
+    answer = await ask("grab", { url: page, agent: navigator.userAgent, cookies: await cookiesFor([page], await storeOf(tab)) });
+  } else if (info.menuItemId !== "link") {
+    const urls = await linksIn(tab, info.menuItemId === "chosen", info.frameId || 0);
+    if (!urls.length) return;
+    answer = await ask("links", { items: urls.map((u) => ({ url: u })), referrer: page, agent: navigator.userAgent, cookies: await cookiesFor(new Set(urls.slice(0, 50)), await storeOf(tab)) });
+  } else {
+    if (!/^(https?|magnet):/i.test(url)) return;
+    answer = await send(url, { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
+  }
   if (answer || !tab) return;
   chrome.action.setBadgeText({ text: "!", tabId: tab.id });           // PinDown is not open
   setTimeout(() => badge(tab.id), 5000);
 });
+
+/** The links in the selection, or all of the page. PinDown shows them with their sizes, and the user chooses there. */
+async function linksIn(tab, chosen, frame) {
+  const r = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frame] }, args: [chosen], func: (chosen) => {
+    const some = getSelection(), found = new Set();
+    for (const a of document.links) {
+      if (!/^(https?|magnet|ed2k|thunder):/i.test(a.href) || chosen && !(some.rangeCount && some.containsNode(a, true))) continue;
+      const url = a.href.split("#")[0];
+      if (url !== location.href.split("#")[0]) found.add(/^http/i.test(url) ? url : a.href);
+    }
+    // Addresses that are only written there count as well.
+    if (chosen) for (const m of String(some).matchAll(/(?:https?|ftp):\/\/[^\s"'<>，。；、]+|magnet:\?[^\s"'<>]+/gi)) found.add(m[0].replace(/[.,;)]+$/, ""));
+    return [...found];
+  } }).catch(() => []);
+  const urls = (r[0]?.result || []).filter((u) => !YOUTUBE.test(site(u)));
+  // Of a whole page only what looks like a file: the menus of a site are links too.
+  const page = /(\/|\.(html?|php|aspx?|jsp|do|cgi))$/i, file = (u) => { try { const p = new URL(u); return !/^http/.test(p.protocol) || /\.[a-z0-9]{1,8}$/i.test(p.pathname) && !page.test(p.pathname) || /\/download\b/i.test(p.pathname); } catch { return false; } };
+  return (chosen ? urls : urls.filter(file)).slice(0, 500);
+}
 
 // ---- video and audio on pages: tell the page what its players load; media.js there does the rest
 
@@ -146,6 +179,12 @@ chrome.webRequest.onResponseStarted.addListener((d) => {
   const kind = /mpegurl/.test(type) || /\.m3u8$/i.test(u.pathname) ? "hls"
     : /dash\+xml/.test(type) || /\.mpd$/i.test(u.pathname) ? "dash" : "file";
   const size = Number(/\/(\d+)$/.exec(header(d, "content-range"))?.[1] || (d.statusCode === 200 && header(d, "content-length")) || 0);
+  // Some players load picture and sound as two whole files, piece by piece, by a script.
+  const pieces = d.statusCode === 206 && d.type !== "media" && size > 2e5 && (/^(video|audio)\/mp4/.test(type) || /\.(m4s|mp4|m4a|m4v)$/i.test(u.pathname));
+  if (pieces) {
+    chrome.tabs.sendMessage(d.tabId, { media: { url: d.url, kind: "track", size, type } }, d.documentId ? { documentId: d.documentId } : { frameId: d.frameId }).catch(() => {});
+    return;
+  }
   if (kind === "file") {
     if (/mp2t|iso\.segment/.test(type) || /\.(ts|m4s|m4f|cmf[vat]|aac)$/i.test(u.pathname)) return;      // pieces of a stream
     // Players that load by script load pieces, except for whole, large files.
@@ -240,7 +279,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       return now;
     });
   } else if (m.do === "leave" && tab) {
-    chrome.storage.session.set({ leave: Date.now() });
+    chrome.storage.session.set({ [m.force ? "force" : "leave"]: Date.now() });
   } else if (m.do === "magnet" && tab && /^magnet:/i.test(m.url)) {
     return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 15) : null));
   } else if (m.do === "font") {

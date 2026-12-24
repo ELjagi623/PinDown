@@ -152,6 +152,27 @@ class LiveTests(unittest.TestCase):
         for bad in ("#sound=ftp%3A%2F%2Fx", "#sound=" + S.BASE):
             self.assertFalse(stream.is_stream(S.BASE + "x" + bad))
 
+    def test_only_the_sound(self):
+        S.Site.files["hls/a.m3u8"] = S.playlist([f"/dash/chunk-stream1-0000{n}.m4s" for n in range(1, 8)], '#EXT-X-MAP:URI="/dash/init-stream1.m4s"\n')
+        S.Site.files["hls/v.m3u8"] = S.playlist([f"/dash/chunk-stream0-0000{n}.m4s" for n in range(1, 7)], '#EXT-X-MAP:URI="/dash/init-stream0.m4s"\n')
+        S.Site.files["hls/m.m3u8"] = (b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",DEFAULT=YES,URI="a.m3u8"\n'
+                                      b'#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=320x180,CODECS="avc1.64000c,mp4a.40.2",AUDIO="a"\nv.m3u8\n')
+        for path in ("hls/m.m3u8", "dash/m.mpd"):
+            _, files = stream.look_up(S.BASE + path, None, "Talk")
+            self.assertEqual((files[0].qualities[-1]["key"], files[0].path), ("audio", "Talk.mp4"))
+            files[0].choose("audio")
+            link = files[0].link_for("audio")
+            self.assertEqual(files[0].path, "Talk.m4a")
+            again = stream.look_up(link, None, "Talk")[1]
+            self.assertEqual((again[0].path, again[0].quality), ("Talk.m4a", "audio"))
+            job = stream.StreamDownload(again, self.dir)
+            job.start()
+            job.thread.join(20)
+            self.assertEqual((job.stage, job.error), ("finished", None))
+            self.assertEqual(list(S.read_mp4(job.entries[0].target)["tracks"]), ["soun"])
+            self.assertEqual(S.decoded(job.entries[0].target), "")
+            os.remove(job.entries[0].target)
+
 
 if __name__ == "__main__":
     unittest.main()

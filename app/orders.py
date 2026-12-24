@@ -3,7 +3,7 @@
     PinDown.exe /d URL [/p folder] [/f name] [/n] [/a] [/q]      /s starts the queues
 
 They are handed to the window that is open, as small files; without one, it is opened. /n asks nothing, /a only puts the
-download on the list, /q ends PinDown once everything is done."""
+download on the list, /q ends PinDown once everything is done, unless its window is open."""
 import json
 import os
 import re

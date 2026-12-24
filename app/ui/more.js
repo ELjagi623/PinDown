@@ -358,7 +358,11 @@ function useProject(p) {
   drawGrabOptions();
 }
 function drawGrabOptions() {
-  const redraw = (key) => { if (["filter", "copy"].includes(key)) drawGrabOptions(); drawGrab(); };
+  const redraw = (key) => {
+    if (key === "copy" && !walk.on) clearWalk();          // the pages themselves are only kept when that was wanted before
+    if (["filter", "copy"].includes(key)) drawGrabOptions();
+    drawGrab();
+  };
   $("#grab-options").replaceChildren(...fieldLines(GRAB(), walk.project, redraw));
   $("#grab-more-options").replaceChildren(...fieldLines(GRAB_MORE(), walk.project, redraw));
   $("#grab-to").replaceChildren(...fieldLines(GRAB_TO(), walk.project, redraw));

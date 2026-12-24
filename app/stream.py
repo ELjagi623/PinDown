@@ -374,6 +374,7 @@ class _Choice:
         self.audio = next((f for f in first if f[:4] in ("mp4a", "ac-3", "ec-3", "opus", "flac")), "")
         self.only_sound = bool(self.audio and not self.video and not height)
         self.others = []                                # the same at another address
+        self.alone, self.group = False, None            # the sound of a video, which has pictures as well
 
     @property
     def lines(self):
@@ -398,6 +399,12 @@ class _Choice:
                 self.audio not in ("ac-3", "ec-3"), self.bandwidth)
 
 
+def _sound_alone(group=None, bandwidth=0):
+    c = _Choice(0, 0, 0, bandwidth, "mp4a", None)
+    c.alone, c.group = True, group
+    return c
+
+
 def _sort(choices):
     """The best one of every size, the largest first, sound alone last."""
     best = {}
@@ -418,6 +425,7 @@ def _attributes(text):
 
 class _Hls:
     live = False
+
     def __init__(self, web, url, text):
         self.web, self.url, self.text, self.names = web, url, text, {}
         self.sounds, self.languages, self.direct = {}, [], None
@@ -442,6 +450,8 @@ class _Hls:
                 raise UserError("stream_unsupported")
             self.direct = self._media(url, text)        # not a choice of qualities but one of them
             choices = [_Choice(0, 0, 0, 0, "", None)]
+        if any(a.get("URI") for g in self.sounds.values() for a in g) and not any(c.only_sound for c in choices):
+            choices.append(_sound_alone(next(c.group for c in choices if c.group in self.sounds) if any(c.group in self.sounds for c in choices) else ""))
         self.choices = _sort(choices)
         if not self.languages or len(self.languages) == 1:
             self.languages = []
@@ -475,6 +485,8 @@ class _Hls:
 
     def sound(self, choice, language):
         group = self.sounds.get(choice.group) or []
+        if choice.alone:
+            group = [a for a in group if a.get("URI")] or [a for g in self.sounds.values() for a in g if a.get("URI")]
         ranked = sorted(group, key=lambda a: (a.get("NAME") == language, a.get("DEFAULT") == "YES", a.get("AUTOSELECT") == "YES"),
                         reverse=True)
         return ranked[0] if ranked else None
@@ -483,9 +495,12 @@ class _Hls:
         if self.direct:
             media, self.direct = self.direct, None
             return _Plan([[(("video", "audio"), p)] for p in media])
-        if choice.load is None and not hasattr(choice, "url"):          # asked again: the addresses may have changed
+        if choice.load is None and not hasattr(choice, "url") and not choice.alone:          # asked again: the addresses may have changed
             url, data = self.web.read(self.url)
             return _Plan([[(("video", "audio"), p)] for p in self._media(url, data.decode("utf-8", "replace"))])
+        if choice.alone:
+            sound = self.sound(choice, language)
+            return _Plan([[(("audio",), p)] for p in self._fetch(urllib.parse.urljoin(self.url, sound["URI"]))])
         problem = None
         for c in (choice, *choice.others):
             try:
@@ -642,6 +657,8 @@ class _Dash:
             c = _Choice(r["width"], r["height"], r["fps"], r["bandwidth"] + (sound["bandwidth"] if sound else 0),
                         r["codecs"] or ("" if main["video"] else "mp4a"), None)
             choices.append(c)
+        if main["video"] and main["audio"]:
+            choices.append(_sound_alone(bandwidth=self._sound(main, None)["bandwidth"]))
         self.choices = _sort(choices)
         names = list(dict.fromkeys(r["language"] for r in main["audio"] if r["language"]))
         self.languages = names if len(names) > 1 else []
@@ -685,7 +702,7 @@ class _Dash:
         periods, main = [], None
         for p in self.periods:
             tracks = []
-            if p["video"]:
+            if p["video"] and not choice.alone:
                 like = lambda r: _Choice(r["width"], r["height"], r["fps"], r["bandwidth"], r["codecs"], None)
                 r = max(p["video"], key=lambda r: ((c := like(r)).video == choice.video, -abs(c.height - choice.height),
                                                    -abs(c.fps - choice.fps), c.bandwidth))
@@ -838,6 +855,7 @@ class RemoteStream:
                 self.load(choice, language)
             finally:
                 self.web.rest()
+        self.path = os.path.splitext(self.path)[0] + (".m4a" if self.choice.only_sound else ".mp4")
         self.chosen = True
 
     def load(self, choice, language=None):
@@ -926,7 +944,7 @@ def look_up(url, visitor=None, name=None):
         if not remote.plan:
             raise problem
         remote.chosen = bool(wanted)
-        only_sound = all(c.only_sound for c in source.choices)
+        only_sound = remote.choice.only_sound
         remote.path = _name(final if _DULL.match(page.rpartition("/")[2]) else page, name) + (".m4a" if only_sound else ".mp4")
         return "", [remote]
     except _Stopped:

@@ -348,11 +348,25 @@ class Extra:
 
     def _orders(self):
         for order in orders.take():
-            threading.Thread(target=self._obey, args=(order,), daemon=True).start()
+            self._obeying += 1
+            threading.Thread(target=self._obey_and_count, args=(order,), daemon=True).start()
+
+    def _obey_and_count(self, order):
+        try:
+            self._obey(order)
+        finally:
+            if order.get("quit"):
+                self._leave_after = True
+            self._obeying -= 1
+
+    def _leave_when_done(self):
+        """After /q: end PinDown without a question, but never while its window is in use."""
+        if self._leave_after and not self._obeying and not self._busy() and not self._leaving:
+            self._leave_after = False
+            if self._away:
+                threading.Thread(target=self.quit, daemon=True).start()
 
     def _obey(self, order):
-        if order.get("quit"):
-            self._then, self._came_to_end = "quit", bool(order.get("link"))
         if order.get("start"):
             for q in list(self._list.queues.all):
                 self._list.queue_start(q["id"])

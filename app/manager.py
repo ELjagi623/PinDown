@@ -248,6 +248,9 @@ class Manager:
     def choose_height(self, link, height):
         """Take the quality of a video that is this many lines high, or comes next to it. Returns the link for it."""
         f = self.found[link][1][0]
+        if height < 0 and getattr(f, "stream", False):
+            sound = next((c for c in f.source.choices if c.only_sound), None)
+            return self.choose(link, sound.label) if sound else link
         if not height or not getattr(f, "stream", False):
             return link
         pictures = [c for c in f.source.choices if c.height]
