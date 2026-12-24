@@ -30,3 +30,8 @@
 #grab > .row, #editor > .row { position: sticky; bottom: -22px; margin: -6px -22px -22px; padding: 6px 22px 22px; background: linear-gradient(transparent, var(--card) 6px); }
 #open-more { margin-right: -4px; }
 #open-send { margin-right: -4px; }
+#trackers { max-width: 560px; }
+#trackers-rest { display: grid; gap: 8px; }
+#trackers-rest[hidden] { display: none; }
+#trackers-list { width: 100%; min-height: 120px; max-height: 40vh; padding: 10px 12px; border: 0; border-radius: 11px; background: var(--fill); resize: none; font-size: 13px; line-height: 1.6; user-select: text; -webkit-user-select: text; }
+#trackers-rest > small { padding: 0 2px; }

@@ -134,8 +134,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (!urls.length) return;
     answer = await ask("links", { items: urls.map((u) => ({ url: u })), referrer: page, agent: navigator.userAgent, cookies: await cookiesFor(new Set(urls.slice(0, 50)), await storeOf(tab)) });
   } else {
-    if (!/^(https?|magnet):/i.test(url)) return;
-    answer = await send(url, { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
+    if (!/^(https?|magnet|thunder|flashget|qqdl):/i.test(url)) return;
+    answer = await send(unwrap(url), { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
   }
   if (answer || !tab) return;
   chrome.action.setBadgeText({ text: "!", tabId: tab.id });           // PinDown is not open
@@ -147,18 +147,18 @@ async function linksIn(tab, chosen, frame) {
   const r = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frame] }, args: [chosen], func: (chosen) => {
     const some = getSelection(), found = new Set();
     for (const a of document.links) {
-      if (!/^(https?|magnet|ed2k|thunder):/i.test(a.href) || chosen && !(some.rangeCount && some.containsNode(a, true))) continue;
+      if (!/^(https?|magnet|ed2k|thunder|flashget|qqdl):/i.test(a.href) || chosen && !(some.rangeCount && some.containsNode(a, true))) continue;
       const url = a.href.split("#")[0];
       if (url !== location.href.split("#")[0]) found.add(/^http/i.test(url) ? url : a.href);
     }
     // Addresses that are only written there count as well.
-    if (chosen) for (const m of String(some).matchAll(/(?:https?|ftp):\/\/[^\s"'<>，。；、]+|magnet:\?[^\s"'<>]+/gi)) found.add(m[0].replace(/[.,;)]+$/, ""));
+    if (chosen) for (const m of String(some).matchAll(/(?:https?|ftp):\/\/[^\s"'<>，。；、]+|magnet:\?[^\s"'<>]+|(?:thunder|flashget|qqdl):\/\/[\w+/=%&-]+/gi)) found.add(m[0].replace(/[.,;)]+$/, ""));
     return [...found];
   } }).catch(() => []);
-  const urls = (r[0]?.result || []).filter((u) => !YOUTUBE.test(site(u)));
+  const urls = (r[0]?.result || []).filter((u) => !YOUTUBE.test(site(unwrap(u))));
   // Of a whole page only what looks like a file: the menus of a site are links too.
   const page = /(\/|\.(html?|php|aspx?|jsp|do|cgi))$/i, file = (u) => { try { const p = new URL(u); return !/^http/.test(p.protocol) || /\.[a-z0-9]{1,8}$/i.test(p.pathname) && !page.test(p.pathname) || /\/download\b/i.test(p.pathname); } catch { return false; } };
-  return (chosen ? urls : urls.filter(file)).slice(0, 500);
+  return [...new Set((chosen ? urls : urls.filter(file)).map(unwrap))].slice(0, 500);
 }
 
 // ---- video and audio on pages: tell the page what its players load; media.js there does the rest
@@ -280,8 +280,11 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     });
   } else if (m.do === "leave" && tab) {
     chrome.storage.session.set({ [m.force ? "force" : "leave"]: Date.now() });
-  } else if (m.do === "magnet" && tab && /^magnet:/i.test(m.url)) {
-    return answer(rules().then((r) => allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? ask("download", { url: m.url }, 15) : null));
+  } else if (m.do === "magnet" && tab) {
+    const url = unwrap(m.url);                         // what nobody can read, and ed2k, stays with the browser
+    if (!/^(magnet:|https?:|ftps?:)/i.test(url)) return;
+    return answer(rules().then((r) => !allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? null
+      : /^magnet:/i.test(url) ? ask("download", { url }, 15) : send(url, { referrer: sender.url || "", chosen: true }, tab)));
   } else if (m.do === "font") {
     return answer(fetch("fonts/Inter.woff2").then((r) => r.arrayBuffer()).then((b) => {
       let s = "";

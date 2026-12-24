@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, kinds, net, queues
+from . import after, core, ftp, kinds, net, play, queues
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -138,6 +138,7 @@ class Manager:
         self.alone = {}                 # task id -> (when, Worth.alone)
         self.guest = lambda: {}         # {device: bytes per second} of Steam, which shares the network and the limit; see steam.py
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
+        self.player = play.Player(self)
         kinds.usual = kinds.Kinds(os.path.join(core.HOME, "types.json"))
         self.queues = queues.Queues(os.path.join(core.HOME, "queues.json"))
         self.on_queue = self.on_start = lambda queue: None      # a queue has done its work, or begins with it
@@ -199,7 +200,7 @@ class Manager:
     def look_up(self, link, visitor=None, name=None, media=False):
         """Find out what is behind a link. Raises UserError. `media`: it comes from a video on a page, which often
         is a list of many small parts that `stream` puts together."""
-        given, streams = link, _streams()
+        given, link, streams = link, core.links.unwrap(link), _streams()
         if visitor:
             self.visitors[self.address(link)] = visitor
         visitor = core.introduced(link, visitor or self.visitors.get(self.address(link)))
@@ -232,7 +233,7 @@ class Manager:
 
     def address(self, link):
         """How this link is remembered."""
-        return self.addresses.get(link) or core.links.hidden(link)
+        return self.addresses.get(link) or core.links.hidden(core.links.unwrap(link))
 
     def choose(self, link, quality=None, language=None):
         """Take another quality or sound of a video. Asks the site. Returns the link that stands for this choice."""
@@ -660,6 +661,7 @@ class Manager:
         """Stop everything, remember it, and carry on at the next start."""
         self.over.set()
         self.thread.join(3)
+        self.player.close()
         with self.lock:
             runs = list(self.jobs.items())
         for _, run in runs:
@@ -690,6 +692,7 @@ class Manager:
                     live[t["id"]] = {"connections": len(getattr(run.job, "procs", ()) or getattr(run.job, "active", ())), "stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
+                                     "plays": run.playable()[:100], "play": self.player.state(t["id"]),
                                      "devices": dict(run.meter.devices), "brought": t["devices"],
                                      "recorded": run.snap.get("recorded") if run.snap else None,
                                      "peers": run.snap.get("peers") if run.snap else None}
@@ -1072,7 +1075,7 @@ class _Running:
         self.worth, self.saved = Worth(self.known), task["saved"]
         self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
         self.began, self.ended_at = time.time(), None
-        self.halt, self.ended = threading.Event(), threading.Event()
+        self.halt, self.ended, self.plays = threading.Event(), threading.Event(), None
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -1168,6 +1171,19 @@ class _Running:
     def _gone(self, why):
         self.offline = (self.offline or time.time()) if why and why.key in net.WAIT else None
         self.retry = {"key": why.key, "values": why.values} if why else None
+
+    def playable(self):
+        """The files that can be played now, while they arrive: [(number, name), ...]"""
+        job = self.job
+        if not job or self.halt.is_set() or job.stage != "downloading" or not hasattr(job, "aims"):
+            return []
+        if self.plays is None and hasattr(job, "plan_ready"):
+            if not job.ready:
+                return []
+            self.plays = [(0, os.path.basename(self.task["renamed"] or self.task["names"][0]))] if job.plan_ready() else []
+        if self.plays is None:
+            self.plays = [(i, e.remote.path.replace(os.sep, "/")) for i, e in enumerate(job.entries) if play.can(e.remote.path, e.remote.size)]
+        return self.plays
 
     def stop(self):
         self.halt.set()

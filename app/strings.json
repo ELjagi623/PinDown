@@ -669,7 +669,23 @@
     "live": "Live broadcast",
     "recording": "Recording, {t}",
     "record_stop": "Stop and save",
-    "live_empty": "No part of the broadcast could be recorded."
+    "live_empty": "No part of the broadcast could be recorded.",
+    "play": "Play",
+    "play_stop": "Cancel playback",
+    "play_preparing": "Preparing playback",
+    "play_gone": "This file cannot be played at the moment.",
+    "play_slow": "The download is slower than playback requires. Playback may pause.",
+    "play_late": "The website sends this file only from beginning to end. Playback starts when the download is almost complete.",
+    "play_unopened": "The player did not open the file. Open it from PinDown once the download is complete.",
+    "play_none": "No suitable player was found on this computer.",
+    "trackers": "Public trackers",
+    "trackers_note": "Help magnet links and torrents find participants; never used for private torrents",
+    "trackers_on": "Use public trackers",
+    "trackers_list": "One address per line",
+    "trackers_update": "Update the list automatically",
+    "trackers_update_note": "Once a month, from the public project ngosang/trackerslist",
+    "trackers_own_note": "Not available for an edited list",
+    "trackers_usual": "Restore default"
   },
   "zh": {
     "paste_link": "粘贴链接，每行一个",
@@ -1341,6 +1357,22 @@
     "live": "直播",
     "recording": "正在录制，{t}",
     "record_stop": "停止并保存",
-    "live_empty": "未能录制到直播内容。"
+    "live_empty": "未能录制到直播内容。",
+    "play": "播放",
+    "play_stop": "取消播放",
+    "play_preparing": "正在准备播放",
+    "play_gone": "当前无法播放此文件。",
+    "play_slow": "下载速度低于播放所需速度，播放可能会暂停。",
+    "play_late": "该网站仅支持从头到尾传输此文件，下载接近完成后才能开始播放。",
+    "play_unopened": "播放器未能打开此文件，请在下载完成后从 PinDown 打开。",
+    "play_none": "未在此电脑上找到合适的播放器。",
+    "trackers": "公共 Tracker",
+    "trackers_note": "帮助磁力链接和种子找到参与者，不用于私有种子",
+    "trackers_on": "使用公共 Tracker",
+    "trackers_list": "每行一个地址",
+    "trackers_update": "自动更新列表",
+    "trackers_update_note": "每月一次，来自公开项目 ngosang/trackerslist",
+    "trackers_own_note": "列表经编辑后不再自动更新",
+    "trackers_usual": "恢复默认"
   }
 }

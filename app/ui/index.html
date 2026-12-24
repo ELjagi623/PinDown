@@ -226,6 +226,7 @@
       <div class="line"><div class="grow"><span data-text="types"></span><small data-text="types_note"></small></div><button class="text" id="edit-types" data-text="change"></button></div>
       <div class="line"><div class="grow"><span data-text="sites"></span><small data-text="sites_note"></small></div><button class="text" id="edit-sites" data-text="change"></button></div>
       <label class="line"><div class="grow"><span data-text="connections"></span><small data-text="connections_note"></small></div><select id="connections"><option value="0" data-text="auto"></option><option>1</option><option>2</option><option>4</option><option>8</option><option>12</option><option>16</option><option>24</option><option>32</option></select></label>
+      <div class="line"><div class="grow"><span data-text="trackers"></span><small data-text="trackers_note"></small></div><button class="text" id="edit-trackers" data-text="change"></button></div>
       <label class="line"><span data-text="again_file"></span><select id="again"><option value="number" data-text="again_number"></option><option value="replace" data-text="again_replace"></option></select></label>
       <div class="line"><div class="grow"><span data-text="allowance"></span><small data-text="allowance_note"></small></div>
         <div class="pair"><input type="text" inputmode="numeric" class="field short" id="allowance-most" data-label="allowance" placeholder="—" autocomplete="off"><small>MB</small>
@@ -351,6 +352,17 @@
   <p id="editor-none"></p>
   <div id="editor-fields"></div>
   <div class="row"><button class="quiet" id="editor-remove" data-text="delete"></button><button class="quiet" id="editor-run"></button><button data-close data-text="done"></button></div>
+</dialog>
+
+<dialog id="trackers" tabindex="-1" autofocus>
+  <h2 data-text="trackers"></h2>
+  <label class="line"><span data-text="trackers_on"></span><input type="checkbox" role="switch" id="trackers-on"></label>
+  <div id="trackers-rest">
+    <textarea id="trackers-list" rows="8" autocomplete="off" spellcheck="false" wrap="off" data-label="trackers_list"></textarea>
+    <small data-text="trackers_list"></small>
+    <label class="line"><div class="grow"><span data-text="trackers_update"></span><small id="trackers-from"></small></div><input type="checkbox" role="switch" id="trackers-update"></label>
+  </div>
+  <div class="row"><button class="quiet" id="trackers-usual" data-text="trackers_usual"></button><button data-close data-text="done"></button></div>
 </dialog>
 
 <dialog id="zip" tabindex="-1" autofocus>

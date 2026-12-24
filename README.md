@@ -35,7 +35,8 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash. If the network is lost or requires sign-in, downloads wait and continue on their own.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality, or the sound only. HLS broadcasts can be recorded.
-- **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
+- **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Public trackers help to find participants for old links; the list can be edited. They are never used for private torrents. Uploading is limited during the download and stops when it is complete.
+- **Playback during the download**: opens a video or audio file in the player of the computer while it is still downloading. All devices then fetch what the player needs next, also after jumping ahead. Works with ordinary files, files in torrents and streaming videos.
 - **Steam downloads** (Windows, off by default): games that Steam downloads can use all devices as well. See [Steam](#steam).
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
 - **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
@@ -44,6 +45,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Queues**: several queues, each with its own order, schedule, number of simultaneous downloads and retries. A queue can keep files up to date and end with an action, such as shutting down the computer.
 - **Site grabber**: searches a website for files, with filters for types, addresses and sizes, or saves its pages for offline reading. Searches can be kept as projects.
 - **Several links at once**: paste a list of links, or an address with a counter such as `file[001-100].zip`; PinDown checks each one and adds them together. Lists can be imported and exported as text or `.ef2` files.
+- **Links of other download managers**: opens `thunder://`, `flashget://` and `qqdl://` links, whether they contain a web, FTP or magnet link. The browser extension takes over clicks on them, as on magnet links.
 - **Settings for individual sites**: user name and password, number of connections, browser identification and referring page.
 - **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
 - **Data allowance**: downloads pause once a set amount has been reached within a set period.
@@ -217,6 +219,8 @@ Pages of other cloud drives and ed2k links are not supported; downloads from clo
 - A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
 - During a BitTorrent download, the other participants can see the public IP address of this computer and of the devices that assist, as with any BitTorrent program.
+- For torrents that are not private, PinDown also asks public trackers who shares them. As with any tracker, they learn the public IP address of this computer and the identifier of the torrent. Whether a magnet link belongs to a private torrent can be unknown until its description has arrived; until then it is treated as public, unless the address of its tracker contains a personal key. If it proves to be private, PinDown signs off from the public trackers at once. The list is updated once a month from the public project [ngosang/trackerslist](https://github.com/ngosang/trackerslist). Both can be turned off under **Settings > Advanced**.
+- To play a file during its download, PinDown makes it available to the player at an address on this computer that contains a random key. Other computers and web pages cannot open it.
 - For the Steam option, PinDown reads the log files that Steam keeps on this computer, to see whether the setting was accepted and which game is being downloaded. Nothing from them is stored or sent, apart from the name of the game, which is shown on the devices that assist.
 - Update checks request a public file from GitHub and can be turned off in Settings.
 

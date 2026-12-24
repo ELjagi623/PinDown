@@ -285,6 +285,24 @@ $("#scan-pick").onclick = async () => { const p = await api.pick_file("program")
 $("#scan-arguments").onchange = (e) => store("scan_arguments", e.target.value.trim() || "[File]");
 $("#proxy-without").onchange = (e) => store("proxy_without", e.target.value.trim());
 $("#browser-leave").onchange = (e) => store("browser_leave", e.target.value.trim());
+/* The public trackers. */
+let listed = { list: [] };
+async function drawTrackers(text) {
+  listed = await api.trackers(text ?? null);
+  settings.trackers_own = listed.own ? listed.list.join("\n") : "";
+  $("#trackers-on").checked = settings.trackers === "on";
+  $("#trackers-rest").hidden = $("#trackers-usual").hidden = settings.trackers !== "on";
+  $("#trackers-list").value = listed.list.join("\n");
+  $("#trackers-update").checked = settings.trackers_update === "on" && !listed.own;
+  $("#trackers-update").disabled = listed.own;
+  $("#trackers-usual").disabled = !listed.own;
+  put($("#trackers-from"), t(listed.own ? "trackers_own_note" : "trackers_update_note"));
+}
+$("#edit-trackers").onclick = async () => { await drawTrackers(); $("#trackers").showModal(); };
+$("#trackers-on").onchange = async (e) => { await store("trackers", e.target.checked ? "on" : "off"); drawTrackers(); };
+$("#trackers-update").onchange = async (e) => { await store("trackers_update", e.target.checked ? "on" : "off"); drawTrackers(); };
+$("#trackers-list").onchange = (e) => drawTrackers(e.target.value);
+$("#trackers-usual").onclick = () => drawTrackers("");
 $("#edit-types").onclick = () => openEditor("types");
 $("#edit-sites").onclick = () => openEditor("sites");
 

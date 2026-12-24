@@ -311,6 +311,11 @@ class ManagerTests(unittest.TestCase):
             with self.assertRaises(core.UserError) as c:
                 core.look_up(link)
             self.assertIn(c.exception.key, keys)
+        self.m.look_up(wrapped)
+        t = self.m.add(wrapped)
+        self.assertEqual((t["link"], self.m.same(wrapped) or t), (f"{T.BASE}/file.bin?t=1", t), "remembered as what is inside")
+        self.until(t["id"], "finished")
+        self.assertEqual(self.m.listed(wrapped), "finished")
 
     # ---- devices
 

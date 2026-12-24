@@ -69,14 +69,40 @@ def bare(text):
     return bool(_BARE.fullmatch(text))
 
 
+# Chinese download managers wrap links of any kind: Xunlei, FlashGet, QQ Xuanfeng.
+WRAPPED = re.compile(r"(thunder|flashget|qqdl)://", re.I)
+_INSIDE = re.compile(r"(https?|ftps?)://|magnet:\?|ed2k:", re.I)
+
+
+def unwrap(link):
+    """What is inside a thunder://, flashget:// or qqdl:// link: an address, a magnet link or an ed2k link. Other links, and those
+    that hold nothing of this kind, come back as they are. A path on this computer or in its network is never taken out of one:
+    the link may come from a website."""
+    found = link.strip().strip('"<>')
+    if not WRAPPED.match(found):
+        return link
+    for _ in range(3):                              # some are wrapped twice
+        m = WRAPPED.match(found)
+        if not m:
+            break
+        code = urllib.parse.unquote(found[m.end():])
+        code = re.sub(r"\s", "", code.partition("&")[0]).replace("-", "+").replace("_", "/")
+        code = code[:-1] if code.endswith("=/") or code.endswith("/") and len(code) % 4 == 1 else code       # some browsers add one
+        code = code.rstrip("=")
+        try:
+            found = decode(base64.b64decode(code + "=" * (-len(code) % 4), validate=True)).strip("\0 \t\r\n")
+        except (binascii.Error, ValueError):
+            return link
+        found = re.sub(r"^AA(.*)ZZ$|^\[FLASHGET\](.*?)(?:\[FLASHGET\])?$", lambda n: n[1] or n[2] or "", found, flags=re.S | re.I).strip()
+    if not _INSIDE.match(found) and not bare(found):
+        return link
+    # Signs that would stand for many addresses in what a user types are only a name here.
+    return _COUNTER.sub(lambda n: n[0].replace("[", "%5B").replace("]", "%5D"), re.sub(r"[\t\r\n]", "", found))
+
+
 def candidates(link):
     """[(address, login), ...]: what to try for a link that was pasted, the likely one first. Raises ValueError."""
-    if link.lower().startswith("thunder://"):       # Xunlei wraps ordinary links like this
-        try:
-            link = decode(base64.b64decode(link[10:].rstrip("/") + "=="))
-        except (binascii.Error, ValueError):
-            raise ValueError("not a web address")
-        link = link[2:-2] if link.startswith("AA") and link.endswith("ZZ") else link
+    link = unwrap(link)
     if re.match(r"[a-z][a-z0-9+.-]*://", link, re.I):
         return [split(link, ftp=True)]
     if not bare(link):
