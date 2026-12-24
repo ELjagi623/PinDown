@@ -72,3 +72,8 @@ class Kinds:
 
 
 usual = Kinds()
+
+
+def usual_types(id):
+    """The endings of a type, or ""."""
+    return next((k["types"] for k in usual.all if k["id"].lower() == id.lower()), "")

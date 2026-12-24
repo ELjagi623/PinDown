@@ -84,6 +84,24 @@ def candidates(link):
     return [split(f"{s}://{link}") for s in (("http", "https") if _NEAR.match(link) else ("https", "http"))]
 
 
+_COUNTER = re.compile(r"\[(?:(\d{1,9})-(\d{1,9})|([a-z])-([a-z])|([A-Z])-([A-Z]))(?::(\d{1,4}))?\]")
+
+
+def expand(link, most=500):
+    """file[001-100].zip as a hundred addresses, also with letters ([a-z]) and steps ([0-100:10]). At most one more than `most`."""
+    out = [link]
+    while True:
+        m = _COUNTER.search(out[0])
+        if not m or re.fullmatch(r"[a-z][a-z0-9+.-]*://", out[0][:m.start()], re.I):
+            return out
+        step = max(int(m[7] or 1), 1)
+        a, b = (int(m[1]), int(m[2])) if m[1] else (ord(m[3] or m[5]), ord(m[4] or m[6]))
+        width = len(m[1]) if m[1] and m[1][0] == "0" else 0
+        values = range(a, b + 1, step) if a <= b else range(a, b - 1, -step)
+        words = [str(v).zfill(width) if m[1] else chr(v) for v in values[:most + 1]]
+        out = [_COUNTER.sub(lambda _: w, x, count=1) for x in out for w in words][:most + 1]
+
+
 def hidden(link):
     """The link without name and password, for showing it."""
     return re.sub(r"^(\s*[a-z][a-z0-9+.-]*://)[^/?#\s]*@", r"\1", link, flags=re.I)

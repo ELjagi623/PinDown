@@ -545,7 +545,7 @@ def links_in(text):
     else the first link of any kind. One more than LINKS means that there are too many."""
     lines = list(dict.fromkeys(filter(None, (x.strip().strip('"') for x in text[:TEXT].splitlines()))))
     if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or _LINE.fullmatch(x) or links.bare(x) or _spaced(x) for x in lines):
-        return list(dict.fromkeys(_spaced(x) or _bare_end(x) for x in lines))[:LINKS + 1]
+        return list(dict.fromkeys(y for x in lines for y in links.expand(_spaced(x) or _bare_end(x), LINKS)))[:LINKS + 1]
     return list(dict.fromkeys(_downloads(text)))[:LINKS + 1] or _LINK.findall(text[:TEXT])[:1]
 
 
