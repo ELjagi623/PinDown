@@ -28,6 +28,7 @@ PAGE = ("Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode")        # what o
 STALL = 8                       # seconds without a byte after which another device brings the rest of a piece
 SLOW = 30e3                     # and the same for one connection of another device that is slower than this many bytes per second
 AWAY = 120                      # seconds for which a device is not asked again for a server it could not reach
+SOON = 10                       # the same if it has brought something from there before: a cable that was moved, for example
 FAILS, REST = 3, 60             # after so many failures in a row a device is left alone for this many seconds
 FRESH = 45                      # seconds after which a connection that waits is not used any more
 GUESS = 1e6                     # bytes per second, as long as nothing is known
@@ -83,6 +84,7 @@ class Way:
         self.rate, self.mark = 0.0, (time.monotonic(), 0)
         self.bad, self.idle = {}, {}                # host -> not before; (host, secure) -> [(connection, since when it waits)]
         self.row, self.rest = 0, 0.0                # failures since something came; not before
+        self.good = set()                           # servers from which it has brought something
 
     def measure(self, now):
         when, got = self.mark
@@ -168,9 +170,10 @@ class Gate:
         with self.lock:
             way.row += fault
             if way.device != "pc":
-                way.bad[host] = time.monotonic() + seconds
+                known = fault and host in way.good
+                way.bad[host] = time.monotonic() + (min(seconds, SOON) if known else seconds)
                 if way.row >= FAILS:
-                    way.rest = time.monotonic() + REST
+                    way.rest = time.monotonic() + (SOON if known else REST)
 
     def _reach(self, way, host, port):
         """A connection that leaves from this device."""
@@ -262,6 +265,7 @@ class Gate:
                         way.got += len(data)
                         self.total += len(data)
                         way.row = 0
+                        way.good.add(host)
                     came += len(data)
                     core.limit.take(len(data), self.halt)
                     if skip:
@@ -280,7 +284,7 @@ class Gate:
             except (OSError, ValueError, http.client.HTTPException) as e:
                 if self.halt.is_set():
                     return False
-                self._fail(way, host, 10 if got else AWAY, not isinstance(e, _Refused))
+                self._fail(way, host, SOON if got else AWAY, not isinstance(e, _Refused))
                 tried.append(way)
                 if not again:
                     return False

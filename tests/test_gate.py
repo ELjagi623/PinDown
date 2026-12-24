@@ -245,6 +245,29 @@ class GateTests(unittest.TestCase):
         self.assertEqual(s.bad, [])
         self.assertLess(len(tries), 8, "it was asked again and again")
 
+    def test_a_device_that_comes_back_is_asked_again_soon(self):
+        s, out = self.make(4e6, 4e6), []
+        self.addCleanup(setattr, G, "SOON", G.SOON)
+        G.SOON, there = 1, s.lines[1].road
+
+        def road(host, port):
+            if out:
+                raise OSError("the cable is out")
+            return there(host, port)
+        s.lines[1].road = road
+        fetch(s, 8, 16)
+        self.assertGreater(s.gate.shares()["d1"], 0)
+        out.append(1)
+        for sock in s.lines[1].socks:
+            _hang_up(sock)
+        fetch(s, 8, 16)
+        out.clear()
+        time.sleep(1.2)
+        before = s.gate.shares()["d1"]
+        fetch(s, 8, 24)
+        self.assertEqual(s.bad, [])
+        self.assertGreater(s.gate.shares()["d1"], before, "it is back, but was left out")
+
     def test_a_login_page_in_the_network_of_a_phone(self):
         s = self.make(0, 0)
 
