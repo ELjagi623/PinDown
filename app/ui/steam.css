@@ -1,0 +1,7 @@
+/* What Steam downloads through PinDown, see steam.js. Looks like a file on its way, see send.css. */
+#steam { flex: none; margin: 0 16px 8px; border-radius: 13px; background: var(--fill); }
+#steam > div { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 6px 14px 6px 8px; }
+#steam .tile { background: none; color: var(--blue); }
+#steam .bar { margin: 5px 0 4px; }
+#steam [data-apart] .tile { color: var(--soft); }
+#steam .icon { margin-right: -8px; }

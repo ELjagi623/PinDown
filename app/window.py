@@ -56,6 +56,8 @@ def _optional(name):
             from . import peers as part
         elif name == "adapters":
             from . import adapters as part
+        elif name == "steam":
+            from . import steam as part
         else:
             from . import ios as part
         return part
@@ -94,7 +96,8 @@ def _load():
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
-         "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": ""}
+         "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
+         "steam": "off", "steam_refused": ""}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -140,6 +143,7 @@ class Api(guide.Guide, sending.Sending):
         self._source, self._page = EXTENSION, os.path.join(HERE, "ui", "guide.html")
         self._lay_out(only_if_there=True)       # after an update of PinDown the browsers get the new extension from there
         self._find_helpers()
+        self._begin_steam()
 
     def _find_helpers(self):
         """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns, and the
@@ -224,11 +228,33 @@ class Api(guide.Guide, sending.Sending):
             self._around, self._note = core.find_devices()
             self._looked = time.time()
 
+    # Steam, see steam.py
+
+    _steam = None
+
+    def _begin_steam(self):
+        part = _optional("steam")
+        if not part or not part.possible():
+            return
+        near = lambda: any(core.road(d) for d in list(self._around))
+        self._steam = part.Steam(lambda: self._settings["steam"] == "on" and self._settings["helpers"], near,
+                                 lambda words, more: self._pop("steam", FAILED, words=words, more=more), self._settings["steam_refused"],
+                                 lambda version: self.set("steam_refused", version))
+        self._list.guest = lambda: self._steam.speeds
+        self._steam.start()
+
+    def _with_steam(self):
+        """device -> bytes per second, PinDown's own downloads and Steam's together"""
+        all = self._list.speeds()
+        for d, v in (self._steam.speeds if self._steam else {}).items():
+            all[d] = all.get(d, 0) + v
+        return all
+
     def _devices(self, speeds=None):
         """The computer and everybody who helps or could, for the pages and the extension."""
-        told = self._list.helpers()
-        helping = told[0] if told else set()
-        busy, speeds = bool(told), self._list.speeds() if speeds is None else speeds
+        told, steam = self._list.helpers(), self._steam and self._steam.active()
+        helping = (told[0] if told else set()) | (set(self._steam.ways) if steam else set())
+        busy, speeds = bool(told or steam), self._with_steam() if speeds is None else speeds
         found = [{"id": "pc", **core.about("pc"), "speed": speeds.get("pc", 0), "state": "helping" if busy else "ready"}]
         moving = [d for d, v in speeds.items() if d != "pc" and v > 1000]
         for d in dict.fromkeys([*self._around, *helping, *moving]) if self._settings["helpers"] != "off" else ():
@@ -243,9 +269,9 @@ class Api(guide.Guide, sending.Sending):
         return told[1] if told and (told[2] or self._around) and self._settings["helpers"] != "off" else self._note
 
     def _summary(self):
-        running, others = self._list.running(), self._serving()
-        if running or not others:
-            return f"PinDown  {sum(r['speed'] for r in running) / 1e6:.1f} MB/s" if running else "PinDown"
+        running, others, steam = self._list.running(), self._serving(), self._steam and self._steam.active()
+        if running or steam or not others:
+            return f"PinDown  {(sum(r['speed'] for r in running) + sum(self._steam.speeds.values() if steam else ())) / 1e6:.1f} MB/s" if running or steam else "PinDown"
         return f"PinDown  {self._t('serving').format(name=others[0]['name'])[:36]}  {sum(o['speed'] for o in others) / 1e6:.1f} MB/s"
 
     def _serving(self):
@@ -382,7 +408,7 @@ class Api(guide.Guide, sending.Sending):
         if show:
             if not running:                     # between two files
                 return
-            devices = [x for x in self._devices() if x["kind"] == "pc" or x["state"] == "helping"]
+            devices = [x for x in self._devices(self._list.speeds()) if x["kind"] == "pc" or x["state"] == "helping"]
             self._ball_data = {"speed": speed, "fraction": fraction, "left": left, "count": len(running), "title": running[0]["title"],
                                "devices": [{"name": x["name"] or self._t("computer" if x["kind"] == "pc" else "phone"),
                                             "color": color(x["color"]), "speed": x["speed"]} for x in devices],
@@ -414,12 +440,12 @@ class Api(guide.Guide, sending.Sending):
 
     def _finish_up(self):
         """Put the computer to sleep or shut it down, after a warning, if the user wanted that."""
-        if self._then == "nothing" or self._busy() or self._leaving:
+        if self._then == "nothing" or self._busy() or self._leaving or self._steam and self._steam.busy():
             if self._ending:
                 self._ending = None             # cancelled, or there is something new to download
                 if self._card.get("mode") == "ending":
                     self.card_close()
-            self._came_to_end = self._came_to_end and self._busy()
+            self._came_to_end = self._came_to_end and (self._busy() or bool(self._steam and self._steam.busy()))
             return
         if not self._ending:
             if self._came_to_end:               # not when the user has only paused everything
@@ -626,7 +652,7 @@ class Api(guide.Guide, sending.Sending):
 
     def _pop(self, mode, seconds, **more):
         """Show the card, unless the main window is in front, a full-screen program runs, or it is switched off."""
-        if not self._corner or mode in ("offer", "finished", "failed", "received", "sent") and (
+        if not self._corner or mode in ("offer", "finished", "failed", "received", "sent", "steam") and (
                 self._settings["popups"] != "on" or _in_front(self._main) or _full_screen()):
             return
         if not self._corner or mode in ("update", "updated") and _full_screen():
@@ -659,7 +685,7 @@ class Api(guide.Guide, sending.Sending):
             c["update"] = self._update_state()
         if c.get("mode") == "progress":
             c["live"] = self._list.state()["live"].get(c["id"])
-            c["devices"] = [d for d in self._devices() if d["state"] == "helping"]
+            c["devices"] = [d for d in self._devices(self._list.speeds()) if d["state"] == "helping"]
             t = self._list._task(c["id"])
             if not t or t["status"] == "paused":
                 self.card_close()
@@ -708,7 +734,7 @@ class Api(guide.Guide, sending.Sending):
                 return
             if first and state in ("available", "ready"):
                 (self.update_get if state == "available" else self.update_install)()
-        elif mode in ("updated", "sent"):
+        elif mode in ("updated", "sent", "steam"):
             pass
         elif mode == "login":
             if first:
@@ -748,7 +774,7 @@ class Api(guide.Guide, sending.Sending):
         s.update(devices=devices, note=self._why(), serving=self._serving(), offer=self._offer, test=test, then=self._then,
                  ending=self._ending and {"what": self._ending["what"], "left": max(0, round(self._ending["until"] - time.time()))},
                  update=self._update_state(), zoom=self._settings["zoom"], away=self._away,
-                 sending=self._sending_state())
+                 sending=self._sending_state(), steam=self._steam.state() if self._steam else None)
         return s
 
     def set(self, key, value):
@@ -770,6 +796,8 @@ class Api(guide.Guide, sending.Sending):
                 self._tell_iphone()
             elif key == "share" and "lan" in self._ways:
                 self._ways["lan"].share = value == "on"
+            elif key == "steam" and value == "on" and self._steam:
+                self._steam.again()
             elif key == "look":
                 self._wear()
             elif key == "zoom":
@@ -1115,7 +1143,7 @@ class Api(guide.Guide, sending.Sending):
 
     def test(self):
         """Measure what the other devices add."""
-        if not self._test and not self._list.busy():
+        if not self._test and not self._list.busy() and not (self._steam and self._steam.active()):
             self._meter, self._test = core.Meter(2), core.SpeedTest()
             self._test.start()
 
@@ -1340,6 +1368,8 @@ class Api(guide.Guide, sending.Sending):
         self._update.close()
         self._main.hide()                   # looks instant; saving may take a moment
         self.card_close()
+        if self._steam:
+            self._steam.close()
         self._list.close()
         if self._moves:
             self._moves.close()
