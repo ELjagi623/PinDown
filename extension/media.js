@@ -28,7 +28,7 @@
     url = plain(url);
     if (kind === "file") files.set(url, { url, size: size || files.get(url)?.size || 0, type, time: Date.now() });
     else if (kind === "track") {                          // one file has many addresses, on several servers
-      const key = new URL(url).pathname;
+      const path = new URL(url).pathname, key = /\.\w{2,4}$/.test(path) ? path : url.replace(/([?&])(range|bytes|rn|rbuf)=[^&]*/gi, "$1");
       tracks.set(key, { ...tracks.get(key), url, size, time: Date.now() });
     } else if (!streams.has(url)) streams.set(url, { url, kind, time: Date.now() });
     for (const m of [files, streams, tracks]) if (m.size > 80) m.delete(m.keys().next().value);

@@ -34,13 +34,18 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.
 - **Reliable downloads**: dynamic segmentation, automatic retries, and resume after a pause, a restart or a crash. If the network is lost or requires sign-in, downloads wait and continue on their own.
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
-- **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
+- **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality, or the sound only. HLS broadcasts can be recorded.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
 - **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
 - **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored.
 - **Speed limit and schedule**: limit the speed of all downloads or of a single one, or set a start time, such as during the night.
-- **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
+- **Queues**: several queues, each with its own order, schedule, number of simultaneous downloads and retries. A queue can keep files up to date and end with an action, such as shutting down the computer.
+- **Site grabber**: searches a website for files, with filters for types, addresses and sizes, or saves its pages for offline reading. Searches can be kept as projects.
+- **Several links at once**: paste a list of links, or an address with a counter such as `file[001-100].zip`; PinDown checks each one and adds them together. Lists can be imported and exported as text or `.ef2` files.
+- **Settings for individual sites**: user name and password, number of connections, browser identification and referring page.
+- **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
+- **Data allowance**: downloads pause once a set amount has been reached within a set period.
 - **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Files are checked against their published checksums, as are GitHub release files.
 - **FTP and FTPS**: downloads `ftp://` and `ftps://` links in segments where the server allows it, with resume. Only the computer takes part.
 - **Pages of files**: paste a GitHub release page and select its files, or paste the sharing link of a file on Google Drive or Dropbox.
@@ -134,9 +139,13 @@ When PinDown is opened for the first time, it offers to connect Microsoft Edge o
 
 Keep Developer mode turned on, otherwise the browser may disable the extension. PinDown keeps the extension in the folder `.pindown/extension` of your user account and updates it there.
 
-The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link.
+The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link. Hold Insert to download it with PinDown regardless of the rules.
 
-DRM-protected videos and live broadcasts cannot be downloaded. The video button is not available on YouTube.
+The context menu of a page downloads the selected links or all files of the page, or searches the whole site. In **Settings > Browser**, you can have PinDown ask for the name and folder of every download, and list file types that stay with the browser.
+
+Other browsers based on Chromium, such as Brave, Vivaldi and Opera, can load the same folder. This has not been tested. Firefox is not supported.
+
+DRM-protected videos cannot be downloaded. The video button is not available on YouTube.
 
 ## Command line
 
@@ -150,6 +159,14 @@ python pindown.py "magnet:?xt=..." -o FOLDER          # magnet links and .torren
 ```
 
 Computers that were paired in the PinDown window assist here as well. Run the same command again to resume. The exit code is `0` only when every file is complete.
+
+The Windows program accepts the options known from Internet Download Manager and passes them to the open window:
+
+```
+PinDown.exe /d LINK /p FOLDER /f NAME /n
+```
+
+`/n` starts without a question, `/a` only adds the download to the list, `/s` starts the queues, and `/q` ends PinDown when everything is complete, unless its window is open.
 
 ## Compatibility
 
@@ -178,6 +195,7 @@ Pages of other cloud drives and ed2k links are not supported; downloads from clo
 - Cookies from the browser extension stay on the computer. They are sent only to the site they belong to and never to a phone. They are not saved to disk: after a restart, PinDown requests them from the extension again for unfinished downloads.
 - When a connection fails, PinDown checks for internet access at the addresses that Windows, iOS and Android phones use for this purpose. Nothing about the download is included.
 - The clipboard is checked for download links only. Content marked as private by password managers is ignored, and detection can be turned off.
+- Passwords for sites are encrypted by Windows for your user account. On other systems they are kept in memory only, until PinDown is closed. They are sent only to the site they belong to and never to another device.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
 - An additional network connection of the computer is used only for addresses on the internet. To check that it works, PinDown requests one of the addresses mentioned above through it. The names of networks you have confirmed are stored on this computer only.
