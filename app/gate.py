@@ -292,7 +292,7 @@ class Gate:
                 raise ValueError(target)
             host, port, steam = u.hostname, u.port or 80, False
             path = (u.path or "/") + ("?" + u.query if u.query else "")
-        send = {k: v for k, v in headers.items() if k.lower() not in HOP}
+        send = {k: v for k, v in headers.items() if k.lower() not in HOP | {"host"}}     # twice "Host" is refused
         send["Host"] = host if port == 80 else f"{host}:{port}"
         if "chunked" in (headers.get("Transfer-Encoding") or "").lower():
             raise ValueError("not supported")
