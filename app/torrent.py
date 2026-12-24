@@ -37,6 +37,7 @@ TICK = 0.25
 SETTLE = 10                       # seconds until enough peers are found to tell how fast this computer is alone
 CONNECTIONS = 200                 # to peers, from this computer
 KNOWN = 5000                      # addresses of peers to remember
+WRITTEN = 300                     # seconds until a complete download must be on the disk
 HOLD = 3                          # seconds in which only the trackers that a magnet link names are asked
 SOON, SOON_LEAST = 20, 16 * 1024 * 1024         # seconds, and bytes: what a player needs next is fetched before all else
 FEW = 4                           # so many peers that send are no loss for the computer, whatever they bring
@@ -777,11 +778,14 @@ class TorrentDownload:
             self._only({}, session, handle, user)
             handle.pause()
             if complete or not checking:
-                user.flushed.clear()
-                handle.flush_cache()
-                user.flushed.wait(30 if complete else 4)
+                for _ in range(2 if complete else 1):       # the first answer may belong to an earlier question
+                    user.flushed.clear()
+                    handle.flush_cache()
+                    written = user.flushed.wait(WRITTEN if complete else 4)
             if complete:
-                clean = True
+                clean = written
+                if not written:                     # a file with gaps must not get its name: the next try checks all of it
+                    _write(self._at("check"), b"")
             elif not checking:                  # else the check has to begin anew
                 user.asked += 1
                 handle.save_resume_data(0)
@@ -795,6 +799,8 @@ class TorrentDownload:
             session.leave(handle)
             if clean:
                 core._remove(self._at("open"))
+            if complete and not written:
+                raise user.trouble or UserError("file_error", detail=self._title())
 
     # ---- a file that is played meanwhile, see play.py
 

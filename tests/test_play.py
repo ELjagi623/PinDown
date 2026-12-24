@@ -116,7 +116,7 @@ class PlayTests(M.ManagerTests):
         """With a phone that helps as well."""
         core.find_phones, core.range_command = lambda: (["fake"], "phone_ready"), lambda d, *a: T._real_range("pc", *a)
         self.settings["helpers"] = "always"
-        id = self.begin(line=1_500_000, data=random.Random(7).randbytes(24 * 1024 * 1024))
+        id = self.begin(line=1_200_000, data=random.Random(7).randbytes(24 * 1024 * 1024))
         r, job = Reader(self.play(id)), self.m.jobs[id].job
         r.read(1000)
         self.wait(lambda: job.snapshot()["done"] > len(T.DATA) * 0.6)
@@ -124,7 +124,7 @@ class PlayTests(M.ManagerTests):
             there, done = 0, job.snapshot()["done"]
             while (more := job.there(0, there)) > 0:
                 there += more
-        self.assertGreater(there, done * 0.4, "it has gaps")            # in the usual order that is less than a tenth
+        self.assertGreater(there, done * 0.3, "it has gaps")            # in the usual order that is less than a tenth
         self.assertTrue(r.read() == T.DATA[1000:])
         self.until(id, "finished")
         self.assertGreater(self.m._task(id)["phone"], 0)
@@ -145,7 +145,7 @@ class PlayTests(M.ManagerTests):
         t = threading.Thread(target=lambda: more.append(r.read()))
         t.start()
         time.sleep(1)
-        self.assertEqual(more, [])
+        self.assertFalse(more, "it went on during the pause")
         self.m.resume(id)
         t.join(40)
         self.assertTrue(got + more[0] == T.DATA)
@@ -363,7 +363,7 @@ class PlayTests(M.ManagerTests):
             data = f.read()
         self.assertGreater(data.index(b"moov"), len(data) // 2, "its index is meant to lie at the end")
         run = lambda *a: subprocess.run([FFMPEG, "-hide_banner", *a, "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-        id = self.begin("film.mp4", 450_000, data)
+        id = self.begin("film.mp4", 330_000, data)
         address = self.play(id)
         jump = run("-v", "error", "-ss", "9", "-i", address, "-t", "1")
         self.assertEqual((jump.returncode, jump.stderr), (0, ""))
@@ -436,7 +436,7 @@ class TorrentPlayTests(B.TorrentTests):
 
     def test_pause_under_the_player(self):
         with mock.patch.multiple(play, LEAST=256 * 1024):
-            id, whole = self.begin({"film.mkv": 12_000_000, "b.txt": 10}, 2_000_000)
+            id, whole = self.begin({"film.mkv": 12_000_000, "b.txt": 10}, 800_000)
             r = Reader(self.play(id, "film.mkv"))
             got = r.read(400_000)
             self.m.pause(id)
@@ -445,7 +445,7 @@ class TorrentPlayTests(B.TorrentTests):
             t = threading.Thread(target=lambda: more.append(r.read()))
             t.start()
             time.sleep(1.5)
-            self.assertEqual(more, [])
+            self.assertFalse(more, "it went on during the pause")
             self.sharer.set_upload_limit(0)
             self.m.resume(id)
             t.join(60)

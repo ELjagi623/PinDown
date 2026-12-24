@@ -621,6 +621,25 @@ class TorrentTests(unittest.TestCase):
         job.start()
         self.assertIn(self.end(job, "error").error.key, ("file_error", "unexpected"))
 
+    def test_a_disk_that_does_not_answer(self):
+        """Nothing gets its name before all of it is certain to be written."""
+        class Never(threading.Event):
+            def wait(self, timeout=None):
+                return False
+        data = self.make()
+        self.share(data)
+        link, begin = self.put(data), torrent._User.__init__
+
+        def deaf(user, *a):
+            begin(user, *a)
+            user.flushed = Never()
+        with mock.patch.object(torrent._User, "__init__", deaf):
+            self.assertEqual(self.end(self.begin(link), "error").error.key, "file_error")
+        self.assertFalse([n for n in self.got() if not n.split("/")[-2].endswith(".parts")], "it was given out")
+        job = self.end(self.begin(link))
+        for e in job.entries:
+            self.same(e.target, os.path.relpath(e.target, os.path.join(self.dir, "got", "Some_Thing")))
+
     # ---- together with other devices
 
     def crowd(self, data, speed=700_000, count=6):
