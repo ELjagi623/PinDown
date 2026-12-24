@@ -11,12 +11,13 @@ import time
 
 import webview
 
-from . import after, book, core, grab, kinds, lists, manager, net, orders, peek
+from . import after, book, core, grab, kinds, lists, manager, net, orders, peek, trackers
 
 NEW = {"again": "number", "allowance": "0", "connections": "0", "server_time": "off", "sound": "off", "scan": "off", "scan_program": "",
-       "scan_arguments": "[File]", "proxy_without": "", "browser_dialog": "off", "browser_leave": ""}       # settings since 1.5
+       "scan_arguments": "[File]", "proxy_without": "", "browser_dialog": "off", "browser_leave": "",
+       "trackers": "on", "trackers_update": "on", "trackers_own": ""}       # settings since 1.5
 GOOD = {"again": r"number|replace", "allowance": r"0|[1-9]\d{0,6}/[1-9]\d{0,2}", "connections": r"0|[1-9]|[12]\d|3[0-2]", "server_time": r"on|off",
-        "scan": r"off|defender|own", "browser_dialog": r"on|off", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
+        "scan": r"off|defender|own", "browser_dialog": r"on|off", "trackers": r"on|off", "trackers_update": r"on|off", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
 AT_ONCE = 200                   # files of a walk that are looked up in one go
 
 
@@ -32,6 +33,7 @@ class Extra:
     def _begin_extra(self):
         core.sites = book.Book(os.path.join(core.HOME, "sites.json"))
         core.most = int(self._settings["connections"])
+        self._changed("trackers")
         self._grabs = grab.Projects(os.path.join(core.HOME, "grabs.json"))
         self._list.on_queue, self._list.on_start = self._queue_over, self._queue_began
         self._list.gathers = lambda id: any(p["queue"] == id for p in self._grabs.all)
@@ -39,6 +41,17 @@ class Extra:
     def _changed(self, key):
         if key == "connections":
             core.most = int(self._settings[key])
+        elif key.startswith("trackers"):
+            s = self._settings
+            trackers.on, trackers.update, trackers.own = s["trackers"] == "on", s["trackers_update"] == "on", s["trackers_own"]
+
+    def trackers(self, text=None):
+        """The list of public trackers; `text` becomes the user's own one, unless it is what is used anyway. "": the usual list."""
+        if text is not None:
+            found = trackers.clean(text)[:trackers.MOST]
+            if not found or found != trackers.listed():
+                self.set("trackers_own", "\n".join(found))
+        return {"list": trackers.listed(), "own": bool(self._settings["trackers_own"])}
 
     def _error_of(self, work, *a, **k):
         try:

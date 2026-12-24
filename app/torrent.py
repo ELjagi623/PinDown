@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-from . import __version__, core, net, roads
+from . import __version__, core, net, roads, trackers
 from .core import UserError
 
 UPLOAD = 256 * 1024               # bytes per second for all torrents together
@@ -37,6 +37,8 @@ TICK = 0.25
 SETTLE = 10                       # seconds until enough peers are found to tell how fast this computer is alone
 CONNECTIONS = 200                 # to peers, from this computer
 KNOWN = 5000                      # addresses of peers to remember
+HOLD = 3                          # seconds in which only the trackers that a magnet link names are asked
+SOON, SOON_LEAST = 20, 16 * 1024 * 1024         # seconds, and bytes: what a player needs next is fetched before all else
 FEW = 4                           # so many peers that send are no loss for the computer, whatever they bring
 GIFT = 12                         # seconds until it shows whether peers that were returned make the computer faster
 
@@ -92,30 +94,34 @@ class _User:
         self.known = {p for p in peers if ":" not in p[0]}      # everybody we heard of, for the devices that help
         self.ours = set()                       # addresses on this computer that lead to peers through other devices
         self.good = set(peers)                  # peers that were connected
+        self.extra = set()                      # public trackers that we added; they are not part of the torrent
         self.away, self.more = set(), 0         # peers that only other devices may call; how many connections those have
+        self.pieces, self.came = {}, threading.Condition()      # pieces that were read for a player, None: that failed
 
 
 class _Session:
-    """A connection to the BitTorrent network. All downloads share one; only the same torrent twice needs two."""
+    """A connection to the BitTorrent network. All downloads share one; only the same torrent twice needs two. Private torrents
+    have their own: it knows no DHT and no public trackers, and is a different participant to everybody who sees both."""
 
-    def __init__(self):
+    def __init__(self, private=False):
         lt = _library()
         self.lock, self.users = threading.Lock(), {}
-        self.idle, self.over = time.time(), threading.Event()
+        self.private, self.idle, self.over = private, time.time(), threading.Event()
         self.nodes = 0                          # other computers of the DHT that we know
         params = lt.session_params()
+        wants = {**SETTINGS, **({"enable_dht": False, "enable_lsd": False} if private else {})}
         try:                                    # the way into the network from last time, which saves many seconds
             with open(os.path.join(core.HOME, "dht.dat"), "rb") as f:
                 params = lt.read_session_params(f.read(), lt.save_state_flags_t.save_dht_state)
         except (OSError, RuntimeError):
             pass
         c = lt.alert_category
-        params.settings = {**SETTINGS, "upload_rate_limit": UPLOAD, "alert_mask": c.error | c.status | c.storage | c.tracker,
+        params.settings = {**wants, "upload_rate_limit": UPLOAD, "alert_mask": c.error | c.status | c.storage | c.tracker,
                            "user_agent": f"PinDown/{__version__} libtorrent/{lt.version}", "connections_limit": CONNECTIONS,
                            # Peers that are reached through other devices all seem to be on this computer.
                            "allow_multiple_connections_per_ip": True, "max_web_seed_connections": 16}
         self.away, self.more = set(), 0
-        self.dht = SETTINGS.get("enable_dht", True)
+        self.dht = wants.get("enable_dht", True)
         self.lib = lt.session(params)
         everybody = lt.ip_filter()              # the limit is for computers of the same campus as well
         for first, last in (("0.0.0.0", "255.255.255.255"), ("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")):
@@ -124,12 +130,38 @@ class _Session:
         self.thread = threading.Thread(target=self._listen, daemon=True)
         self.thread.start()
 
-    def add(self, params):
+    def add(self, params, extra=()):
+        """`extra`: public trackers."""
         with self.lock:
             peers = list(params.peers)[:50]
+            if extra and not self.private:
+                self._public()
+                own = list(params.trackers)
+                tiers = (list(params.tracker_tiers) + [0] * len(own))[:len(own)]
+                extra = [t for t in extra if t not in own]
+                params.trackers = own + extra
+                params.tracker_tiers = tiers + [max(tiers, default=-1) + 1 + i for i in range(len(extra))]
             handle = self.lib.add_torrent(params)
             user = self.users[hash(handle)] = _User(handle, peers)
+            user.extra = set() if self.private else set(extra)
         return handle, user
+
+    def _public(self):
+        # Otherwise nobody asks the others once the first tracker has answered, even if it knows nobody.
+        self.lib.apply_settings({"announce_to_all_tiers": True})
+
+    def extend(self, user, extra):
+        """Ask these public trackers as well from now on."""
+        with self.lock:
+            own = user.handle.trackers()
+            extra = [t for t in extra if t not in {o["url"] for o in own}]
+            if self.private or not extra:
+                return
+            self._public()
+            user.extra = set(extra)
+            tier = max((o["tier"] for o in own), default=-1) + 1
+            for i, t in enumerate(extra):
+                user.handle.add_tracker({"url": t, "tier": tier + i})
 
     def leave(self, handle):
         with self.lock:
@@ -177,12 +209,17 @@ class _Session:
                     if isinstance(a, lt.save_resume_data_alert):
                         params = a.params
                         params.peers = [p for p in params.peers if p not in user.ours]
+                        params.trackers, params.tracker_tiers = [t for t in params.trackers if t not in user.extra], []
                         if len(user.known) < KNOWN:
                             user.known.update(p for p in params.peers if ":" not in p[0])
                         user.resume = lt.write_resume_data_buf(params)
                         user.answered += 1
                     elif isinstance(a, lt.save_resume_data_failed_alert):       # nothing new
                         user.answered += 1
+                    elif isinstance(a, lt.read_piece_alert):
+                        with user.came:
+                            user.pieces[a.piece] = bytes(a.buffer) if not a.ec.value() and a.size else None
+                            user.came.notify_all()
                     elif isinstance(a, lt.cache_flushed_alert):
                         user.flushed.set()
                     elif isinstance(a, lt.tracker_reply_alert):
@@ -239,20 +276,20 @@ class _Session:
 _sessions, _pool = [], threading.Lock()
 
 
-def _join(params):
-    """Begin with a torrent. Returns (session, handle, user)."""
+def _join(params, private=False, extra=()):
+    """Begin with a torrent. `extra`: public trackers to ask as well. Returns (session, handle, user)."""
     lt = _library()
     params.flags = (params.flags | lt.torrent_flags.duplicate_is_error) & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused
     with _pool:
-        for session in [s for s in _sessions if not s.over.is_set()]:
+        for session in [s for s in _sessions if not s.over.is_set() and s.private == private]:
             try:
-                return session, *session.add(params)
+                return session, *session.add(params, extra)
             except RuntimeError as e:
                 if "already exists" not in str(e):
                     raise UserError("torrent_bad")
-        session = _Session()
+        session = _Session(private)
         _sessions.append(session)
-        return session, *session.add(params)
+        return session, *session.add(params, extra)
 
 
 @atexit.register
@@ -302,6 +339,11 @@ def _hash(params):
     """The name of a torrent in the network, also for one that was not read yet."""
     h = params.ti.info_hashes() if params.ti else params.info_hashes
     return str(h.v1 if h.has_v1() else h.v2)[:40]
+
+
+def _private(info):
+    """May only the trackers of this torrent say who shares it?"""
+    return info.priv()
 
 
 def _neat(name):
@@ -455,17 +497,24 @@ def _reachable(handle, ours=()):
 
 
 def _ask(link, params, patience):
-    """Ask those who have a torrent what is in it."""
+    """Ask those who have a torrent what is in it. Whether it is a private one, only they can tell, unless its trackers do. The
+    trackers in the link get some seconds alone, so that most private ones are known before anybody else hears of them. If it
+    turns out later, we leave the public trackers and the DHT at once and keep nobody whom we met there."""
+    own, given = (list(params.trackers), list(params.tracker_tiers)), list(params.peers)
+    secret, public = trackers.personal(own[0]), trackers.now()
     params.save_path = core.HOME                # nothing is written
     params.flags |= _lt.torrent_flags.default_dont_download
     params.file_priorities = []
     over = _asking[link] = threading.Event()
-    session, handle, user = _join(params)
+    session, handle, user = _join(params, secret, () if own[0] else public)
     try:
-        began = time.time()
+        began, waits = time.time(), bool(own[0] and public and not secret)
         end, looked = began + patience, began
         while not (status := handle.status()).has_metadata:
             user.alone = not status.num_peers
+            if waits and time.time() - began > HOLD:
+                waits = False
+                session.extend(user, public)
             if session.dht and not session.nodes and not status.num_peers and time.time() - looked > 5:
                 looked = time.time()
                 if net.state(over.is_set) != net.OK:            # no use to ask for so long
@@ -475,7 +524,8 @@ def _ask(link, params, patience):
                 raise UserError("torrent_nobody" if why == "torrent_busy" else why)
             over.wait(0.1)
         params.ti = handle.torrent_file()
-        params.peers = params.peers + _reachable(handle)        # they answer at once
+        params.trackers, params.tracker_tiers = own
+        params.peers = given if _private(params.ti) and not secret else given + _reachable(handle)         # they answer at once
         return params
     finally:
         _asking.pop(link, None)
@@ -534,6 +584,9 @@ class TorrentDownload:
         self.received = self.sent = self.peers = self.seeds = 0
         self.limit, self.handle = max(int(limit or 0), 0), None
         self.stage, self.error, self.checked, self.last_fail = "downloading", None, 0, None
+        self.aims, self.user, self.had, self.soon = [], None, None, []      # what is played, see play.py; pieces on the disk; the next ones
+        layout = self.source.params().ti.layout()
+        self.length, self.starts = layout.piece_length(), [layout.file_offset(e.remote.index) for e in self.entries]
         self.offline, self.awake = None, True                       # since when the network is gone; is the computer kept from sleeping?
         self.lock, self.halt = threading.RLock(), threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -633,15 +686,18 @@ class TorrentDownload:
         params.renamed_files = {i: str(i) for i in range(self.source.count)}
         params.file_priorities = [4 if i in wanted else 0 for i in range(self.source.count)]
         params.piece_priorities = []
+        params.flags &= ~_lt.torrent_flags.sequential_download
         params.download_limit = self.limit
         return params
 
     def _fetch(self):
         """Download until everything is there. Returns False when paused."""
         states = _library().torrent_status
-        session, handle, user = _join(self._params())
+        params = self._params()
+        private = _private(params.ti)
+        session, handle, user = _join(params, private, () if private else trackers.now())
         with self.lock:
-            self.handle = handle
+            self.handle, self.user, self.soon = handle, user, []
             handle.set_download_limit(self.limit)
         moved, saved, checking, complete, room, flushing, known = time.time(), time.time(), True, False, False, False, 0
         over, asked = threading.Event(), 0
@@ -661,6 +717,8 @@ class TorrentDownload:
                     self.peers, self.seeds, self.rate = s.num_peers, s.num_seeds, s.download_payload_rate
                     if not checking and room:
                         self._credit()
+                if self.aims and not checking:
+                    self.steer()
                 user.alone = not s.num_peers or s.num_peers < 5 and s.download_payload_rate < 100_000      # so few and so slow is like nobody
                 if s.num_peers and now > known:
                     known = now + 10
@@ -713,8 +771,9 @@ class TorrentDownload:
             return False
         finally:
             over.set()
+            had = handle.status().pieces if self.aims and not checking else None
             with self.lock:
-                self.handle, self.peers, self.seeds, self.looking = None, 0, 0, False
+                self.handle, self.had, self.peers, self.seeds, self.looking = None, None, 0, 0, False
             self._only({}, session, handle, user)
             handle.pause()
             if complete or not checking:
@@ -730,11 +789,85 @@ class TorrentDownload:
                 while user.answered < user.asked and time.time() < end:
                     time.sleep(0.02)
                 clean = user.answered >= user.asked and self._write_note(user)
+                self.had = had if user.flushed.is_set() else None       # a player may go on with what is on the disk
             else:
                 clean = not os.path.exists(self._at("check"))
             session.leave(handle)
             if clean:
                 core._remove(self._at("open"))
+
+    # ---- a file that is played meanwhile, see play.py
+
+    def there(self, file, at):
+        """How many bytes of this file can be read from `at` on, without a gap."""
+        e = self.entries[file]
+        if e.finished:
+            return e.remote.size - at
+        place = self.starts[file] + at
+        n, last = place // self.length, (self.starts[file] + e.remote.size - 1) // self.length
+        with self.lock:
+            handle, had = self.handle, self.had
+        try:
+            has = handle.have_piece if handle else (lambda n: had is not None and n < len(had) and had[n])
+            first = n
+            while n <= last and n - first < 3 and has(n):
+                n += 1
+        except RuntimeError:                    # it is over
+            return 0
+        return max(min(n * self.length - place, e.remote.size - at), 0) if n > first else 0
+
+    def read(self, file, at, count):
+        """At most until the end of a piece. libtorrent is asked for it, because what has come may not be on the disk yet."""
+        e = self.entries[file]
+        with self.lock:
+            handle, user = self.handle, self.user
+        if not handle or e.finished:
+            return core.peep(e.target if e.finished else self._at(e.remote.index), at, count)
+        n, skip = divmod(self.starts[file] + at, self.length)
+        with user.came:
+            if n not in user.pieces:
+                while len(user.pieces) > 3:
+                    user.pieces.pop(next(iter(user.pieces)))
+                handle.read_piece(n)
+                if not user.came.wait_for(lambda: n in user.pieces, 10):
+                    return b""
+            data = user.pieces[n]
+            if data is None:
+                user.pieces.pop(n)
+                return b""
+        return data[skip:skip + count]
+
+    def steer(self):
+        """Fetch first what the players need next, from the fastest peers, and the rest in its order."""
+        with self.lock:
+            handle, places = self.handle, [(f, at) for aim in self.aims for f in (aim.file,) for at in aim.now()]
+            if not handle or not places and not self.soon:
+                return
+            count, want = max(SOON_LEAST, int(self.rate * SOON)) // self.length + 2, {}
+            try:
+                for f, at in places:
+                    n = (self.starts[f] + at) // self.length
+                    last = (self.starts[f] + self.entries[f].remote.size - 1) // self.length
+                    for k in range(n, min(n + count, last + 1)):
+                        if not handle.have_piece(k):
+                            want[k] = min(k - n, want.get(k, k))
+                want = sorted(want, key=lambda k: (want[k], k))
+                if want == self.soon:
+                    return
+                if not self.soon or not places:
+                    (handle.set_flags if places else handle.unset_flags)(_lt.torrent_flags.sequential_download)
+                for k in set(self.soon) - set(want):
+                    if not handle.have_piece(k):
+                        handle.reset_piece_deadline(k)
+                        handle.piece_priority(k, 4)
+                for i, k in enumerate(want):
+                    if k not in self.soon:
+                        handle.piece_priority(k, 7)
+                    if i < 8:
+                        handle.set_piece_deadline(k, 500 * i)
+                self.soon = want
+            except RuntimeError:                # the torrent is over
+                pass
 
     def _write_note(self, user):
         data, user.resume = user.resume, None
