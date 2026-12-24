@@ -139,7 +139,9 @@ class Manager:
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
         kinds.usual = kinds.Kinds(os.path.join(core.HOME, "types.json"))
         self.queues = queues.Queues(os.path.join(core.HOME, "queues.json"))
-        self.on_queue = lambda queue: None      # a queue has done its work
+        self.on_queue = self.on_start = lambda queue: None      # a queue has done its work, or begins with it
+        self.gathers = lambda id: False         # does a walk through a website belong to this queue?
+        self.gathering = set()                  # queues whose walks are not over yet
         self.back = set()               # ids of downloads that stop now but wait for their queue or the allowance afterwards
         self.used = self._used()        # the allowance: when its time began, bytes since then
         self.empty = 0.0                # it is used up until then
@@ -809,6 +811,7 @@ class Manager:
                     if len(t["paths"]) == 1:    # that file is meant, also when it had to get a number then
                         t["folder"], t["renamed"] = os.path.split(t["paths"][0])
                 t["status"], t["error"], t["start"], t["now"], t["tries"] = "waiting", None, None, False, 0
+            self.on_start(q)
             self.rev += 1
 
     def queue_stop(self, id):
@@ -844,11 +847,12 @@ class Manager:
             if self.queues.active(q["id"]):
                 mine = [t for t in self.tasks if t["queue"] == q["id"]]
                 q["did"] = q["did"] or any(t["status"] == "running" for t in mine)
-                if not any(t["status"] in ("waiting", "running") for t in mine):
+                if q["id"] not in self.gathering and not any(t["status"] in ("waiting", "running") for t in mine):
                     if self.queues.over(q["id"]) and q["did"]:
                         done.append(dict(q))
                     self.rev += 1
         used = {t["queue"] for t in self.tasks if t["queue"] and (t["status"] != "finished" or self.queues.get(t["queue"]) and self.queues.get(t["queue"])["sync"] == "on")}
+        used |= {q["id"] for q in self.queues.all if self.gathers(q["id"])}
         self.queues.wake(self.queues.coming(ids=used) if used else None)
         return done
 
@@ -993,6 +997,11 @@ class Manager:
                 self.on_queue(q)
         if awake:
             core._keep_awake(False)
+
+    def scanned(self, t, said):
+        with self.lock:
+            t["scan"] = said
+            self.rev += 1
 
     def _scan(self, t):
         """Let the virus scanner look at what has come. What it finds is not unpacked."""

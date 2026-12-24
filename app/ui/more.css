@@ -1,0 +1,32 @@
+/* Queues, types, settings of single sites and the walk through a website, see more.js. */
+#ask form { display: grid; gap: 14px; }
+.field, #sign-in input[type="text"], #sign-in input[type="password"], #ask input { height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--fill); outline-offset: 0; user-select: text; -webkit-user-select: text; }
+.field { width: 240px; max-width: 58%; }
+.field.short { width: 92px; text-align: right; }
+#ask input { height: 40px; border-radius: 11px; }
+#ask small { margin-top: -8px; }
+#ask small:empty, #editor-none:empty { display: none; }
+#editor-which { width: 100%; height: 38px; }
+#editor-fields .line + .line, .lines .line + .line { border-top: 1px solid var(--line); }
+#editor-fields .line, .lines .line { min-height: 50px; padding: 6px 0; }
+#editor-fields { min-height: 0; }
+#editor-none { padding: 26px 20px; color: var(--soft); text-align: center; text-wrap: balance; }
+.days { display: flex; gap: 4px; }
+.days button { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--fill); color: var(--soft); font-size: 13px; }
+.days button[aria-pressed="true"] { background: var(--press); color: #fff; }
+.pair { display: flex; align-items: center; gap: 8px; flex: none; }
+#sign-in { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 2px; }
+#sign-in input[type="text"], #sign-in input[type="password"] { min-width: 0; height: 38px; }
+#sign-in label { display: flex; align-items: center; gap: 9px; }
+#sign-in button { height: 38px; }
+#zip ul, #grab-found ul { max-height: min(300px, 40vh); overflow-y: auto; margin: 0 -8px; }
+#zip li { display: flex; gap: 12px; padding: 5px 8px; }
+#zip li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#grab { max-width: 560px; }
+#grab-note { scroll-margin-top: 12px; }
+#grab .off { opacity: .5; pointer-events: none; }
+#grab-note { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; }
+#grab-note span { flex: 1; min-width: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+#grab > .row, #editor > .row { position: sticky; bottom: -22px; margin: -6px -22px -22px; padding: 6px 22px 22px; background: linear-gradient(transparent, var(--card) 6px); }
+#open-more { margin-right: -4px; }
+#open-send { margin-right: -4px; }

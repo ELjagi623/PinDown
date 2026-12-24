@@ -270,14 +270,14 @@ dialog.leaving::backdrop { animation: vanish .26s ease-in forwards; }
 #choices > div { min-height: 0; overflow: hidden; visibility: hidden; transition: visibility .4s; padding: 0 4px; margin: 0 -4px; }
 #choices.on > div { visibility: visible; }
 #picker ul { max-height: min(230px, 27vh); overflow-y: auto; margin: 0 -8px 6px; }
-#picker label { display: flex; align-items: center; gap: 11px; padding: 7px 8px; border-radius: 10px; }
-#picker label:hover { background: var(--hover); }
-#picker label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-#picker input { appearance: none; -webkit-appearance: none; flex: none; width: 20px; height: 20px; margin: 0; border-radius: 50%; border: 1.5px solid var(--soft); }
-#picker input:checked { border: 0; background: var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M6.5 11.5l3 3 6-6.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+:is(#picker, .picker) label { display: flex; align-items: center; gap: 11px; padding: 7px 8px; border-radius: 10px; }
+:is(#picker, .picker) label:hover { background: var(--hover); }
+:is(#picker, .picker) label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+:is(#picker, .picker) input { appearance: none; -webkit-appearance: none; flex: none; width: 20px; height: 20px; margin: 0; border-radius: 50%; border: 1.5px solid var(--soft); }
+:is(#picker, .picker) input:checked { border: 0; background: var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M6.5 11.5l3 3 6-6.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 #picker li[data-state="bad"] small { color: var(--red); text-align: right; overflow-wrap: anywhere; max-width: 60%; }
-#picker label:has(:disabled):hover { background: none; }
-#picker input:disabled { opacity: .35; }
+:is(#picker, .picker) label:has(:disabled):hover { background: none; }
+:is(#picker, .picker) input:disabled { opacity: .35; }
 #start-time { margin-left: auto; font-variant-numeric: tabular-nums; }
 #start-line { gap: 8px; }
 #start-note { display: block; margin-top: -4px; }

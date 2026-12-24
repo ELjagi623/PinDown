@@ -7,6 +7,7 @@ Other ways to reach a device (without a cable, through a web page) are plugged i
 """
 import base64
 import binascii
+import concurrent.futures
 import ctypes
 import email.utils
 import errno

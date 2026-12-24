@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import core, net
+from . import book, core, net
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
     TEXT = json.load(_f)["en"]
@@ -37,6 +37,7 @@ def main():
     a = p.parse_args()
     core.limit.set(max(a.limit, 0) * 1e6)
     net.remembered(os.path.join(core.HOME, "settings.json"))        # the proxy that is set in the window
+    core.sites = book.Book(os.path.join(core.HOME, "sites.json"))   # and what is set for single sites
     told = [None]
 
     def tell(why):
