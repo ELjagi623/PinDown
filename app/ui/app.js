@@ -636,7 +636,7 @@ function added(r) {
 
 /* ---------- new download ---------- */
 let check = { link: "" }, typing = 0, folder = null, relink = null, given = null;       // given: a name and a folder that came with the link
-const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|flashget|qqdl|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null, more = null) {
   relink = replace; given = more;
   offerQueues();
@@ -653,7 +653,7 @@ function openNew(link = "", replace = null, more = null) {
   $("#link").focus();
 }
 window.openNew = openNew;
-const giveUp = (o) => { if (o.state === "busy" && /^magnet:/i.test(o.link)) api.look_up_end(o.link); };
+const giveUp = (o) => { if (o.state === "busy" && /^(magnet|thunder|flashget|qqdl):/i.test(o.link)) api.look_up_end(o.link); };
 function forget() { clearTimeout(typing); for (const o of check.all || [check]) giveUp(o); check = { link: "" }; folder = null; drawCheck(); }
 /* The field grows with its lines, one link in each. */
 function fitLink() { const e = $("#link"), n = e.value.split("\n").length; e.style.height = Math.min(n, 5) * 22 + 14 + "px"; }

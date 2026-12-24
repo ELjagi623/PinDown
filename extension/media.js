@@ -466,14 +466,14 @@
     recount(false, 1200);
   });
 
-  /** Magnet links belong to PinDown too. If it is closed or this site is left out, the browser goes on as always. */
+  /** Magnet links belong to PinDown too, and those that other download managers have wrapped. If it is closed or this site is left out, the browser goes on as always. */
   let insert = false;
   const held = (e) => { if (e.key === "Insert") insert = e.type === "keydown"; };
   function clicked(e) {
     if (e.isTrusted && !e.button && insert && alive()) say({ do: "leave", force: true });      // PinDown is to download this one in any case
     if (e.isTrusted && !e.button && e.altKey && alive()) say({ do: "leave" });      // the browser is to download this one
     const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
-    if (!e.isTrusted || e.button || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || !/^magnet:/i.test(link?.href) || !alive()) return;
+    if (!e.isTrusted || e.button || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || !/^(magnet|thunder|flashget|qqdl):/i.test(link?.href) || !alive()) return;
     e.preventDefault();
     say({ do: "magnet", url: link.href }).then((r) => { if (!r?.take) location.href = link.href; });
   }

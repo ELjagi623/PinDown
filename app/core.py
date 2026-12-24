@@ -462,7 +462,7 @@ def look_up(url, visitor=None):
 def locate(link, visitor=None):
     """(address, sub-folder name, [RemoteFile, ...]) for a link as people paste it. The address is what to remember: complete, in a
     form that can be sent, and without name and password. Those are kept in the `visitor` of the files."""
-    link = link.strip().strip('"<>')
+    link = links.unwrap(link.strip().strip('"<>'))
     if re.match(r"^ed2k:", link, re.I):
         raise UserError("not_web")
     if not re.match(r"^https?:", link, re.I) and not ftp.is_ftp(link) and _torrents().is_torrent(link):
@@ -526,7 +526,7 @@ _HF_PAGES = {"docs", "blog", "papers", "collections", "settings", "join", "login
              "posts", "organizations", "chat", "api", "new", "enterprise", "models", "spaces", "inference"}
 
 
-_LINK = re.compile(r"(?:https?://|ftps?://|thunder://|magnet:\?|\b(?:huggingface\.co|hf\.co|hf-mirror\.com)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
+_LINK = re.compile(r"(?:https?://|ftps?://|thunder://|flashget://|qqdl://|magnet:\?|\b(?:huggingface\.co|hf\.co|hf-mirror\.com)/)[^\s<>\"'\u3000-\u303f\uff00-\uffef]+", re.I)
 _LINE = re.compile(r"(?:[a-z][a-z0-9+.-]*:|(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/)\S+", re.I)
 _WORDS = re.compile(r"((?:https?|ftps?)://\S+?" + _FILE.pattern[:-1] + r")[\u3400-\u9fff][^./]*$", re.I)       # "https://x.com/a.zip下载后解压"
 
@@ -546,8 +546,8 @@ def links_in(text):
     else the first link of any kind. One more than LINKS means that there are too many."""
     lines = list(dict.fromkeys(filter(None, (x.strip().strip('"') for x in text[:TEXT].splitlines()))))
     if lines and all(os.path.isabs(x) and x.lower().endswith(".torrent") or _LINE.fullmatch(x) or links.bare(x) or _spaced(x) for x in lines):
-        return list(dict.fromkeys(y for x in lines for y in links.expand(_spaced(x) or _bare_end(x), LINKS)))[:LINKS + 1]
-    return list(dict.fromkeys(_downloads(text)))[:LINKS + 1] or _LINK.findall(text[:TEXT])[:1]
+        return list(dict.fromkeys(y for x in lines for y in links.expand(_spaced(x) or _bare_end(links.unwrap(x)), LINKS)))[:LINKS + 1]
+    return list(dict.fromkeys(_downloads(text)))[:LINKS + 1] or [links.unwrap(x) for x in _LINK.findall(text[:TEXT])[:1]]
 
 
 def _spaced(line):
@@ -573,8 +573,8 @@ def _downloads(text):
         whole += [line] if re.fullmatch(r"(?:https?|ftps?)://\S+", line, re.I) and "://" not in line[8:] and _FILE.search(line) else _LINK.findall(line)
     for url in whole:
         url = _bare_end(url).rstrip(".,;:!)]}")
-        if url.lower().startswith(("thunder://", "magnet:")):
-            yield url
+        if links.WRAPPED.match(url) or url.lower().startswith("magnet:"):
+            yield links.unwrap(url)                 # so that the user sees what it is
             continue
         full = url if url.lower().startswith(("http", "ftp:", "ftps:")) else "https://" + url
         try:

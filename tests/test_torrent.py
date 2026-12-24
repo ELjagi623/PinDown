@@ -186,6 +186,10 @@ class TorrentTests(unittest.TestCase):
         link = link.split("&tr=")[0]
         return link + (f"&x.pe=127.0.0.1:{Web.peers[-1]}" if peer else "")
 
+    @staticmethod
+    def wrap(link):
+        return "thunder://" + base64.b64encode(f"AA{link}ZZ".encode("gbk")).decode()
+
     def put(self, data, path="/some.torrent", kind="application/x-bittorrent"):
         Web.pages[path] = kind, data
         return BASE + path
@@ -254,7 +258,8 @@ class TorrentTests(unittest.TestCase):
             f.write(data)
         expected = {n: s for n, s in FILES.items()}
         links = [self.put(data), self.put(data, "/get"), path, f'"{path}"', "file:" + urllib.request.pathname2url(path, add_scheme=False)
-                 if sys.version_info >= (3, 14) else "file:" + urllib.request.pathname2url(path), self.magnet(data)]
+                 if sys.version_info >= (3, 14) else "file:" + urllib.request.pathname2url(path), self.magnet(data),
+                 self.wrap(self.magnet(data)), self.wrap(self.put(data))]
         for link in links:
             sub, files = core.look_up(link)
             self.assertEqual((sub, {f.path.replace(os.sep, "/"): f.size for f in files}), ("Some_Thing", expected), link)

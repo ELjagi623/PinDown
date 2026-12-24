@@ -119,6 +119,33 @@ class Texts(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 links.candidates(bad)
 
+    def test_what_other_managers_wrap(self):
+        thunder = lambda x, code="utf-8": "thunder://" + base64.b64encode(("AA" + x + "ZZ").encode(code)).decode()
+        magnet, ed2k = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=课", "ed2k://|file|课.mkv|1|" + "A" * 32 + "|/"
+        for inside in ("http://x.com/a.zip", "ftp://me:pw@x.com:4233/阳光.mkv", "https://x.com/课.torrent", magnet, ed2k, "x.com/a.zip"):
+            for code in ("utf-8", "gbk"):
+                self.assertEqual(links.unwrap(thunder(inside, code)), inside)
+                self.assertEqual(links.unwrap(" " + thunder(inside, code).replace("=", "%3D").replace("thunder", "Thunder") + "/ "), inside)
+            self.assertEqual(links.unwrap(thunder(inside).rstrip("=")), inside)
+            self.assertEqual(links.unwrap(thunder(thunder(inside))), inside, "wrapped twice")
+            self.assertEqual(links.unwrap("flashget://" + base64.b64encode(f"[FLASHGET]{inside}[FLASHGET]".encode("gbk")).decode() + "&abc"), inside)
+            self.assertEqual(links.unwrap("qqdl://" + base64.b64encode(inside.encode("gbk")).decode()), inside)
+            self.assertEqual(core.links_in("下载：" + thunder(inside) + " 谢谢"), [inside])
+            self.assertEqual(core.links_in(thunder(inside, "gbk") + "\nhttps://x.com/b"), [inside, "https://x.com/b"])
+        self.assertEqual(links.unwrap(thunder("http://x.com/[01-12].rar")), "http://x.com/%5B01-12%5D.rar", "one file, not twelve")
+        # Nothing on this computer or in its network, and nothing that is no link.
+        for bad in ("C:\\a.torrent", "\\\\server\\share\\a.torrent", "file:///c:/a.torrent", "/etc/a.torrent", "javascript:alert(1)", "hello", ""):
+            self.assertEqual(links.unwrap(thunder(bad)), thunder(bad))
+            with self.assertRaises(core.UserError) as c:
+                core.look_up(thunder(bad))
+            self.assertEqual(c.exception.key, "bad_link")
+        for plain in ("thunder://!!!", "http://x.com/thunder://a", magnet, "x"):
+            self.assertEqual(links.unwrap(plain), plain)
+        with self.assertRaises(core.UserError) as c:
+            core.look_up(thunder(ed2k))
+        self.assertEqual(c.exception.key, "not_web")
+        self.assertEqual(core.find_link(thunder("ftp://x.com/a")), "ftp://x.com/a")
+
     def test_names(self):
         name = lambda b: links.header_name(b.decode("latin-1"))
         for raw in (NAME.encode(), NAME.encode("gbk"), urllib.parse.quote(NAME).encode(), urllib.parse.quote(NAME.encode("gbk")).encode(),

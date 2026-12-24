@@ -284,6 +284,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
     def _check(self, link):
         """A download link was copied: find out what it is and offer it."""
         self._ready_card()
+        link = core.links.unwrap(link)
         if "\n" in link:                    # several: they are read when the user wants them
             links = link.split("\n")
             self._offer = {"link": link, "state": "ok", "title": self._t("links").format(n=len(links)), "count": len(links), "size": 0,
@@ -539,8 +540,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if action == "batch":
             return {"taken": self._take_batch(data)}
         if action == "links":                   # links of a page: the user chooses among them here
-            links = [str(i.get("url")) for i in data.get("items") or () if isinstance(i, dict) and
-                     core.re.match(r"(https?|ftps?)://[^/\s]+|magnet:\?|ed2k://|thunder://", str(i.get("url") or ""), core.re.I)][:core.LINKS]
+            links = [core.links.unwrap(str(i.get("url"))) for i in data.get("items") or () if isinstance(i, dict) and
+                     core.re.match(r"(https?|ftps?)://[^/\s]+|magnet:\?|ed2k://|(thunder|flashget|qqdl)://", str(i.get("url") or ""), core.re.I)][:core.LINKS]
             for link in links:
                 self._list.visitors[self._list.address(link)] = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
             if links:
@@ -555,7 +556,9 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             return {"app": "PinDown", "take": False}
         self._ready_card()
         media, height = data.get("media") is True, data["height"] if isinstance(data.get("height"), int) else 0
-        link, final = (str(data.get(k) or "") for k in ("url", "finalUrl"))
+        link, final = (core.links.unwrap(str(data.get(k) or "")) for k in ("url", "finalUrl"))
+        if link.lower().startswith("ed2k:"):    # another program may know what to do with it
+            return {"take": False}
         if link.lower().startswith("magnet:"):
             self._open_new(link)
             return {"take": True}
@@ -902,7 +905,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
 
     def look_up_end(self, link):
         """Nobody waits for the contents of this magnet link any more."""
-        torrent.cancel(link)
+        torrent.cancel(core.links.unwrap(link))
 
     def pick_torrents(self):
         """Let the user choose .torrent files on this computer."""

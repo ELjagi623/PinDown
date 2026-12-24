@@ -199,7 +199,7 @@ class Manager:
     def look_up(self, link, visitor=None, name=None, media=False):
         """Find out what is behind a link. Raises UserError. `media`: it comes from a video on a page, which often
         is a list of many small parts that `stream` puts together."""
-        given, streams = link, _streams()
+        given, link, streams = link, core.links.unwrap(link), _streams()
         if visitor:
             self.visitors[self.address(link)] = visitor
         visitor = core.introduced(link, visitor or self.visitors.get(self.address(link)))
@@ -232,7 +232,7 @@ class Manager:
 
     def address(self, link):
         """How this link is remembered."""
-        return self.addresses.get(link) or core.links.hidden(link)
+        return self.addresses.get(link) or core.links.hidden(core.links.unwrap(link))
 
     def choose(self, link, quality=None, language=None):
         """Take another quality or sound of a video. Asks the site. Returns the link that stands for this choice."""

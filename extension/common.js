@@ -53,6 +53,22 @@ function allowed(r, hosts) {
   return r.on && (r.mode === "only" ? hosts.some((h) => covers(r.only, h)) : !hosts.some((h) => covers(r.skip, h)));
 }
 
+/** What is inside a link of Xunlei, FlashGet or QQ Xuanfeng, as links.unwrap in PinDown does it. Others come back as they are. */
+var WRAPPED = /^(thunder|flashget|qqdl):\/\//i;
+function unwrap(link) {
+  let s = link;
+  for (let i = 0; i < 3 && WRAPPED.test(s); i++) {
+    try {
+      let code = decodeURIComponent(s.replace(WRAPPED, "")).split("&")[0].replace(/\s/g, "").replace(/-/g, "+").replace(/_/g, "/");
+      if (/=\/$/.test(code) || code.endsWith("/") && code.length % 4 === 1) code = code.slice(0, -1);
+      const raw = Uint8Array.from(atob(code.replace(/=+$/, "")), (c) => c.charCodeAt());
+      try { s = new TextDecoder("utf-8", { fatal: true }).decode(raw); } catch { s = new TextDecoder("gb18030").decode(raw); }
+    } catch { return link; }
+    s = s.trim().replace(/^AA([^]*)ZZ$/i, "$1").replace(/^\[FLASHGET\]([^]*?)(\[FLASHGET\])?$/i, "$1").trim();
+  }
+  return /^((https?|ftps?):\/\/|magnet:\?|ed2k:)/i.test(s) ? s : link;
+}
+
 // The Chrome Web Store does not allow extensions that download from YouTube.
 var YOUTUBE = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/i;
 

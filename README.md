@@ -44,6 +44,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Queues**: several queues, each with its own order, schedule, number of simultaneous downloads and retries. A queue can keep files up to date and end with an action, such as shutting down the computer.
 - **Site grabber**: searches a website for files, with filters for types, addresses and sizes, or saves its pages for offline reading. Searches can be kept as projects.
 - **Several links at once**: paste a list of links, or an address with a counter such as `file[001-100].zip`; PinDown checks each one and adds them together. Lists can be imported and exported as text or `.ef2` files.
+- **Links of other download managers**: opens `thunder://`, `flashget://` and `qqdl://` links, whether they contain a web, FTP or magnet link. The browser extension takes over clicks on them, as on magnet links.
 - **Settings for individual sites**: user name and password, number of connections, browser identification and referring page.
 - **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
 - **Data allowance**: downloads pause once a set amount has been reached within a set period.
