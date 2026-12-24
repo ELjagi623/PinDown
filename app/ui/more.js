@@ -337,7 +337,7 @@ function expand(link) {
 let visit = { files: [], off: new Set(), timer: 0, on: false, project: {} };
 const FILTERS = ["", "pictures", "documents", "compressed", "programs", "video", "music"];
 const GRAB = () => [
-  ["levels", "select", "grab_levels", null, [["0", t("grab_page_only")], ...numbers(1, 2, 3, 4, 5, 8, 12, 20)]],
+  ["levels", "select", "grab_levels", null, [["0", t("grab_page_only")], ...numbers(1, 2, 3, 4, 5, 8, 12, 20)], "grab_levels_note"],
   ["filter", "select", "type", null, [...FILTERS.map((v) => [v, t(v || "grab_every_type")]), ["own", t("grab_own_types")]]],
   ["types", "text", "type_endings", (p) => p.filter === "own", "pdf pptx"]];
 const GRAB_MORE = () => [
