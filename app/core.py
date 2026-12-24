@@ -29,7 +29,7 @@ import urllib.request
 import zipfile
 from collections import deque
 
-from . import ftp, links, net
+from . import book, ftp, links, net
 from .net import UserError
 
 PIECE_MIN, PIECE_MAX = 256 * 1024, 16 * 1024 * 1024    # small files get small pieces
@@ -56,6 +56,21 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 HOME = os.path.join(os.path.expanduser("~"), ".pindown")       # settings and Google's phone tools
 WINDOWS = os.name == "nt"
+sites = book.Book()               # what the user has set for single sites; the program puts the saved one here
+most = 0                          # connections of this computer for one download, 0: as many as make it faster
+
+
+def connections(url):
+    """How many the user allows for a download from this address, or 0."""
+    return sites.value(url, "connections") or most
+
+
+def introduced(url, visitor=None):
+    """The visitor for a link that does not come from the browser, with what is set for its site."""
+    agent, referer = sites.value(url, "agent"), sites.value(url, "referer")
+    if visitor and visitor.agent == UA and agent:
+        visitor.agent = agent
+    return visitor or (Visitor(referer=referer, agent=agent) if agent or referer else None)
 
 
 # ---------------------------------------------------------------- web
@@ -97,7 +112,8 @@ class Visitor:
 
     def __init__(self, cookies=(), referer="", agent=""):
         clean = lambda v: v if isinstance(v, str) and len(v) < 8000 and not re.search(r"[\x00-\x1f\x7f]", v) else ""
-        self.login = None                       # (scheme, host and port, what to send)
+        self.login = None                       # (scheme, host and port, what to send, "name:password")
+        self.knock = False                      # the site wants the password in another way than Basic: Digest or Kerberos
         try:
             self.referer = clean(links.split(str(referer))[0])
         except ValueError:
@@ -123,11 +139,16 @@ class Visitor:
         """Use this (name, password) for the site of `url`, and only there."""
         p = urllib.parse.urlsplit(url)
         word = base64.b64encode(":".join(login).encode("utf-8")).decode("ascii")
-        self.login = p.scheme, p.netloc.lower(), "Basic " + word
+        self.login = p.scheme, p.netloc.lower(), "Basic " + word, ":".join(login)
+        self.knock = False
 
     def password(self, url):
         p = urllib.parse.urlsplit(url)
         return self.login[2] if self.login and self.login[:2] == (p.scheme, p.netloc.lower()) else ""
+
+    def knocks(self, url):
+        """"name:password" if curl has to work out with the site how the password is shown."""
+        return self.login[3] if self.knock and self.password(url) else ""
 
     def secret(self, url):
         """Does this address get something that only the user has?"""
@@ -140,7 +161,7 @@ class Visitor:
         referer = "" if a.scheme == "https" and b.scheme != "https" else \
             self.referer if a.netloc == b.netloc else f"{a.scheme}://{a.netloc}/" if a.netloc else ""
         return {"User-Agent": self.agent, **({"Referer": referer} if referer else {}),
-                **({"Cookie": cookie} if cookie else {}), **({"Authorization": password} if password else {})}
+                **({"Cookie": cookie} if cookie else {}), **({"Authorization": password} if password and not self.knock else {})}
 
 
 def web_open(url, headers=None):
@@ -157,10 +178,52 @@ def web_open(url, headers=None):
         raise UserError("no_connection")
 
 
+class _Curled:
+    """The answer to a request that curl makes, because it knows how to show a password by Digest or Kerberos."""
+
+    def __init__(self, url, headers, visitor):
+        extra = {**visitor.headers(url), **(headers or {})}
+        way, secret = net.curl(url)
+        lines = [*secret, *(f'header = "{k}: {_quoted(v)}"' for k, v in extra.items()), f'user = "{_quoted(visitor.knocks(url))}"']
+        self.process = subprocess.Popen([CURL, "-q", "-s", "-N", "-g", "-i", "--anyauth", "--connect-timeout", "10", "--speed-limit", "1", "--speed-time", "30",
+                                         *way, "-K", "-", url], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        try:
+            self.process.stdin.write("\n".join([*lines, ""]).encode("utf-8"))
+            self.process.stdin.close()
+        except OSError:
+            pass
+        self.status, found = _read_head(self.process.stdout)
+        self.headers = http.client.HTTPMessage()
+        for k, v in found.items():
+            self.headers[k] = v
+        if not self.status:
+            self.close()
+            raise UserError("no_connection")
+
+    def read(self, n=-1):
+        return self.process.stdout.read(n)
+
+    def read1(self, n=-1):
+        return self.process.stdout.read1(n)
+
+    def close(self):
+        _end(self.process)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def _quoted(text):
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def follow(url, headers=None, visitor=None):
     """GET and follow redirects by hand, so that the token and cookies only go where they belong."""
     for _ in range(10):
-        r = web_open(url, {**(visitor.headers(url) if visitor else {}), **(headers or {})})
+        r = _Curled(url, headers, visitor) if visitor and visitor.knocks(url) else web_open(url, {**(visitor.headers(url) if visitor else {}), **(headers or {})})
         if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             r.close()
             try:
@@ -327,8 +390,19 @@ def _torrents():
 def _direct(url, visitor=None):
     final, r = follow(url, {"Range": "bytes=0-0"}, visitor)
     with r:
-        if r.status == 401 and re.match(r"\s*basic\b", r.headers.get("WWW-Authenticate") or "", re.I):
-            raise UserError("password_wrong" if visitor and visitor.password(final) else "password_missing")
+        ways = ", ".join(r.headers.get_all("WWW-Authenticate") or ()) if r.status == 401 else ""
+        if re.search(r"(^|,)\s*(basic|digest|negotiate)\b", ways, re.I):
+            r.close()
+            known = visitor and visitor.password(final)
+            if known and visitor.knock or known and not re.search(r"(^|,)\s*(digest|negotiate)\b", ways, re.I):
+                raise UserError("password_wrong")
+            if not known:
+                login = sites.login(final)
+                if not login:
+                    raise UserError("password_missing")
+                visitor = signed(final, login, visitor)[1]
+            visitor.knock = not re.search(r"(^|,)\s*basic\b", ways, re.I)
+            return _direct(url, visitor)
         if r.status not in (200, 206):
             raise status_error(r.status, False)
         h = r.headers
@@ -853,8 +927,9 @@ def open_range(device, remote, link, lo, hi):
     way, secret = net.curl(link) if device == "pc" else ([], [])
     for name in ("Cookie", "Authorization"):
         if extra and extra.get(name):
-            quoted = extra[name].replace("\\", "\\\\").replace('"', '\\"')
-            secret.append(f'header = "{name}: {quoted}"')
+            secret.append(f'header = "{name}: {_quoted(extra[name])}"')
+    if device == "pc" and remote.visitor and remote.visitor.knocks(link):
+        way, secret = [*way, "--anyauth"], [*secret, f'user = "{_quoted(remote.visitor.knocks(link))}"']
     if way or secret:
         command = [command[0], *way, *(["-K", "-"] if secret else []), *command[1:]]
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1054,6 +1129,7 @@ class Download:
         self.phone_note = "searching" if mode == "always" else "standby"
         self.looking = mode == "always"     # is this download looking for devices?
         self.settled = False                # the number of connections of the computer is found
+        self.fixed = 0                      # connections the user has set, 0: none
         self.starting = 0                   # connections that begin together and share the work out evenly
         self.pace = {}                      # device -> bytes per second of one connection, when it ended last
         self.delay = {}                     # device -> seconds until a new connection brings something
@@ -1134,7 +1210,8 @@ class Download:
                          if e.remote.ranges and e.remote.size > 0}
             threads = []
             if any(self.free.values()):
-                self.starting = count = ftp.CONNECTIONS if self.ftp else WORKERS
+                self.fixed = min((n for e in self.entries if (n := connections(e.remote.page_url))), default=0)
+                self.starting = count = min(self.fixed or 99, ftp.CONNECTIONS) if self.ftp else self.fixed or WORKERS
                 threads = [self._spawn("pc") for _ in range(count)]
                 grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
                 grower.start()
@@ -1274,7 +1351,7 @@ class Download:
             before = self.bytes["pc"]
             over = self.arrived.wait(GROW_WAIT) or self.halt.is_set() or self._finished_all()
             return 0 if over else (self.bytes["pc"] - before) / GROW_WAIT
-        if self.ftp:                        # more connections are more likely refused than faster
+        if self.ftp or self.fixed:          # more connections are more likely refused than faster, or not wanted
             self.settled = True
             return
         self.arrived.wait(1.5)
@@ -1354,7 +1431,7 @@ class Download:
                         wake(s, s in woken)
                         woken[s] = time.time()
                     crew[s] = [t for t in crew.get(s, []) if t.is_alive()]
-                    while len(crew[s]) < _room.get(s, WORKERS) and not self._finished_all() and not self.halt.is_set():
+                    while len(crew[s]) < min(_room.get(s, WORKERS), self.fixed or 99) and not self._finished_all() and not self.halt.is_set():
                         crew[s].append(self._spawn(s))
             self._drop_stuck()
             self.arrived.wait(0.2)          # notice the end at once
@@ -2069,6 +2146,8 @@ def _read_head(stream):
             k, _, v = line.decode("latin-1").partition(":")
             headers[k.strip().lower()] = v.strip()
         code = int(first[1]) if first[1].isdigit() else 0
+        if code == 401 and hasattr(stream, "peek") and stream.peek(5)[:5] == b"HTTP/":      # curl shows the password now
+            continue
         if code >= 200 or not code:
             return code, headers
 

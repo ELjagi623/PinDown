@@ -100,7 +100,7 @@ class _Web:
         self.visitor = core.Visitor()
         if visitor:
             self.visitor.referer, self.visitor.agent = visitor.referer, visitor.agent
-            self.visitor.cookies, self.visitor.login = list(visitor.cookies), visitor.login
+            self.visitor.cookies, self.visitor.login, self.visitor.knock = list(visitor.cookies), visitor.login, visitor.knock
         self.lock, self.idle, self.busy, self.closed = threading.Lock(), {}, set(), False
 
     def headers(self, url, cookies=True):
@@ -940,7 +940,7 @@ class StreamDownload:
         self.web = None
         self.queue, self.active, self.left = deque(), set(), 0
         self.tracks, self.fraction, self.base = [], 0.0, 0
-        self.limit, self.calm, self.rest_until = WORKERS, 0.0, 0.0
+        self.limit, self.calm, self.rest_until, self.fixed = WORKERS, 0.0, 0.0, 0
         self.times = deque(maxlen=50)                   # how long the last parts took
         self.keys, self.key_lock = {}, threading.Lock()
         self.renewed, self.renew_lock, self.inherit = 0.0, threading.Lock(), False
@@ -1009,7 +1009,9 @@ class StreamDownload:
             self._prepare()
             if shutil.disk_usage(self.work).free < 2 * self.remote.size - self.base + 200 * 1024 * 1024:
                 raise UserError("disk_full", size=f"{2 * self.remote.size / 1e9:.1f} GB")
-            threads = [self._spawn("pc", i) for i in range(WORKERS)]
+            self.fixed = core.connections(self.remote.page_url)
+            self.limit = self.fixed or WORKERS
+            threads = [self._spawn("pc", i) for i in range(self.limit)]
             for work in (self._grow, self._watch):
                 threading.Thread(target=self._safely, args=(work, threads), daemon=True).start()
             kind = self._join(entry)
@@ -1242,6 +1244,9 @@ class StreamDownload:
             before = self.bytes["pc"]
             over = self.halt.wait(core.GROW_WAIT / 2)
             return 0 if over or not self.left else (self.bytes["pc"] - before) / core.GROW_WAIT * 2
+        if self.fixed:                                  # the user has set the number
+            self.settled = True
+            return
         self.halt.wait(1)
         while self.cap.holding() and self.left and not self.halt.wait(1):
             pass
@@ -1560,7 +1565,7 @@ class StreamDownload:
             self.times.append(time.time() - part.began)
             if device == "pc" or not self.offline:      # others may have a network of their own
                 self.fail_since = self.last_fail = self.offline = None
-            if self.limit < WORKERS and time.time() - self.calm > 5:    # the site is content again
+            if self.limit < (self.fixed or WORKERS) and time.time() - self.calm > 5:    # the site is content again
                 self.limit, self.calm = self.limit + 1, time.time()
             self.news.notify_all()
 

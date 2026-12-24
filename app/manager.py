@@ -428,7 +428,8 @@ class Manager:
             if not new or old and old.cookie(t["link"]) == new:         # the user has not signed in yet
                 return False
             visitor.referer = visitor.referer or t["page"]
-            visitor.login = visitor.login or old and old.login
+            if not visitor.login and old:
+                visitor.login, visitor.knock = old.login, old.knock
             self.visitors[t["link"]] = visitor
             self.found.pop(t["link"], None)
         if run:

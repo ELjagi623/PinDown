@@ -24,7 +24,11 @@ def is_ftp(url):
 def _login(visitor, url):
     """(name, password) as curl's configuration takes them, or None."""
     header = visitor.password(url) if visitor else ""
-    return base64.b64decode(header[6:]).decode("utf-8", "replace") if header else None
+    if not header:
+        from . import core
+        known = core.sites.login(url)
+        return ":".join(known) if known else None
+    return base64.b64decode(header[6:]).decode("utf-8", "replace")
 
 
 def _command(url, login, more, direct=False):
