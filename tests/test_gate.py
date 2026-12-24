@@ -39,6 +39,7 @@ class Server(http.server.ThreadingHTTPServer):
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen, limit = [], {}                    # (host, path, Range); path -> bytes after which the server hangs up, once
+    mute = {}                               # path -> how often it says nothing
     whole = False                           # it knows no parts, like Steam's own servers
 
     def log_message(self, *a):
@@ -48,6 +49,11 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.seen.append((self.headers["Host"], self.path, self.headers.get("Range")))
         if len(self.headers.get_all("Host")) != 1:              # what real servers do
             self.send_error(400)
+            return
+        if self.mute.get(self.path):
+            self.mute[self.path] -= 1
+            time.sleep(20)
+            self.close_connection = True
             return
         number, _, size = self.path.rpartition("/")[2].partition("x")
         data = piece(int(number)) * int(size or 1)
@@ -118,7 +124,7 @@ class Setting:
     """A server, this computer and other devices, each with its line, and a gate."""
 
     def __init__(self, *rates, **k):
-        Site.seen, Site.limit, Site.whole = [], {}, False
+        Site.seen, Site.limit, Site.mute, Site.whole = [], {}, {}, False
         self.server = Server(("127.0.0.1", 0), Site)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.port = self.server.server_port
@@ -233,6 +239,26 @@ class GateTests(unittest.TestCase):
             fetch(s, 1, 1)
             self.assertEqual(s.bad, [])
             self.assertEqual(Site.seen[-1][2], "bytes=300000-")
+
+    def test_this_computer_alone_tries_twice(self):
+        """Steam gives up the gate, and the other devices with it, as soon as one piece fails."""
+        for whole in (False, True):
+            s = self.make(0)
+            Site.whole, Site.limit["/depot/1/chunk/0"] = whole, 300000
+            fetch(s, 1, 1)
+            self.assertEqual((s.bad, len(Site.seen)), ([], 2))
+        s = self.make(0)
+        Site.mute["/depot/1/chunk/0"] = 1
+        self.assertLess(fetch(s, 1, 1), G.MUTE + 2)
+        self.assertEqual((s.bad, len(Site.seen)), ([], 2))
+
+    def test_not_more_than_twice(self):
+        s = self.make(0)
+        Site.mute["/depot/1/chunk/0"] = 9
+        began = time.monotonic()
+        self.assertEqual(ask(s)[0], 502)
+        self.assertLess(time.monotonic() - began, G.MUTE + G.STALL + 2)
+        self.assertEqual(len(Site.seen), 2)
 
     def test_a_device_that_cannot_reach_the_server(self):
         s, tries = self.make(0, 0), []

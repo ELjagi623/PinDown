@@ -26,6 +26,7 @@ STEAM = ("steamcontent.com", "steampipe.akamaized.net", "steampipe-kr.akamaized.
 HOP = {"connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "proxy-authorization"}
 PAGE = ("Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode")        # what only browsers send
 STALL = 8                       # seconds without a byte after which another device brings the rest of a piece
+MUTE = 4                        # seconds for which this computer waits for an answer before it asks once more: Steam waits little longer
 SLOW = 30e3                     # and the same for one connection of another device that is slower than this many bytes per second
 AWAY = 120                      # seconds for which a device is not asked again for a server it could not reach
 SOON = 10                       # the same if it has brought something from there before: a cable that was moved, for example
@@ -236,11 +237,11 @@ class Gate:
         send = {k: v for k, v in headers.items() if k.lower() not in HOP | {"host", "content-length"}}      # Steam writes it "host"; twice is refused
         send["Host"] = host if port == 80 else f"{host}:{port}"
         stay = "close" not in (headers.get("Connection") or "").lower()
-        got, total, begun, again, tried = 0, None, False, True, []      # `again`: another one could bring the rest
-        while way := self._choose(host, tried):
+        got, total, begun, again, tried, once = 0, None, False, True, [], []       # `again`: another one could bring the rest
+        while way := self._choose(host, tried + once) or once and self._choose(host, tried):
             conn, fine = None, False
             try:
-                conn, answer = self._request(way, host, port, method, path, {**send, "Range": f"bytes={got}-"} if got else send)
+                conn, answer = self._request(way, host, port, method, path, {**send, "Range": f"bytes={got}-"} if got else send, STALL if once or way.device != "pc" else MUTE)
                 length, skip = answer.length, 0
                 if way.device != "pc" and answer.status not in (200, 206):
                     raise _Refused(answer.status)
@@ -285,7 +286,7 @@ class Gate:
                 if self.halt.is_set():
                     return False
                 self._fail(way, host, SOON if got else AWAY, not isinstance(e, _Refused))
-                tried.append(way)
+                (tried if once or way.device != "pc" else once).append(way)        # nobody else may be there: this computer tries twice
                 if not again:
                     return False
             finally:
@@ -303,8 +304,8 @@ class Gate:
         except OSError:
             raise _Gone
 
-    def _request(self, way, host, port, method, path, headers):
-        """(connection, answer) from this device. Steam asks here without encryption; from here on it is used where the server can."""
+    def _request(self, way, host, port, method, path, headers, wait):
+        """(connection, answer) from this device, which has `wait` seconds for its first word. Steam asks here without encryption; from here on it is used where the server can."""
         while True:
             secure = port == 443 or port == 80 and host not in self.plain
             conn = self._waiting(way, host, secure)
@@ -333,8 +334,11 @@ class Gate:
                     self._drop(sock)
                     raise
             try:
+                conn.sock.settimeout(wait)
                 conn.request(method, path, headers=headers)
-                return conn, conn.getresponse()
+                answer = conn.getresponse()
+                conn.under.settimeout(STALL)
+                return conn, answer
             except (OSError, http.client.HTTPException) as e:
                 self._keep(way, conn, False)
                 if not old or isinstance(e, TimeoutError):
