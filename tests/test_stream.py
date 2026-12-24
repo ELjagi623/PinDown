@@ -31,8 +31,12 @@ core.SITE_PATIENCE = 6
 
 
 def encrypt(data):
-    """AES-128-CBC by Windows, the opposite of stream._aes_cbc."""
+    """AES-128-CBC by the system, the opposite of stream._aes_cbc."""
     data += bytes([16 - len(data) % 16]) * (16 - len(data) % 16)
+    if not core.WINDOWS:
+        out, size = ctypes.create_string_buffer(len(data)), ctypes.c_size_t
+        assert not ctypes.CDLL("/usr/lib/libSystem.dylib").CCCrypt(0, 0, 0, KEY, size(16), IV, data, size(len(data)), out, size(len(data)), ctypes.byref(size()))
+        return out.raw
     lib, a, k, got = ctypes.WinDLL("bcrypt"), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_ulong()
     mode, out = "ChainingModeCBC\0".encode("utf-16-le"), ctypes.create_string_buffer(len(data))
     lib.BCryptOpenAlgorithmProvider(ctypes.byref(a), ctypes.c_wchar_p("AES"), None, 0)
@@ -283,7 +287,7 @@ class StreamTest(unittest.TestCase):
         Site.ranges = False                             # a site that always sends everything
         self.film("r/i.m3u8", 300, 12, name="B")
 
-    @unittest.skipUnless(core.WINDOWS, "uses the Windows cipher")
+    @unittest.skipUnless(core.WINDOWS or sys.platform == "darwin", "uses the cipher of the system")
     def test_open_encryption(self):
         Site.files.update({f"e/{i}.ts": encrypt(SAMPLE[f"ts/s{i}.ts"]) for i in range(6)})
         Site.files["e/k"] = KEY

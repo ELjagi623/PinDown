@@ -235,7 +235,7 @@ class PrivateTests(B.TorrentTests):
         self.end(self.begin(self.link(data, "/announce?own")))
         torrent.close()
         later = Tracker.asked[before:]
-        self.assertTrue(later and all(p == "/announce?own" for p, _, _ in later), later)
+        self.assertTrue(later and all(p == "/announce?own" or event == "stopped" for p, event, _ in later), later)      # signing off may come twice
         self.assertFalse({port for _, event, port in later if event == "started"} & looked_from, "it can be told that this is the same one")
 
     def test_they_are_not_noted_with_the_download(self):

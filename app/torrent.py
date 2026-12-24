@@ -39,7 +39,7 @@ CONNECTIONS = 200                 # to peers, from this computer
 KNOWN = 5000                      # addresses of peers to remember
 WRITTEN = 300                     # seconds until a complete download must be on the disk
 HOLD = 3                          # seconds in which only the trackers that a magnet link names are asked
-SOON, SOON_LEAST = 20, 16 * 1024 * 1024         # seconds, and bytes: what a player needs next is fetched before all else
+SOON, SOON_LEAST = 20, 2_000_000                  # seconds, and bytes: what a player needs next is fetched before all else. Of much more, the first come late
 FEW = 4                           # so many peers that send are no loss for the computer, whatever they bring
 GIFT = 12                         # seconds until it shows whether peers that were returned make the computer faster
 

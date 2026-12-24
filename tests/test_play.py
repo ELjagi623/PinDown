@@ -437,7 +437,9 @@ class TorrentPlayTests(B.TorrentTests):
     def test_pause_under_the_player(self):
         with mock.patch.multiple(play, LEAST=256 * 1024):
             id, whole = self.begin({"film.mkv": 12_000_000, "b.txt": 10}, 800_000)
-            r = Reader(self.play(id, "film.mkv"))
+            address = self.play(id, "film.mkv")
+            self.assertLess(self.m.jobs[id].job.done, 5_000_000, "the first pieces waited among the others")
+            r = Reader(address)
             got = r.read(400_000)
             self.m.pause(id)
             self.until(id, "paused")
