@@ -37,7 +37,9 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
-- **Speed limit and schedule**: limit the total speed of all downloads, or set a start time, such as during the night.
+- **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
+- **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored.
+- **Speed limit and schedule**: limit the speed of all downloads or of a single one, or set a start time, such as during the night.
 - **Several links at once**: paste a list of links; PinDown checks each one and adds them together.
 - **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Files are checked against their published checksums, as are GitHub release files.
 - **FTP and FTPS**: downloads `ftp://` and `ftps://` links in segments where the server allows it, with resume. Only the computer takes part.
@@ -82,7 +84,7 @@ If a computer is connected by network cable and Wi-Fi at the same time, or has a
 
 A connection takes part only if the system confirms that it is a physical network cable or Wi-Fi adapter on an unmetered network. The following never take part: phones connected by USB or Bluetooth, mobile broadband modems, VPNs, virtual machines, and adapters that cannot be identified. Hotspots of iPhones and Android phones are recognized by their network settings and excluded as well.
 
-Whether a router itself uses a mobile network cannot be determined by software. A connection therefore joins automatically only if it uses the same router and the same local network as the main connection. In any other network, the device list shows the adapter as **Unconfirmed**, and PinDown sends nothing through that connection until you select it and confirm that the network is not a mobile network. The confirmation applies to that network only and can be withdrawn in **Settings > Devices**. Campus networks may require it once for each building.
+Whether a router itself uses a mobile network cannot be determined by software. A connection therefore joins automatically only if it uses the same router and the same local network as the main connection. In any other network, the device list shows the adapter as **Unconfirmed**, and PinDown does not access the internet through that connection until you select it and confirm that the network is not a mobile network. The confirmation applies to that network only and can be withdrawn in **Settings > Devices**. Campus networks may require it once for each building.
 
 While a VPN carries all traffic, or a proxy applies to the download, only the main connection is used. Files that require sign-in are also downloaded through the main connection only.
 
@@ -161,7 +163,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | iPhone and iPad over USB | Tested on an iPhone, Windows only |
 | iPhone and iPad over Wi-Fi | iOS 15 or later, not yet tested on a physical device |
 | Several computers | Tested between PinDown instances on one network |
-| Several connections on one computer | Selection and binding tested on Windows 11 with one physical adapter, and with a simulated second one; not yet with two physical adapters, nor on a Mac |
+| Several connections on one computer | Selection and binding tested on Windows 11 with one physical adapter, and with a simulated second one; on a Mac, only the selection was checked; not yet with two physical adapters |
 | BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
 | Sending files | Tested in both directions with an Android 12 phone over USB, and between PinDown instances on one computer; not yet between two devices on one Wi-Fi, nor on a Mac |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
