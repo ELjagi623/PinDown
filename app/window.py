@@ -1224,7 +1224,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if self._tray and self._settings["background"] == "on":
             threading.Thread(target=self._to_background, daemon=True).start()
             return False
-        if self._busy():
+        if self._busy() or self._steam and self._steam.needed():
             # Ask in the page. It must not be called from inside this event, or both sides wait for ever.
             threading.Thread(target=self._run, args=("askToQuit()",), daemon=True).start()
             return False
@@ -1385,7 +1385,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             self._pop("background", FAILED)
 
     def _ask_to_quit(self):
-        if self._busy():
+        if self._busy() or self._steam and self._steam.needed():
             self._show()
             self._run("askToQuit()")
         else:

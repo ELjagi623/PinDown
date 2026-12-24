@@ -122,6 +122,26 @@ class TellingTests(Case):
         self.assertEqual((self.client.said, self.client.value, self.s.gate), ([address, ""], "", None))
         self.assertEqual(self.told, [])
 
+    def test_switched_off_in_the_middle_the_gate_stays_until_steam_rests(self):
+        """The real Steam finds no server for its next download if the gate vanishes while it brings something."""
+        self.client.start()
+        self.step(3)
+        gate, address = self.s.gate, self.client.value.strip()
+        gate.came = time.monotonic()
+        self.assertTrue(self.s.needed())
+        self.mode = ""
+        self.step(3)
+        self.assertEqual((self.client.said, self.s.gate, self.s.ways, self.s.speeds), ([address, ""], gate, {}, {}))
+        self.mode = "auto"                      # on again: the same gate
+        self.step(3)
+        self.assertEqual((self.client.said, self.s.gate, self.s.note), ([address, "", address], gate, "steam_ready"))
+        self.mode = ""
+        self.step()
+        gate.came -= S.LINGER
+        self.step()
+        self.assertEqual((self.client.said[-1], self.s.gate, self.s.needed()), ("", None, False))
+        self.assertEqual(len(self.client.said), 4)
+
     def test_taken_back_when_pindown_closes(self):
         self.client.start()
         self.step(2)
@@ -358,6 +378,21 @@ class DownloadTests(Case):
             self.assertEqual(self.step(), "steam_ready")
             self.client.log("content", f"AppID {APP} update started : download 5/5, store 0/0")         # there is nothing to fetch
             self.assertEqual(self.step(), "steam_ready")
+
+    def test_a_steam_that_finds_no_server_any_more(self):
+        """After the gate has vanished in the middle, only a new start of Steam helps. The user is told, once for each time."""
+        self.client.start()
+        self.step(3)
+        self.client.log("content", "No target sources connected")       # for reasons of its own
+        self.step()
+        self.assertEqual(self.told, [])
+        self.client.log("content", f"Enabling local content cache at '{self.client.value}' as directed {S.NAME}")
+        self.client.log("content", f"Forgetting cache type 'SLS' on host '{self.client.value}' due to chunk timeout.")
+        self.step()
+        self.assertEqual(self.told, [], "it may go on by itself")
+        self.client.log("content", "No target sources connected", ago=-2)
+        self.step(3)
+        self.assertEqual(self.told, [("steam_lost", "steam_lost_note")])
 
     def test_a_silent_steam_does_not_download(self):
         self.client.start()

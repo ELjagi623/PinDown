@@ -976,7 +976,7 @@ function drawUpdate(u) {
 $("#update-do").onclick = () => ({ available: api.update_get, ready: api.update_install }[news.state] || api.update_check)();
 
 window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").value = ""; drawList(); choose(id, true); };
-window.askToQuit = () => { if (!$("#quit").open) $("#quit").showModal(); };
+window.askToQuit = () => { $("#quit-steam").hidden = !steamNeeds; if (!$("#quit").open) $("#quit").showModal(); };
 $("#quit-now").onclick = () => api.quit();
 
 $("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; picking = false; if (picked.size > 1) choose(chosen); $(".list").scrollTop = 0; drawList(); } };

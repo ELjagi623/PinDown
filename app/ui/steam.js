@@ -1,5 +1,6 @@
 "use strict";
 /* Steam downloads through all devices, see steam.py: the line above the list, and the words in the settings. */
+let steamNeeds = false;                                 // Steam downloads through PinDown now
 let steamAway = false;                                  // the hint was dismissed
 const steamWords = (s) => {
   const more = { steam_refused: "steam_usual", steam_failed: "steam_usual", steam_apart: "steam_apart_note" }[s.note];
@@ -7,6 +8,7 @@ const steamWords = (s) => {
 };
 function drawSteam(s) {
   $("#steam-line").hidden = !s;
+  steamNeeds = !!s && s.needed;
   if (!s) return;
   put($("#steam-note"), steamWords(s));
   const apart = !s.active && s.note === "steam_apart", box = $("#steam > div"), game = s.title !== "Steam";

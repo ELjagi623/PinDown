@@ -26,6 +26,7 @@ STARTED = 60                    # seconds after which a Steam that has not said 
 ANSWER = 15                     # seconds for Steam to take the setting
 AFTER = 5                       # seconds a download has to take before other devices are called, as long as they are "automatic"
 SHOWN = 15                      # seconds without a piece until the window says no more that Steam downloads
+LINGER = 75                     # seconds without a piece until the gate may close, see `_part`; Steam closes its connections after 61
 STAY = 120                      # seconds without a piece until the other devices may rest
 APART = 10                      # seconds until a download that does not come here is worth a word
 SIGN = 90                       # seconds; a Steam that downloads writes its speed into the log every minute
@@ -144,6 +145,7 @@ class Watch:
         self.apps, self.app = {}, None                      # id -> what is known about its download; the one that moves
         self.cache, self.sign = "", 0.0                     # the cache Steam uses now; when it was last seen downloading
         self.names = {}
+        self.broken, self.lost = False, 0.0                 # it gave the cache up; when it found no server after that
 
     def look(self, carried=0):
         """`carried`: bytes that went through the gate so far."""
@@ -159,6 +161,7 @@ class Watch:
         for when, line in self.content.new():
             if line.startswith("Client version:"):
                 self.apps, self.app, self.cache, self.sign = {}, None, "", 0.0
+                self.broken, self.lost = False, 0.0
             elif m := re.match(r"AppID (\d+) update started : download (\d+)/(\d+)", line):
                 self.apps[m[1]] = {"done": int(m[2]), "size": int(m[3]), "from": carried, "began": when}
                 if int(m[3]) > int(m[2]):                   # else it has everything already
@@ -179,7 +182,9 @@ class Watch:
             elif m := re.match(rf"Enabling local content cache at '([^']*)' as directed {NAME}", line):
                 self.cache = m[1].strip()
             elif (m := re.match(r"Forgetting cache type '\w+' on host '([^']*)'", line)) and m[1].strip() == self.cache:
-                self.cache = ""
+                self.cache, self.broken = "", self.cache.startswith("127.0.0.1:")
+            elif line.startswith("No target sources connected") and self.broken:
+                self.lost = when
 
     def downloading(self):
         """Does Steam download now, by its own words?"""
@@ -220,7 +225,8 @@ class Steam:
         self.ways, self.began, self.told = {}, 0.0, None        # who helps; since when Steam downloads; the download the user knows about
         self.marks, self.speeds = deque(), {}
         self.asked, self.here = -9e9, False
-        self.scout = None
+        self.scout, self.parting = None, False
+        self.lost = 0.0                             # the lost download the user knows about
         self.thread = threading.Thread(target=self._run, name="steam", daemon=True)
 
     def start(self):
@@ -241,9 +247,11 @@ class Steam:
                 return
             mode = self.mode()
             if not mode or mode == "off":
-                self._leave()
+                self._part()
                 self.note = "steam_off" if mode else ""
                 return
+            if self.parting:                        # switched on again in the meantime
+                self.parting, self.said, self.tries = False, 0.0, 0
             now = time.monotonic()
             if now - self.asked > (2 if self.here else 10) or not self.note:
                 self.asked, self.here = now, self.client.find()
@@ -267,6 +275,9 @@ class Steam:
             from . import gate
             self.gate = gate.Gate(lambda: self.ways, PORTS)
         address = f"127.0.0.1:{self.gate.port}"
+        if w.lost > max(began, self.lost) and time.time() - w.lost < SIGN:
+            self.lost = w.lost
+            self.tell("steam_lost", "steam_lost_note")
         if w.value == address and w.since > began:
             if self.refused:
                 self._refuse("")
@@ -371,7 +382,7 @@ class Steam:
         size, done = app.get("size", 0), 0
         if size and g:
             done = min(app["done"] + max(g.total - app["from"], 0), size)
-        return {"note": self.note, "active": self.active(), "title": self.title(), "speed": speed, "done": done, "size": size,
+        return {"note": self.note, "active": self.active(), "needed": self.needed(), "title": self.title(), "speed": speed, "done": done, "size": size,
                 "left": (size - done) / speed if size and speed > 1e4 else None}
 
     # ---------------------------------------------------------------- the end
@@ -383,11 +394,34 @@ class Steam:
                 self._refuse("")
             self.said, self.tries = 0.0, 0
 
+    def needed(self):
+        """Does Steam use the gate, so that it should not close now?"""
+        return bool(self.gate and time.monotonic() - self.gate.came < LINGER)
+
+    def _part(self):
+        """Switched off: take the setting back, but bring what Steam is downloading to its end, over this computer alone. If the
+        gate vanished in the middle, Steam would finish this download by itself, but could find no server for the next one until
+        it is started again (seen in December 2026)."""
+        if not self.gate:
+            return
+        if not self.parting:
+            self.parting, self.began, self.ways, self.speeds = True, 0.0, {}, {}
+            self.marks.clear()
+            self._take_back()
+        if not self.needed():
+            self._leave()
+
+    def _take_back(self):
+        """True if Steam was told."""
+        g, w = self.gate, self.watch
+        if g and w and (self.said and not self.refused or w.value == f"127.0.0.1:{g.port}") and self.session and self.client.alive() == self.session:
+            self.client.say("")
+            return True
+
     def _leave(self, wait=0):
         """Take the setting back, then close the gate. A download that is running goes on by itself, straight from the servers."""
         gate, w = self.gate, self.watch
-        if gate and w and (self.said and not self.refused or w.value == f"127.0.0.1:{gate.port}") and self.session and self.client.alive() == self.session:
-            self.client.say("")
+        if not self.parting and self._take_back():
             end = time.monotonic() + wait
             while time.monotonic() < end:
                 w.look()
@@ -395,7 +429,7 @@ class Steam:
                     break
                 time.sleep(0.1)
         self.gate = self.watch = None
-        self.said, self.tries, self.began, self.ways, self.speeds = 0.0, 0, 0.0, {}, {}
+        self.said, self.tries, self.began, self.ways, self.speeds, self.parting = 0.0, 0, 0.0, {}, {}, False
         self.marks.clear()
         if gate:
             gate.close()
