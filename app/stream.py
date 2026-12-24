@@ -1049,7 +1049,7 @@ class StreamDownload:
     def _free_name(entry):
         stem, ext = os.path.splitext(entry.target)
         k = 0
-        while os.path.exists(entry.target):
+        while os.path.exists(entry.target) and not getattr(entry.remote, "replace", False):
             k += 1
             entry.target = f"{stem} ({k}){ext}"
 

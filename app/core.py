@@ -8,6 +8,7 @@ Other ways to reach a device (without a cable, through a web page) are plugged i
 import base64
 import binascii
 import ctypes
+import email.utils
 import errno
 import hashlib
 import http.client
@@ -282,6 +283,7 @@ class RemoteFile:
         self.page_url, self.path, self.size = page_url, path, size
         self.sha256, self.git_sha1, self.etag, self.ranges = sha256, git_sha1, etag, ranges
         self.release, self.mark = False, None               # one of many files to choose from; what it is known by
+        self.replace, self.modified = False, None           # takes the place of a file of the same name; when the site changed it last
         self._link, self._when, self._lock = None, 0.0, threading.Lock()
 
     @property
@@ -433,6 +435,8 @@ def _direct(url, visitor=None):
         f = RemoteFile(url, os.path.basename(safe_path(name or "")), size, etag=h.get("ETag"), ranges=ranges,
                        visitor=visitor, private=bool(visitor and visitor.secret(final) and not _open_to_all(final, visitor, size)))
         f._link, f._when = final, time.time()
+        when = email.utils.parsedate_tz(h.get("Last-Modified") or "")
+        f.modified = email.utils.mktime_tz(when) if when and when[0] > 1970 else None
         told = re.search(r"#sha256=([0-9a-f]{64})$", url, re.I)         # as Python's package index writes it
         if told:
             f.mark, f.sha256 = f.identity, told[1].lower()
@@ -969,7 +973,7 @@ class _Entry:
         """Pick the final name and load earlier progress."""
         os.makedirs(os.path.dirname(self.target), exist_ok=True)
         r = self.remote
-        if os.path.exists(self.target):
+        if os.path.exists(self.target) and not r.replace:
             if r.size >= 0 and os.path.getsize(self.target) == r.size and (r.sha256 or r.git_sha1):
                 self.finished = True      # checked again at the end
                 self.done = set(range(self.count))

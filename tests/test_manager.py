@@ -273,7 +273,7 @@ class ManagerTests(unittest.TestCase):
                 return f.read()
         code = "".join(read("ui", f) for f in ("index.html", "app.js", "card.js", "common.js")) + read("manager.py") + read("window.py")
         used = set(re.findall(r'data-(?:text|hint|label)="(\w+)"|\bt\("(\w+)"|(?:first|second): "(\w+)"|UserError\("(\w+)"', code))
-        used = {k for group in used for k in group if k} | set(manager.FOLDERS)
+        used = {k for group in used for k in group if k} | set(manager.kinds.FOLDERS)
         texts = json.loads(read("strings.json"))
         self.assertEqual(texts["en"].keys(), texts["zh"].keys())
         self.assertLessEqual(used, texts["en"].keys())

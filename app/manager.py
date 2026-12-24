@@ -1,24 +1,13 @@
 """The list of downloads: what is waiting, running and finished, where files go, and what is remembered."""
 import json
 import os
+import shutil
 import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, net
+from . import after, core, ftp, kinds, net, queues
 
-# Same folder names as Internet Download Manager, so files of both end up together.
-FOLDERS = {"models": "Models", "programs": "Programs", "documents": "Documents", "compressed": "Compressed",
-           "video": "Video", "music": "Music", "other": ""}
-_TYPES = {
-    "models": "gguf ggml safetensors pt pth ckpt onnx h5 tflite mlmodel",
-    "programs": "exe msi msix msixbundle appx appxbundle dmg pkg deb rpm appimage apk xapk iso img jar",
-    "documents": "pdf doc docx ppt pptx xls xlsx txt rtf epub mobi azw3 csv md odt ods odp djvu tex",
-    "compressed": "zip rar 7z gz tgz xz bz2 zst tar lz4 lzma cab",
-    "video": "mp4 mkv mov avi webm wmv flv m4v ts mpg mpeg",
-    "music": "mp3 flac wav m4a aac ogg opus wma ape",
-}
-_BY_TYPE = {ext: name for name, exts in _TYPES.items() for ext in exts.split()}
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
 _KEEP = ("id", "link", "title", "names", "renamed", "folder", "category", "status", "size", "done", "added", "ended",
@@ -34,12 +23,23 @@ def category_of(files, sub):
     name = max(files, key=lambda f: f.size).path.lower()
     if after.volume(name) and after.volume(name)[0][2] in ("split", "part", "old"):      # .7z.001 or .r00 as well
         return "compressed"
-    return _BY_TYPE.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
+    return kinds.usual.by_type.get(name.rsplit(".", 1)[-1], "other") if "." in name else "other"
+
+
+def version(files):
+    """What tells whether a site has a newer file by now."""
+    return [str(f.sha256 or f.git_sha1 or f.etag or "") + f" {f.size} " + str(getattr(f, "modified", None) or "") for f in files]
 
 
 def later(task):
     """Does it wait for the time the user has set?"""
     return task["status"] == "waiting" and (task.get("start") or 0) > time.time()
+
+
+# What a download has besides: its queue; whether it begins without that being started; how often it was tried there; whether it takes
+# the place of a file of the same name; what the site had last; whether it is only a look for something newer; the user's words
+# about it; what the virus scanner said ("scanning", "clean", "threat", "failed").
+_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": ""}
 
 
 def _set(ids):
@@ -137,6 +137,12 @@ class Manager:
         self.undoing = None             # the timer that ends this
         self.alone = {}                 # task id -> (when, Worth.alone)
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
+        kinds.usual = kinds.Kinds(os.path.join(core.HOME, "types.json"))
+        self.queues = queues.Queues(os.path.join(core.HOME, "queues.json"))
+        self.on_queue = lambda queue: None      # a queue has done its work
+        self.back = set()               # ids of downloads that stop now but wait for their queue or the allowance afterwards
+        self.used = self._used()        # the allowance: when its time began, bytes since then
+        self.empty = 0.0                # it is used up until then
         self.tasks = self._load()       # newest first
         self.set_limit(settings.get("limit", "0"))
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -164,6 +170,8 @@ class Manager:
             t.setdefault("relinked", False)
             t.setdefault("limit", "0")
             t.setdefault("saved", 0)
+            for key, usual in _NEW.items():     # since 1.5
+                t.setdefault(key, usual)
             # What was active when PinDown closed carries on, also what earlier versions gave up for want of a network.
             if t["status"] == "running" or t["status"] == "error" and (t["error"] or {}).get("key") == "no_connection":
                 t["status"], t["error"] = "waiting", None
@@ -177,6 +185,9 @@ class Manager:
             with open(self.path + ".tmp", "w", encoding="utf-8") as f:
                 f.write(data)
             os.replace(self.path + ".tmp", self.path)
+            if self.used[0]:
+                with open(os.path.join(core.HOME, "allowance.json"), "w", encoding="utf-8") as f:
+                    json.dump(self.used, f)
         except OSError:
             pass
 
@@ -188,7 +199,7 @@ class Manager:
         given, streams = link, _streams()
         if visitor:
             self.visitors[self.address(link)] = visitor
-        visitor = visitor or self.visitors.get(self.address(link))
+        visitor = core.introduced(link, visitor or self.visitors.get(self.address(link)))
         if streams and not ftp.is_ftp(link) and streams.is_stream(link):
             try:
                 link, visitor = core.signed(*core.links.split(link), visitor)
@@ -243,8 +254,12 @@ class Manager:
         return self.choose(link, min(pictures, key=lambda c: abs(c.height - height)).label)
 
     def folder_for(self, category):
-        name = FOLDERS.get(category, "") if self.settings["sort"] == "on" else ""
-        return os.path.join(self.settings["folder"], name) if name else self.settings["folder"]
+        return kinds.usual.folder(category, self.settings["folder"]) if self.settings["sort"] == "on" else self.settings["folder"]
+
+    @staticmethod
+    def category(link, files, sub):
+        """The type of a download. What the user has set for its site goes first."""
+        return not sub and kinds.usual.of_site(link, max(files, key=lambda f: f.size).path) or category_of(files, sub)
 
     def same(self, link):
         """An unfinished download of this link, if there is one."""
@@ -260,11 +275,12 @@ class Manager:
             return "active" if any(t["status"] != "finished" for t in mine) else \
                 "finished" if any(t["paths"] and os.path.exists(after._long(t["paths"][0])) for t in mine) else ""
 
-    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None):
-        """Put a link that was looked up on the list. `start`: not before this time. Returns the task."""
+    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None, queue="", replace=None):
+        """Put a link that was looked up on the list. `start`: not before this time; `queue`: only when this one is started;
+        `replace`: take the place of a file of the same name (None: as the settings say). Returns the task."""
         sub, files = found or self.found[link]
         files = [files[i] for i in picks] if picks is not None else files
-        category, link = category or category_of(files, sub), self.address(link)
+        category, link = category or self.category(link, files, sub), self.address(link)
         release = getattr(files[0], "release", False)
         if release and len(files) == 1:     # one of many: from here on it is a download like any other
             link, sub = files[0].page_url, ""
@@ -280,8 +296,8 @@ class Manager:
                 old = next((t for t in self.tasks if t["torrent"] == torrent and t["names"] == names and t["status"] != "finished"), None)
             if old and old["names"] == names:
                 self.resume(old["id"])
-                if start and old["status"] == "waiting":
-                    old["start"] = start
+                if old["status"] == "waiting":
+                    old["start"], old["queue"], old["now"] = start or old["start"], queue or old["queue"], not queue and not start
                 return old
             renamed = None
             if len(files) == 1 and not sub:
@@ -297,6 +313,7 @@ class Manager:
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "stream": any(getattr(f, "stream", False) for f in files)}
+            task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace)
             self.tasks.insert(0, task)
             self.rev += 1
         return task
@@ -308,7 +325,7 @@ class Manager:
                 "category": category_of([core.RemoteFile("", names[0], size)], "") if len(names) == 1 else "other", "status": "finished", "size": size,
                 "done": size, "added": time.time(), "ended": time.time(), "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None,
                 "paths": paths, "unpacked": None, "missing": 0, "limit": "0", "saved": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False,
-                "page": "", "signed": False, "relinked": False}
+                "page": "", "signed": False, "relinked": False, **_NEW}
         with self.lock:
             self.tasks.insert(0, task)
             self.rev += 1
@@ -338,20 +355,22 @@ class Manager:
             for t in self.tasks:
                 if (ids is None or t["id"] in ids) and t["status"] in ("waiting", "running"):
                     run = self.jobs.get(t["id"])
+                    self.back.discard(t["id"])
                     if run:
                         run.stop()
                     else:
                         t["status"] = "paused"
+                    t["now"] = False
                     self.rev += 1
 
     def resume(self, ids=None):
         with self.lock:
             ids = _set(ids)
             for t in self.tasks:
-                if (ids is None or t["id"] in ids) and (t["status"] in ("paused", "error") or ids and later(t)):
+                if (ids is None or t["id"] in ids) and (t["status"] in ("paused", "error") or ids and (later(t) or self.held(t))):
                     t["status"], t["error"] = "waiting", None
                     if ids:                     # "Resume all" does not start what is planned for the night
-                        t["start"] = None
+                        t["start"], t["now"] = None, bool(t["queue"])
                     self.rev += 1
 
     def move(self, ids, other=None, after=False):
@@ -381,6 +400,93 @@ class Manager:
                 if t["id"] in ids and t["status"] != "finished":
                     t["limit"] = megabytes
                     self.rev += 1
+
+    # ---- other places and names
+
+    def _aside(self, t):
+        """Stop a download so that its files can be moved. Returns the status it had. Not while holding the lock."""
+        with self.lock:
+            run, status = self.jobs.get(t["id"]), t["status"]
+            if run:
+                run.stop()
+        if run:
+            if not run.ended.wait(15):
+                raise core.UserError("file_error", detail="")
+            end = time.time() + 5
+            while t["id"] in self.jobs and time.time() < end:       # the loop takes note of the end
+                time.sleep(0.05)
+        return status
+
+    def place(self, id, folder=None, name=None):
+        """Move a download into another folder, or give its file another name. What has come already goes along. Raises UserError."""
+        t = self._task(id)
+        if not t:
+            return
+        if t["torrent"] and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
+            raise core.UserError("not_movable")
+        name = os.path.basename(core.safe_path(name)) if name else None
+        before, folder = self._aside(t), os.path.normpath(folder or t["folder"])
+        moved = []
+
+        def move(old, new):
+            if core.same_name(old) != core.same_name(new) or old != new:
+                os.makedirs(after._long(os.path.dirname(new)), exist_ok=True)
+                shutil.move(after._long(old), after._long(new))
+                moved.append((old, new))
+        try:
+            with self.lock:
+                if t["status"] == "finished":
+                    if not t["paths"] or any(not os.path.exists(after._long(p)) for p in t["paths"]):
+                        raise core.UserError("file_gone")
+                    if len(t["paths"]) == 1 and len(t["names"]) == 1:
+                        old = t["paths"][0]
+                        new = os.path.join(folder, name or os.path.basename(old))
+                        new = new if core.same_name(new) == core.same_name(old) else after._free(new, True)
+                        move(old, new)
+                        t["paths"], t["title"], t["renamed"] = [new], os.path.basename(new), os.path.basename(new)
+                    else:
+                        news = [os.path.join(folder, os.path.relpath(p, t["folder"])) for p in t["paths"]]
+                        if any(os.path.exists(after._long(n)) for n in news):
+                            raise core.UserError("exists_there")
+                        for old, new in zip(list(t["paths"]), news):
+                            move(old, new)
+                        t["paths"] = news
+                else:
+                    olds = [os.path.join(t["folder"], t["renamed"] or n) for n in t["names"]]
+                    if len(t["names"]) == 1:
+                        wanted = name or os.path.basename(olds[0])
+                        free = wanted if core.same_name(os.path.join(folder, wanted)) == core.same_name(olds[0]) else self._free_name(folder, wanted)
+                        news = [os.path.join(folder, free)]
+                    else:
+                        news = [os.path.join(folder, n) for n in t["names"]]
+                    pairs = [(o + e, n + e) for o, n in zip(olds, news) for e in (".part", ".part.json", ".parts") if os.path.exists(after._long(o + e))]
+                    if any(core.same_name(a) != core.same_name(b) and os.path.exists(after._long(b)) for a, b in pairs):
+                        raise core.UserError("exists_there")
+                    for old, new in pairs:
+                        move(old, new)
+                    if len(t["names"]) == 1:
+                        t["renamed"], t["title"] = free, free
+                t["folder"] = folder
+        except (OSError, shutil.Error) as e:
+            for old, new in reversed(moved):        # all or nothing
+                try:
+                    shutil.move(after._long(new), after._long(old))
+                except OSError:
+                    pass
+            raise core.UserError("file_error", detail=getattr(e, "strerror", None) or "")
+        finally:
+            with self.lock:
+                if before in ("running", "waiting") and t["status"] == "paused":
+                    t["status"] = "waiting"
+                self.rev += 1
+
+    def say(self, id, note):
+        """The user's own words about a download."""
+        with self.lock:
+            t = self._task(id)
+            if t:
+                t["note"] = str(note).strip()[:500]
+                self.rev += 1
 
     def relink(self, id, link):
         """Continue a download with a new address, for links that have expired."""
@@ -558,6 +664,9 @@ class Manager:
             t = self._task(id)
             if t:
                 self._measure(t, run)
+        for t in self.tasks:
+            if t["look"] and t["status"] in ("waiting", "running"):       # the file is there; only the look for a newer one did not come
+                t["status"], t["look"] = "finished", False
         self._save()                    # still "running": continues next time
         for id in list(self.removed):
             self._remove(id)
@@ -570,14 +679,16 @@ class Manager:
             for t in self.tasks:
                 run = self.jobs.get(t["id"])
                 if run:
-                    live[t["id"]] = {"stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
+                    live[t["id"]] = {"connections": len(getattr(run.job, "procs", ()) or getattr(run.job, "active", ())), "stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
                                      "devices": dict(run.meter.devices), "brought": t["devices"],
                                      "peers": run.snap.get("peers") if run.snap else None}
             speeds = [r.speed for r in self.jobs.values()]
             return {"rev": self.rev, "tasks": None if rev == self.rev else [dict(t) for t in self.tasks], "live": live,
-                    "pc": sum(s[0] for s in speeds), "phone": sum(s[1] for s in speeds)}
+                    "pc": sum(s[0] for s in speeds), "phone": sum(s[1] for s in speeds), "empty": self.empty,
+                    "queues": [{"id": q["id"], "name": q["name"], "active": q["active"], "sync": q["sync"], "clock": q["on"] == "on", "next": q["next"],
+                                "begin": q["begin"]} for q in self.queues.all]}
 
     def helpers(self):
         """What the running downloads say: ({devices that help now}, status key, whether they look for devices),
@@ -609,7 +720,7 @@ class Manager:
     def moving(self):
         """Is anything downloading, or about to? What waits for its time does not count."""
         with self.lock:
-            return any(t["status"] in ("waiting", "running") and not later(t) for t in self.tasks)
+            return any(t["status"] in ("waiting", "running") and not later(t) and not self.held(t) for t in self.tasks)
 
     def locked_out(self):
         """Does the network want a login before anything can go on?"""
@@ -662,9 +773,125 @@ class Manager:
                 run.job.set_limit(share)
 
     def busy(self):
-        """Is there anything left to do, now or later?"""
+        """Is there anything left to do, now or later? What waits in a queue that nobody has started does not count."""
         with self.lock:
-            return bool(self.unpacking) or any(t["status"] in ("waiting", "running") for t in self.tasks)
+            return bool(self.unpacking) or any(t["status"] in ("waiting", "running") and not self.held(t) for t in self.tasks)
+
+    # ---- queues, and how much may come in
+
+    def held(self, t):
+        """Does it wait until its queue is started?"""
+        return bool(t["queue"]) and not t["now"] and t["status"] == "waiting" and not self.queues.active(t["queue"])
+
+    def enqueue(self, ids, queue):
+        """Put downloads into a queue, or take them out with "". Finished ones only fit into a synchronisation."""
+        with self.lock:
+            q = self.queues.get(queue)
+            for t in self.tasks:
+                if t["id"] in _set(ids) and (t["status"] != "finished" or not q or q["sync"] == "on" and t["link"] and not t["torrent"]):
+                    t["queue"], t["now"], t["start"], t["tries"] = q["id"] if q else "", False, None, 0
+                    if not q and t["status"] == "waiting":      # it was not meant to begin at this moment
+                        t["status"] = "paused"
+                    self.rev += 1
+
+    def queue_start(self, id):
+        with self.lock:
+            q = self.queues.start(id)
+            if not q:
+                return
+            for t in self.tasks:
+                if t["queue"] != id or t["status"] == "running":
+                    continue
+                if t["status"] == "finished":
+                    if q["sync"] != "on" or not t["link"]:
+                        continue
+                    t["look"] = t["replace"] = True
+                    if len(t["paths"]) == 1:    # that file is meant, also when it had to get a number then
+                        t["folder"], t["renamed"] = os.path.split(t["paths"][0])
+                t["status"], t["error"], t["start"], t["now"], t["tries"] = "waiting", None, None, False, 0
+            self.rev += 1
+
+    def queue_stop(self, id):
+        """What is running stops and waits for the next start."""
+        with self.lock:
+            self.queues.stop(id)
+            for t in self.tasks:
+                if t["queue"] == id and t["id"] in self.jobs and not t["now"]:
+                    self.back.add(t["id"])
+                    self.jobs[t["id"]].stop()
+                elif t["queue"] == id and t["look"] and t["status"] == "waiting":
+                    t["status"], t["look"] = "finished", False
+            self.rev += 1
+
+    def queue_remove(self, id):
+        with self.lock:
+            self.queue_stop(id)
+            self.queues.remove(id)
+            for t in self.tasks:
+                if t["queue"] == id:
+                    t["queue"], t["now"] = "", False
+                    if t["status"] == "waiting":
+                        t["status"] = "paused"
+                    self.back.discard(t["id"])
+            self.rev += 1
+
+    def _queues(self):
+        """Starts and stops by the clock, and the end of a queue that has nothing left."""
+        for what, q in self.queues.tick():
+            (self.queue_start if what == "start" else self.queue_stop)(q["id"])
+        done = []
+        for q in list(self.queues.all):
+            if self.queues.active(q["id"]):
+                mine = [t for t in self.tasks if t["queue"] == q["id"]]
+                q["did"] = q["did"] or any(t["status"] == "running" for t in mine)
+                if not any(t["status"] in ("waiting", "running") for t in mine):
+                    if self.queues.over(q["id"]) and q["did"]:
+                        done.append(dict(q))
+                    self.rev += 1
+        used = {t["queue"] for t in self.tasks if t["queue"] and (t["status"] != "finished" or self.queues.get(t["queue"]) and self.queues.get(t["queue"])["sync"] == "on")}
+        self.queues.wake(self.queues.coming(ids=used) if used else None)
+        return done
+
+    def _again(self, t):
+        """A download has failed. In a queue it is tried again, after the others."""
+        q = self.queues.get(t["queue"])
+        if not q or not self.queues.active(q["id"]) or t["tries"] >= int(q["tries"]):
+            return False
+        t["tries"], t["status"], t["error"], t["start"] = t["tries"] + 1, "waiting", None, time.time() + self.PAUSE
+        self.tasks.remove(t)
+        self.tasks.insert(0, t)
+        return True
+
+    PAUSE = 30                          # seconds until a failed download of a queue is tried again
+
+    def _used(self):
+        try:
+            with open(os.path.join(core.HOME, "allowance.json"), encoding="utf-8") as f:
+                when, count = json.load(f)
+            return [float(when), int(count)]
+        except (OSError, ValueError, TypeError):
+            return [0.0, 0]
+
+    def _allowance(self):
+        """Keeps to the most that may come in within some hours ("400/5": MB, hours). True: nothing more for now."""
+        most, _, hours = self.settings.get("allowance", "0").partition("/")
+        if not hours or not float(most):
+            self.used, self.empty = [0.0, 0], 0.0
+            return False
+        now, length = time.time(), float(hours) * 3600
+        for run in self.jobs.values():
+            got = sum(run.snap["bytes"].values()) if run.snap else 0
+            self.used[1] += max(got - run.counted, 0)
+            run.counted = got
+        if not self.used[0] or now - self.used[0] > length or now < self.used[0]:
+            self.used, self.empty = [now, 0], 0.0
+        if self.used[1] >= float(most) * 1e6:
+            self.empty = self.used[0] + length
+            for id, run in self.jobs.items():
+                if not run.halt.is_set():
+                    self.back.add(id)
+                    run.stop()
+        return bool(self.empty)
 
     def _measure(self, t, run):
         run.look()
@@ -710,22 +937,44 @@ class Manager:
                     if not t:
                         continue
                     t["status"], t["error"] = run.outcome()
+                    if id in self.back:         # stopped by a queue or the allowance, not by the user
+                        self.back.discard(id)
+                        if t["status"] == "paused":
+                            t["status"] = "waiting"
+                    if t["status"] == "error" and self._again(t):
+                        continue
+                    if t["status"] in ("finished", "error"):
+                        t["now"] = False
+                    if run.same:                # a synchronisation found nothing new
+                        t["look"] = False
+                        continue
                     if t["status"] == "finished":
+                        t["look"], t["version"] = False, run.version
                         t["saved"] = Worth.word(t["saved"], t["took"])
                         self.alone.pop(id, None)
                         t["ended"], t["paths"] = time.time(), [e.target for e in run.job.entries]
                         t["done"] = t["size"] = t["size"] or t["done"]
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
-                        if self.settings.get("unpack") == "on":
+                        if self.settings.get("scan", "off") != "off" and t["paths"]:
+                            t["scan"] = "scanning"
+                            self.unpacking.add(id)
+                            threading.Thread(target=self._scan, args=(t,), daemon=True).start()
+                        elif self.settings.get("unpack") == "on":
                             self._unpack_finished(t)
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
                 self._limit_each()
-                for t in reversed(self.tasks):
-                    if len(self.jobs) >= int(self.settings["at_once"]):
-                        break
-                    if t["status"] == "waiting" and not later(t):
+                done, empty, room = self._queues(), self._allowance(), {}
+                for id in self.jobs:            # every queue has a number of its own
+                    t = self._task(id)
+                    key = t["queue"] if t and not t["now"] else ""
+                    room[key] = room.get(key, 0) + 1
+                for t in reversed(self.tasks) if not empty else ():
+                    key = t["queue"] if not t["now"] else ""
+                    if t["status"] == "waiting" and not later(t) and not self.held(t) and t["id"] not in self.jobs \
+                            and room.get(key, 0) < int(self.queues.get(key)["at_once"] if key else self.settings["at_once"]):
+                        room[key] = room.get(key, 0) + 1
                         t["status"], t["start"] = "running", None
                         self.jobs[t["id"]] = _Running(self, dict(t))
                         self.rev += 1
@@ -740,8 +989,25 @@ class Manager:
                 core._keep_awake(awake)
             for t in ended:
                 self.on_end(t)
+            for q in done:
+                self.on_queue(q)
         if awake:
             core._keep_awake(False)
+
+    def _scan(self, t):
+        """Let the virus scanner look at what has come. What it finds is not unpacked."""
+        said = "failed"
+        try:
+            said = after.scan(t["paths"], self.settings, self.over.is_set)
+        finally:
+            with self.lock:
+                t["scan"] = said
+                self.unpacking.discard(t["id"])
+                self.rev += 1
+                if said != "threat" and self.settings.get("unpack") == "on" and not self.over.is_set():
+                    self._unpack_finished(t)
+        if said == "threat":
+            self.on_end({**t, "status": "threat"})
 
     def _unpack_finished(self, t):
         """Unpack what is one archive. Of a split one, the download that finishes last does it."""
@@ -778,6 +1044,7 @@ class _Running:
     def __init__(self, manager, task):
         self.manager, self.task = manager, task
         self.job, self.error, self.snap, self.retry = None, None, None, None
+        self.same, self.version, self.counted = False, None, 0      # for a synchronisation; bytes that count for the allowance
         self.offline = None                     # since when the network is gone, while the link is read
         self.asks, self.visited = False, threading.Event()      # it needs the browser's cookies; they have come
         self.meter, self.speed, self.charged = core.Meter(), (0, 0, None), 0
@@ -792,7 +1059,7 @@ class _Running:
     def _run(self):
         t = self.task
         try:
-            found = self.manager.found.get(t["link"])
+            found = self.manager.found.get(t["link"]) if not t["look"] else None
             if found and getattr(found[1][0], "torrent", "") != t["torrent"]:       # another file lies there by now
                 found = None
             sub, files = found or self._read()
@@ -802,7 +1069,10 @@ class _Running:
             if any(n not in by_name for n in t["names"]):
                 raise core.UserError("changed")
             files = [by_name[n] for n in t["names"]]
-            f = files[0]
+            f, self.version = files[0], version(files)
+            if t["look"] and t["version"] == self.version and t["paths"] and all(os.path.exists(after._long(p)) for p in t["paths"]):
+                self.same = True
+                return
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 job = _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
@@ -814,6 +1084,8 @@ class _Running:
                 mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]
                 files[0].mark = mark
+            for f in files:
+                f.replace = t["replace"]
             if not getattr(f, "stream", False) and not t["torrent"]:
                 job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
                 job.relinked = t["relinked"]
@@ -830,6 +1102,8 @@ class _Running:
                 if job.stage == "finished" and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
                     for e in job.entries:       # here, because thousands of files take a while
                         _mark_from_web(e.target)
+                        if self.manager.settings.get("server_time") == "on" and getattr(f, "modified", None):
+                            os.utime(after._long(e.target), (f.modified, f.modified))
         except core.UserError as e:
             self.error = None if self.halt.is_set() and e.key in net.WAIT | net.LOST | {"sign_in_again"} else e
         except Exception as e:      # never leave a task running for ever
@@ -841,6 +1115,8 @@ class _Running:
     def _read(self):
         """What is behind the link now. Waits for the network, and for the browser if its cookies are needed again."""
         t, m = self.task, self.manager
+        if t["page"] and not t["signed"] and not t["torrent"] and t["link"] not in m.visitors:       # some sites only answer when they know the page
+            m.visitors[t["link"]] = core.Visitor(referer=t["page"], agent=core.sites.value(t["link"], "agent"))
         work = (lambda: core._torrents().again(t["torrent"], t["link"], m.visitors.get(t["link"]))) if t["torrent"] else \
             lambda: m.look_up(t["link"], media=t.get("media", False))
         read = lambda: net.patiently(work, t["link"], self.halt.is_set, self._gone, core.SITE_PATIENCE)
@@ -892,4 +1168,4 @@ class _Running:
             if self.task["signed"] and not self.task["torrent"] and error.key in _SIGNED_OUT:        # its cookies have expired
                 return "error", {"key": "sign_in_again", "values": {}}
             return "error", {"key": error.key, "values": error.values}
-        return ("finished" if self.job and self.job.stage == "finished" else "paused"), None
+        return ("finished" if self.same or self.job and self.job.stage == "finished" else "paused"), None
