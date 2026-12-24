@@ -11,7 +11,7 @@ const path = (key) => t(key).split(" > ");
 const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const grey = (...widths) => widths.map((w) => `<div class="r"><i style="width:${w}%"></i></div>`).join("");
 const row = (words, end = "") => `<div class="r it"><span>${esc(words)}</span>${end}<em></em></div>`;
-const toggle = '<b class="on"></b>';
+const lever = '<b class="on"></b>';
 const screen = (title, body, kind = "") => `<div class="phone ${kind}"><p class="t">${kind === "apple" ? "‹" : "←"}<span>${esc(title)}</span></p>${body}</div>`;
 const question = (title, body, no, yes, kind = "") => `<div class="phone ${kind} asks"><div class="under">${grey(50, 70, 40, 60, 55, 70)}</div>
   <div class="q"><p>${esc(title)}</p>${body}<div class="a"><span>${esc(no)}</span><span class="it">${esc(yes)}<em></em></span></div></div></div>`;
@@ -20,12 +20,12 @@ const WIFI = '<svg viewBox="0 0 24 24"><path stroke-width="2.8" d="M2.95 10.35a1
 
 const PICTURE = {
   version: () => { const p = path("usb_version_" + walk.brand); return screen(p.at(-2) || t("settings"), grey(52, 40) + row(p.at(-1), '<b class="times">7×</b>') + grey(60, 45, 55)); },
-  debug: () => screen(path("usb_options_" + walk.brand).at(-1), grey(48) + row(t("usb_debugging"), toggle) + (walk.brand === "xiaomi" ? row(t("usb_install"), toggle) : grey(62)) + grey(45, 58, 40)),
+  debug: () => screen(path("usb_options_" + walk.brand).at(-1), grey(48) + row(t("usb_debugging"), lever) + (walk.brand === "xiaomi" ? row(t("usb_install"), lever) : grey(62)) + grey(45, 58, 40)),
   allow: () => question(t("usb_ask"), `<i></i><i></i><p class="c"><b>${icon("check")}</b>${esc(t("usb_ask_always"))}</p>`, t("cancel"), t("usb_ask_yes")),
   app: () => `<div class="phone"><p class="t"></p><div class="home">${"<i></i>".repeat(4)}<img src="icon.png" alt="">${"<i></i>".repeat(7)}</div></div>`,
   apple: () => `<div class="pc"><p class="t"><span>${esc(t("ios_apple_app"))}</span></p><div>${grey(60, 45)}</div><div class="v"><s></s><i></i><i></i></div></div>`,
   trust: () => question(t("ios_ask"), "<i></i><i></i>", t("ios_ask_no"), t("ios_ask_yes"), "apple"),
-  inspector: () => screen(t("ios_advanced"), grey(48, 60) + row(t("ios_inspector_name"), toggle) + grey(52, 40, 58), "apple"),
+  inspector: () => screen(t("ios_advanced"), grey(48, 60) + row(t("ios_inspector_name"), lever) + grey(52, 40, 58), "apple"),
   wifi: () => `<div class="phone apple center"><div class="cc"><span class="plane">${PLANE}</span><i></i><span class="wifi">${WIFI}</span><i></i></div><div class="cc two"><i></i><i></i></div><div class="wide"></div></div>`,
 };
 
@@ -50,7 +50,7 @@ function startWalk(kind) {
   goInside("walk");
   if (kind === "usb") api.install_adb();                // Google's tool; the steps on the phone take longer than that
 }
-function moveTo(step) { walk.at = step; walk.since = Date.now(); drawWalk(); $("#walk-hint").textContent = ""; }
+function toStep(step) { walk.at = step; walk.since = Date.now(); drawWalk(); $("#walk-hint").textContent = ""; }
 
 function drawWalk() {
   const steps = STEPS[walk.kind], choose = walk.kind === "usb" && walk.at < 2 && !walk.brand, step = steps[walk.at];
@@ -63,7 +63,7 @@ function drawWalk() {
   $("#brands div").replaceChildren(...BRANDS.map((b) => {
     const e = document.createElement("button");
     e.className = "quiet"; e.textContent = t("brand_" + b);
-    e.onclick = () => { walk.brand = b; moveTo(walk.at); };
+    e.onclick = () => { walk.brand = b; toStep(walk.at); };
     return e;
   }));
   if (choose) return grow(old);
@@ -88,10 +88,10 @@ function drawWalk() {
 }
 $("#walk-back").onclick = () => {
   if (walk.kind === "usb" && walk.at === 0) { walk.brand = ""; drawWalk(); }
-  else { walk.stay = true; moveTo(walk.at - 1); }
+  else { walk.stay = true; toStep(walk.at - 1); }
 };
 $("#walk-next").onclick = async (e) => {
-  if (STEPS[walk.kind][walk.at] !== "app") { walk.stay = false; return moveTo(walk.at + 1); }
+  if (STEPS[walk.kind][walk.at] !== "app") { walk.stay = false; return toStep(walk.at + 1); }
   if (!cable || walk.busy) return;
   walk.busy = e.target.disabled = true;
   put($("#walk-hint"), t("usb_installing"));
@@ -110,12 +110,12 @@ function followWalk(p) {
   let note = "", hint = "";
   if (walk.kind === "usb") {
     note = p.fetching ? t("adb_loading") : "";
-    if (cable && walk.at < 2 && !walk.stay) moveTo(2);
+    if (cable && walk.at < 2 && !walk.stay) toStep(2);
     if (cable && cable.note !== "phone_unauthorized" && walk.at === 2) {
       if (cable.app && cable.note === "phone_ready") return showResult(called({ name: cable.name }), "result_usb");
-      moveTo(3);
+      toStep(3);
     }
-    if (!cable && walk.at === 3 && !walk.busy) moveTo(2);
+    if (!cable && walk.at === 3 && !walk.busy) toStep(2);
     if (walk.at === 2) {
       if (p.fetch_error && !p.adb) hint = t("adb_failed");
       else if (cable) hint = t("usb_locked");
@@ -131,8 +131,8 @@ function followWalk(p) {
     if (name) return showResult(name, "ios_here_note");
     if (p.ios.done.length > walk.done) walk.stay = false;
     walk.done = p.ios.done.length;
-    if (!walk.stay && next > walk.at) moveTo(next);
-    if (p.ios.note === "ios_mobile" && walk.at === 4) moveTo(3);        // it is seen only once the page is open
+    if (!walk.stay && next > walk.at) toStep(next);
+    if (p.ios.note === "ios_mobile" && walk.at === 4) toStep(3);        // it is seen only once the page is open
     note = ["searching", "ios_away", "ios_network", "ios_again"].includes(p.ios.note) ? t(p.ios.note) : "";
     if (waited && steps[walk.at] === "apple") hint = t("ios_1_slow");
     else if (waited && steps[walk.at] === "trust") hint = t("ios_2_slow");

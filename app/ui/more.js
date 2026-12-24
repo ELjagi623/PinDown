@@ -334,7 +334,7 @@ function expand(link) {
 }
 
 /* ---------- a walk through a website ---------- */
-let walk = { files: [], off: new Set(), timer: 0, on: false, project: {} };
+let visit = { files: [], off: new Set(), timer: 0, on: false, project: {} };
 const FILTERS = ["", "pictures", "documents", "compressed", "programs", "video", "music"];
 const GRAB = () => [
   ["levels", "select", "grab_levels", null, [["0", t("grab_page_only")], ...numbers(1, 2, 3, 4, 5, 8, 12, 20)]],
@@ -350,73 +350,73 @@ const GRAB_TO = () => [
   ...(now.queues?.length ? [["queue", "select", "queue", null, [["", t("no_queue")], ...now.queues.map((q) => [q.id, q.name])]]] : [])];
 const EMPTY = { name: "", start: "", levels: "1", outside: "0", above: "off", below: "on", same_site: "off", filter: "", types: "", names: "", without: "", smallest: "", largest: "", pages_only: "", pages_without: "", copy: "off", tree: "off", folder: "", queue: "" };
 /* As grab.py wants it: the kind of files is only a short way to say which endings. */
-const project = () => { const { filter, ...p } = { ...walk.project, start: $("#grab-start").value.trim() }; return { ...p, types: filter === "own" ? p.types : filter }; };
+const project = () => { const { filter, ...p } = { ...visit.project, start: $("#grab-start").value.trim() }; return { ...p, types: filter === "own" ? p.types : filter }; };
 function useProject(p) {
-  walk.project = { ...EMPTY, ...p };
-  walk.project.filter = FILTERS.includes(walk.project.types) ? walk.project.types : "own";
-  $("#grab-start").value = walk.project.start;
+  visit.project = { ...EMPTY, ...p };
+  visit.project.filter = FILTERS.includes(visit.project.types) ? visit.project.types : "own";
+  $("#grab-start").value = visit.project.start;
   drawGrabOptions();
 }
 function drawGrabOptions() {
   const redraw = (key) => {
-    if (key === "copy" && !walk.on) clearWalk();          // the pages themselves are only kept when that was wanted before
+    if (key === "copy" && !visit.on) clearWalk();          // the pages themselves are only kept when that was wanted before
     if (["filter", "copy"].includes(key)) drawGrabOptions();
     drawGrab();
   };
-  $("#grab-options").replaceChildren(...fieldLines(GRAB(), walk.project, redraw));
-  $("#grab-more-options").replaceChildren(...fieldLines(GRAB_MORE(), walk.project, redraw));
-  $("#grab-to").replaceChildren(...fieldLines(GRAB_TO(), walk.project, redraw));
+  $("#grab-options").replaceChildren(...fieldLines(GRAB(), visit.project, redraw));
+  $("#grab-more-options").replaceChildren(...fieldLines(GRAB_MORE(), visit.project, redraw));
+  $("#grab-to").replaceChildren(...fieldLines(GRAB_TO(), visit.project, redraw));
 }
 function openGrab(start = "") {
   if (!$("#grab").open) {
-    if (!walk.on) { clearWalk(); useProject({ start }); }
+    if (!visit.on) { clearWalk(); useProject({ start }); }
     $("#grab").showModal();
   } else if (start) useProject({ start });
   drawGrab();
   if (start) $("#grab-form").requestSubmit(); else $("#grab-start").focus();
 }
 window.openGrab = openGrab;
-function clearWalk() { walk.files = []; walk.off = new Set(); walk.state = null; $("#grab-found ul").replaceChildren(); }
+function clearWalk() { visit.files = []; visit.off = new Set(); visit.state = null; $("#grab-found ul").replaceChildren(); }
 $("#grab-form").onsubmit = async (e) => {
   e.preventDefault();
-  if (walk.on) { api.grab_stop(); return; }
+  if (visit.on) { api.grab_stop(); return; }
   if (!$("#grab-start").value.trim()) { $("#grab-start").focus(); return; }
   clearWalk();
   const r = await api.grab_start(project());
   if (r.error) { toast(problem(r.error)); return; }
-  walk.on = true;
+  visit.on = true;
   followGrab();
 };
 async function followGrab() {
-  const s = await api.grab_state(walk.files.length);
-  if (!s) { walk.on = false; return; }
-  walk.state = s;
-  walk.files = s.done ? s.files : [...walk.files, ...s.files];
-  const over = s.done && walk.on;
-  if (over) walk.on = false;
+  const s = await api.grab_state(visit.files.length);
+  if (!s) { visit.on = false; return; }
+  visit.state = s;
+  visit.files = s.done ? s.files : [...visit.files, ...s.files];
+  const over = s.done && visit.on;
+  if (over) visit.on = false;
   drawGrab();
   if (over) $("#grab-note").scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" });
-  if (!s.done || s.saver && !s.saver.done) { clearTimeout(walk.timer); walk.timer = setTimeout(followGrab, 500); }
+  if (!s.done || s.saver && !s.saver.done) { clearTimeout(visit.timer); visit.timer = setTimeout(followGrab, 500); }
 }
 function drawGrab() {
-  const s = walk.state, all = walk.files, on = all.filter((f) => !walk.off.has(f.url)), copy = walk.project.copy === "on", saver = s?.saver;
-  put($("#grab-go"), t(walk.on ? "stop" : "grab_search"));
-  $("#grab-options").parentElement.classList.toggle("off", walk.on);
+  const s = visit.state, all = visit.files, on = all.filter((f) => !visit.off.has(f.url)), copy = visit.project.copy === "on", saver = s?.saver;
+  put($("#grab-go"), t(visit.on ? "stop" : "grab_search"));
+  $("#grab-options").parentElement.classList.toggle("off", visit.on);
   $("#grab-note").hidden = !s;
-  $("#grab-note .mark").dataset.state = walk.on || saver && !saver.done ? "busy" : s?.error || saver?.error ? "bad" : "ok";
+  $("#grab-note .mark").dataset.state = visit.on || saver && !saver.done ? "busy" : s?.error || saver?.error ? "bad" : "ok";
   put($("#grab-note span"), !s ? "" : s.error ? problem(s.error) : saver ? saver.error ? problem(saver.error) : saver.done ? t("grab_saved") : t("grab_saving", { a: s.saved || 0, b: s.count })
     : t("grab_state", { pages: s.pages, files: s.count }) + (s.failed ? comma() + t("grab_failed", { n: s.failed }) : ""));
   $("#grab-open").hidden = !(saver?.done && saver.page);
   $("#grab-found").hidden = !all.length || copy;
   const list = $("#grab-found ul"), most = Math.min(all.length, 2000);
-  if (walk.on || list.children.length <= most) for (let i = 0; i < most; i++) {
+  if (visit.on || list.children.length <= most) for (let i = 0; i < most; i++) {
     const f = all[i];
     let li = list.children[i];
     if (li?.dataset.url === f.url) { put($("small", li), f.size > 0 ? size(f.size) : ""); continue; }
     li = document.createElement("li");
     li.dataset.url = f.url;
     li.innerHTML = '<label><input type="checkbox"><span></span><small></small></label>';
-    $("input", li).checked = !walk.off.has(f.url);
+    $("input", li).checked = !visit.off.has(f.url);
     $("span", li).textContent = decode(f.name); li.title = f.url;
     $("small", li).textContent = f.size > 0 ? size(f.size) : "";
     if (list.children[i]) list.children[i].replaceWith(li); else list.append(li);
@@ -425,22 +425,22 @@ function drawGrab() {
   put($("#grab-picked"), t("grab_picked", { n: on.length, all: all.length }));
   put($("#grab-all"), t(on.length === all.length ? "none" : "select_all"));
   put($("#grab-take"), t(copy ? "grab_keep" : "download"));
-  $("#grab-take").disabled = walk.on || saver && !saver.done || !(copy ? s?.pages : on.length);
+  $("#grab-take").disabled = visit.on || saver && !saver.done || !(copy ? s?.pages : on.length);
 }
 const decode = (name) => { try { return decodeURIComponent(name); } catch { return name; } };
-$("#grab-found ul").onchange = (e) => { const url = e.target.closest("li").dataset.url; if (e.target.checked) walk.off.delete(url); else walk.off.add(url); drawGrab(); };
-$("#grab-all").onclick = () => { walk.off = walk.files.some((f) => walk.off.has(f.url)) ? new Set() : new Set(walk.files.map((f) => f.url)); for (const li of $$("#grab-found li")) $("input", li).checked = !walk.off.has(li.dataset.url); drawGrab(); };
+$("#grab-found ul").onchange = (e) => { const url = e.target.closest("li").dataset.url; if (e.target.checked) visit.off.delete(url); else visit.off.add(url); drawGrab(); };
+$("#grab-all").onclick = () => { visit.off = visit.files.some((f) => visit.off.has(f.url)) ? new Set() : new Set(visit.files.map((f) => f.url)); for (const li of $$("#grab-found li")) $("input", li).checked = !visit.off.has(li.dataset.url); drawGrab(); };
 $("#grab-take").onclick = async () => {
-  if (walk.project.copy === "on") { await api.grab_keep(project()); followGrab(); return; }
-  const n = await api.grab_take(walk.files.filter((f) => !walk.off.has(f.url)).map((f) => f.url), project());
+  if (visit.project.copy === "on") { await api.grab_keep(project()); followGrab(); return; }
+  const n = await api.grab_take(visit.files.filter((f) => !visit.off.has(f.url)).map((f) => f.url), project());
   toast(t("grab_taken", { n }));
   closeSheet($("#grab"));
 };
 $("#grab-open").onclick = () => api.grab_open();
 $("#grab-more").onclick = () => { const box = $("#grab-more-options"); box.hidden = !box.hidden; put($("#grab-more"), t(box.hidden ? "more_options" : "fewer_options")); };
 $("#grab-projects").onclick = async (e) => {
-  const r = e.currentTarget.getBoundingClientRect(), { grabs } = await api.lists(), at = grabs.find((p) => p.name === walk.project.name);
-  showMenu([...grabs.map((p) => ["", () => { if (!walk.on) { clearWalk(); useProject(p); drawGrab(); } }, { text: p.name, on: p === at }]), ...(grabs.length ? [null] : []),
-    ["grab_save", async () => { const name = await askFor(t("grab_save"), walk.project.name || $("#grab-start").value.replace(/^https?:\/\/(www\.)?/, "").split("/")[0], t("grab_save_note")); if (name) { walk.project.name = name; await api.grab_put(project()); toast(t("grab_kept")); } }],
-    ...(at ? [["grab_remove", () => { api.grab_remove(at.name); walk.project.name = ""; }, { danger: true }]] : [])], r.right, r.bottom + 4, true);
+  const r = e.currentTarget.getBoundingClientRect(), { grabs } = await api.lists(), at = grabs.find((p) => p.name === visit.project.name);
+  showMenu([...grabs.map((p) => ["", () => { if (!visit.on) { clearWalk(); useProject(p); drawGrab(); } }, { text: p.name, on: p === at }]), ...(grabs.length ? [null] : []),
+    ["grab_save", async () => { const name = await askFor(t("grab_save"), visit.project.name || $("#grab-start").value.replace(/^https?:\/\/(www\.)?/, "").split("/")[0], t("grab_save_note")); if (name) { visit.project.name = name; await api.grab_put(project()); toast(t("grab_kept")); } }],
+    ...(at ? [["grab_remove", () => { api.grab_remove(at.name); visit.project.name = ""; }, { danger: true }]] : [])], r.right, r.bottom + 4, true);
 };

@@ -51,6 +51,46 @@ def api(**ways):
     return a
 
 
+def declared(code):
+    """What a script gives a name on its outermost level. Two scripts of one page must not use the same: the browser then drops the
+    second one as a whole, without a word in the window (the guide for the cable was missing in 1.4.0 because of that)."""
+    names = re.findall(r"^(?:async )?(?:function\*?|class) +([\w$]+)", code, re.M)
+    for m in re.finditer(r"^(?:let|const) +", code, re.M):
+        depth, at, start, fresh = 0, m.end(), m.end(), True
+        quote = ""
+        while at < len(code):
+            c = code[at]
+            if quote:
+                at += c == "\\"
+                quote = "" if c == quote else quote
+            elif c in "\"'`":
+                quote = c
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif depth == 0 and fresh and (c == "=" or c in ",;"):
+                names += re.findall(r"[\w$]+", code[start:at])
+                fresh = c != "="
+            if depth == 0 and not quote and c in ",;":
+                start, fresh = at + 1, True
+                if c == ";":
+                    break
+            at += 1
+    return names
+
+
+class PagesTests(unittest.TestCase):
+    def test_no_name_is_given_twice(self):
+        self.assertEqual(declared("let a = f(1, 2), b = \"x;y\", c;\nconst [d, e] = g();\nfunction h() {\n  let i;\n}"), ["h", "a", "b", "c", "d", "e"])
+        for page in ("index.html", "guide.html", "card.html", "join.html"):
+            seen = {}
+            for script in re.findall(r'<script src="([\w-]+\.js)"', read("ui", page)):
+                for name in declared(read("ui", script)):
+                    self.assertFalse(name in seen, f"{name} in {script} and {seen.get(name)}, {page}")
+                    seen[name] = script
+
+
 class DevicesTests(unittest.TestCase):
     def test_words(self):
         """Every key that the pages use, also those that are put together."""
