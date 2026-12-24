@@ -1,53 +1,45 @@
-"""Other programs download through the paired devices as well. A prototype, not yet part of the window.
+"""Steam downloads through all devices.
 
-The gate is a port on this computer, and only on it, that programs can be pointed to. Nothing is changed on the computer: a
-program comes here because its own settings, or the environment it was started with, say so. The gate understands three ways of
-asking:
+Steam can fetch its games from a "local content cache" instead of from its servers: pieces of about 1 MB, each asked for by
+itself, over plain HTTP, with the real server in the line "Host". The gate is such a cache, on this computer and only for it. It
+keeps nothing. It passes every piece on from the server, by way of the device that will be done first: this computer, a phone on
+the cable or a paired computer. If a device leaves in the middle, another one brings the rest. How Steam is told about the gate:
+see steam.py.
 
-  CONNECT host:443        what programs say to a proxy when they use https. It cannot be looked into, so a whole connection goes
-                          through one device. One connection never becomes faster, several do.
-  GET http://host/path    what they say to a proxy without encryption. Every request may take another device.
-  GET /depot/...          what Steam says to a "local content cache": pieces of about 1 MB each, whose server is named in the line
-                          "Host". Every piece may take another device, and if a device leaves, another one brings the rest.
-
-Only servers that are known to hand out downloads are shared among the devices. Everything else, such as logins and shops,
-leaves from this computer as always, so nobody sees an account move from one address to another."""
+Nothing but pieces of games goes this way, and only from the servers that Steam has them on. Logins, the shop and everything
+else never come here."""
 import http.client
-import ipaddress
-import os
-import shutil
+import random
 import socket
 import ssl
-import subprocess
-import sys
 import threading
 import time
 import urllib.parse
 
-from . import core, net, roads
+from . import core, net
+from .adapters import addresses
 from .wireless import _hang_up
 
-# Steam: its own servers, and those of its partners in China. The others: github.com/uklans/cache-domains (MIT).
+# Its own servers, and those of its partners in China.
 STEAM = ("steamcontent.com", "steampipe.akamaized.net", "steampipe-kr.akamaized.net", "steampipe-partner.akamaized.net",
          "dl.steam.clngaa.com", "st.dl.eccdnx.com", "st.dl.bscstorage.net", "xz.pphimalayanrt.com")
-EPIC = ("epicgamescdn.com", "download.epicgames.com", "download2.epicgames.com", "download3.epicgames.com", "download4.epicgames.com",
-        "fastly-download.epicgames.com", "epicgames-download1.akamaized.net", "egdownload.fastly-edge.com")
-BLIZZARD = ("cdn.blizzard.com", "dist.blizzard.com", "level3.blizzard.com", "blzddist1-a.akamaihd.net", "blzddist2-a.akamaihd.net",
-            "blzddist3-a.akamaihd.net")
-SHARED = STEAM + EPIC + BLIZZARD
 HOP = {"connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "proxy-authorization"}
-FAKE = ipaddress.ip_network("198.18.0.0/15")        # some proxy programs give every site an address from here
-STALL = 8                       # seconds without a byte after which another device brings the rest of a request
+PAGE = ("Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode")        # what only browsers send
+STALL = 8                       # seconds without a byte after which another device brings the rest of a piece
+SLOW = 30e3                     # and the same for one connection of another device that is slower than this many bytes per second
 AWAY = 120                      # seconds for which a device is not asked again for a server it could not reach
+FAILS, REST = 3, 60             # after so many failures in a row a device is left alone for this many seconds
+FRESH = 45                      # seconds after which a connection that waits is not used any more
 GUESS = 1e6                     # bytes per second, as long as nothing is known
-ACTIVE = 3                      # seconds for which a connection counts as in use after something came
-AHEAD = 2                       # seconds of work that a device is given in advance; more requests wait for whoever is free first
-PIECE = 1 << 20                 # what a connection that cannot be looked into counts as
+AHEAD = 2                       # seconds of work that a device is given in advance; more pieces wait for whoever is free first
+PATIENCE = 4                    # but not longer than this: Steam gives up a cache that says nothing
+PIECE = 1 << 20
 
 
-def among(host, names):
+def known(host, port):
+    """Does Steam have its games there?"""
     host = host.lower().rstrip(".")
-    return any(host == n or host.endswith("." + n) for n in names)
+    return port in (80, 443) and any(host == n or host.endswith("." + n) for n in STEAM)
 
 
 def split(address, port):
@@ -87,114 +79,111 @@ class Way:
 
     def __init__(self, device, road):
         self.device, self.road = device, road
-        self.got = self.due = self.busy = 0         # bytes that came, bytes that were asked for, requests
-        self.tunnels = {}                           # connections that cannot be looked into -> when something came last
+        self.got = self.due = self.busy = 0         # bytes that came, bytes that were asked for, pieces
         self.rate, self.mark = 0.0, (time.monotonic(), 0)
-        self.bad, self.idle = {}, {}                # host -> not before; (host, secure) -> connections that can be used again
-        self.failed = 0                             # connections that could not be made or broke
+        self.bad, self.idle = {}, {}                # host -> not before; (host, secure) -> [(connection, since when it waits)]
+        self.row, self.rest = 0, 0.0                # failures since something came; not before
 
     def measure(self, now):
         when, got = self.mark
         if now - when >= 1:
             rate, self.mark = (self.got - got) / (now - when), (now, self.got)
-            # What it has shown it can do, forgotten slowly: a device whose programs ask for little is not slow.
-            self.rate = max(rate, self.rate * 0.97 ** (now - when) if self.busy or self.tunnels else self.rate)
+            # What it has shown it can do, forgotten slowly: a device that is asked for little is not slow.
+            self.rate = max(rate, self.rate * 0.97 ** (now - when) if self.busy else self.rate)
 
-    def load(self, now):
-        return self.due + PIECE * sum(now - last < ACTIVE for last in list(self.tunnels.values()))
+    def free(self, host, now):
+        return self.rest < now and self.bad.get(host, 0) < now
+
+
+class _Gone(Exception):
+    """Steam has hung up: it has what it wanted. No fault of the device."""
+
+
+class _Refused(ValueError):
+    """Not this server through this device. That says nothing about the device."""
 
 
 class Gate:
-    """`ways()` tells who can help now: {device: road}, see roads.py. This computer always takes part.
-    `every`: share the connections to all servers, for a program that was started for this."""
+    """`ways()` tells who can help now: {device: road}, see roads.py. It is asked for every piece, so it must know at once.
+    This computer always takes part."""
 
-    def __init__(self, ways=lambda: {}, every=False, shared=SHARED, steam=STEAM, port=0):
-        self.ask, self.every, self.shared, self.steam = ways, every, shared, steam
-        self.lock, self.ways, self.asked, self.over = threading.Condition(), {"pc": Way("pc", None)}, -9.0, False
-        self.plain, self.open = {}, set()           # servers without https; sockets in use
-        self.door = socket.create_server(("127.0.0.1", port), backlog=128)
+    def __init__(self, ways=lambda: {}, ports=(0,), known=known):
+        self.ask, self.known = ways, known
+        self.lock, self.ways, self.halt = threading.Condition(), {"pc": Way("pc", None)}, threading.Event()
+        self.plain, self.open, self.total = set(), set(), 0     # servers without https; sockets in use; bytes that came
+        self.came = -1e9                            # when a piece was last asked for
+        for i, port in enumerate(ports):
+            try:
+                self.door = socket.create_server(("127.0.0.1", port), backlog=128)
+                break
+            except OSError:                         # somebody else has this one
+                if i == len(ports) - 1:
+                    raise
         self.port = self.door.getsockname()[1]
         threading.Thread(target=self._listen, name="gate", daemon=True).start()
 
-    # ---------------------------------------------------------------- who takes the next one
+    # ---------------------------------------------------------------- who brings the next one
 
     def _look(self):
-        now = time.monotonic()
-        with self.lock:
-            if now - self.asked < 2:
-                return
-            self.asked = now
         found = self.ask()
         with self.lock:
-            for d in [d for d in self.ways if d != "pc" and d not in found]:
-                del self.ways[d]                    # what it is bringing now may still come to its end
+            gone = [self.ways.pop(d) for d in list(self.ways) if d != "pc" and d not in found]      # what they are bringing may still come
             for d, road in found.items():
                 if d not in self.ways:
                     self.ways[d] = Way(d, road)
                 self.ways[d].road = road
+        for w in gone:
+            self._clear(w)
 
-    def _choose(self, host, size, without=(), tunnel=None):
-        """The device that would be done first. It counts as busy from now on."""
-        while True:
+    def _choose(self, host, without=()):
+        """The device that would be done first. It counts as busy from now on. None: nobody can."""
+        began = time.monotonic()
+        while not self.halt.is_set():
             self._look()
             with self.lock:
-                best = self._best(host, size, without, tunnel)
-                if best is not False:
+                now = time.monotonic()
+                for w in self.ways.values():
+                    w.measure(now)
+                free = [w for w in self.ways.values() if w not in without and w.free(host, now)]
+                if not free:
+                    return None
+                rates = [w.rate for w in self.ways.values() if w.rate > 1e4]
+                guess = sum(rates) / len(rates) if rates else GUESS
+                ready = [w for w in free if w.due < max(3 * PIECE, w.rate * AHEAD)] if now - began < PATIENCE else free
+                if ready:
+                    best = min(ready, key=lambda w: (w.due + PIECE) / max(w.rate or guess, guess / 5))
+                    best.due += PIECE
+                    best.busy += 1
                     return best
                 self.lock.wait(0.5)
 
-    def _best(self, host, size, without, tunnel):
-        """None: nobody can. False: everybody has enough to do."""
-        now = time.monotonic()
-        for w in self.ways.values():
-            w.measure(now)
-        known = [w.rate for w in self.ways.values() if w.rate > 1e4]
-        guess = sum(known) / len(known) if known else GUESS
-        free = [w for w in self.ways.values() if w not in without and w.bad.get(host, 0) < now]
-        if not (self.every or among(host, self.shared)):
-            free = [w for w in free if w.device == "pc"]
-        if not free or self.over:
-            return None
-        if not tunnel:
-            free = [w for w in free if w.due < max(3 * PIECE, w.rate * AHEAD)]
-            if not free:
-                return False
-        best = min(free, key=lambda w: (w.load(now) + size) / max(w.rate or guess, guess / 5))
-        if tunnel:
-            best.tunnels[tunnel] = now
-        else:
-            best.due += size
-            best.busy += 1
-        return best
-
-    def _done(self, way, size):
+    def _done(self, way):
         with self.lock:
-            way.due -= size
+            way.due -= PIECE
             way.busy -= 1
             self.lock.notify_all()
 
-    def _end(self, way, near):
+    def _fail(self, way, host, seconds, fault=True):
+        """This computer is always asked again: there is nobody else for whom it could step aside."""
         with self.lock:
-            way.tunnels.pop(near, None)
-
-    def _fail(self, way, host, seconds=AWAY):
-        with self.lock:
-            way.failed += 1
+            way.row += fault
             if way.device != "pc":
                 way.bad[host] = time.monotonic() + seconds
+                if way.row >= FAILS:
+                    way.rest = time.monotonic() + REST
 
     def _reach(self, way, host, port):
         """A connection that leaves from this device."""
         if way.device == "pc":
             s = direct(host, port)
         else:
-            found = [a[4][0] for a in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)]
-            if not found or ipaddress.ip_address(found[0]) in FAKE or not roads.public(found[0], port):
-                raise OSError("not on the internet")
-            s = way.road(found[0], port)
+            found = addresses(host)                 # none if a proxy program makes them up: then this computer does it alone
+            if not found:
+                raise _Refused("no address")
+            s = way.road(random.choice(found[:3]), port)
         with self.lock:
             self.open.add(s)
-        if self.over:
+        if self.halt.is_set():
             self._drop(s)
             raise OSError("closed")
         return s
@@ -205,10 +194,10 @@ class Gate:
         _hang_up(s)
         s.close()
 
-    # ---------------------------------------------------------------- what programs ask for
+    # ---------------------------------------------------------------- what Steam asks for
 
     def _listen(self):
-        while not self.over:
+        while not self.halt.is_set():
             try:
                 near = self.door.accept()[0]
             except OSError:
@@ -221,132 +210,100 @@ class Gate:
         try:
             near.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             inn = near.makefile("rb")
-            while not self.over:
+            while not self.halt.is_set():
                 line = inn.readline(65537).split()
                 if len(line) != 3 or len(line[1]) > 65000:
                     return
                 headers = http.client.parse_headers(inn)
-                method, target = line[0].decode("latin-1"), line[1].decode("latin-1")
-                if method == "CONNECT":
-                    return self._tunnel(near, inn, *split(target, 443))
-                if not self._pass_on(near, inn, method, target, headers):
+                if not self._pass_on(near, line[0].decode("latin-1"), line[1].decode("latin-1"), headers):
                     return
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
             self._drop(near)
 
-    def _tunnel(self, near, inn, host, port):
-        tried = []
-        while way := self._choose(host, PIECE, tried, near):
-            try:
-                far = self._reach(way, host, port)
-                break
-            except (OSError, ValueError):
-                self._end(way, near)
-                self._fail(way, host)
-                tried.append(way)
-        else:
-            near.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            return
-        came, asked = 0, False
-
-        def up():
-            nonlocal asked
-            try:
-                while data := inn.read1(65536):
-                    asked = True
-                    far.sendall(data)
-                far.shutdown(socket.SHUT_WR)
-            except (OSError, ValueError):
-                _hang_up(far)
-        try:
-            far.settimeout(None)
-            near.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            threading.Thread(target=up, name="gate", daemon=True).start()
-            while data := far.recv(262144):
-                near.sendall(data)
-                came += len(data)
-                way.got += len(data)
-                way.tunnels[near] = time.monotonic()
-        except OSError:
-            pass
-        finally:
-            self._end(way, near)
-            self._drop(far)
-            if asked and not came:          # somebody on the way does not let it through: next time from another device
-                self._fail(way, host)
-
-    def _pass_on(self, near, inn, method, target, headers):
-        """Answer one request without encryption. True if the connection can be used for another one."""
-        if target.startswith("/"):
-            host, port = split(headers.get("Host") or "", 80)
-            # Web pages can reach this port too, so nothing but pieces of games goes this way.
-            if not among(host, self.steam) or method not in ("GET", "HEAD") or not target.startswith("/depot/"):
-                near.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                return False
-            path, steam = target, True
-        else:
-            u = urllib.parse.urlsplit(target)
-            if u.scheme.lower() != "http" or not u.hostname:
-                raise ValueError(target)
-            host, port, steam = u.hostname, u.port or 80, False
-            path = (u.path or "/") + ("?" + u.query if u.query else "")
-        send = {k: v for k, v in headers.items() if k.lower() not in HOP | {"host"}}     # twice "Host" is refused
+    def _pass_on(self, near, method, path, headers):
+        """Answer one request. True if the connection can be used for another one."""
+        host, port = split(headers.get("Host") or "", 80)
+        # Web pages can reach this port too. They cannot choose the line "Host", and they say that they are pages.
+        if method not in ("GET", "HEAD") or not path.startswith("/depot/") or not self.known(host, port) or any(h in headers for h in PAGE):
+            near.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return False
+        self.came = time.monotonic()
+        send = {k: v for k, v in headers.items() if k.lower() not in HOP | {"host", "content-length"}}      # Steam writes it "host"; twice is refused
         send["Host"] = host if port == 80 else f"{host}:{port}"
-        if "chunked" in (headers.get("Transfer-Encoding") or "").lower():
-            raise ValueError("not supported")
-        body = inn.read(int(headers.get("Content-Length") or 0))
-        stay = "close" not in (headers.get("Connection") or headers.get("Proxy-Connection") or "").lower()
-        again = method in ("GET", "HEAD")               # may be asked twice
-        got, total, mark, begun, tried = 0, None, None, False, []
-        while way := self._choose(host, PIECE, tried):
+        stay = "close" not in (headers.get("Connection") or "").lower()
+        got, total, begun, again, tried = 0, None, False, True, []      # `again`: another one could bring the rest
+        while way := self._choose(host, tried):
             conn, fine = None, False
             try:
-                conn, answer = self._request(way, host, port, steam, method, path, body,
-                                             {**send, "Range": f"bytes={got}-"} if got else send)
-                length, stamp = answer.length, answer.headers.get("ETag") or answer.headers.get("Last-Modified")
-                if got and (answer.status != 206 or answer.headers.get("Content-Range") != f"bytes {got}-{total - 1}/{total}" or stamp != mark):
-                    raise ValueError("another file")
+                conn, answer = self._request(way, host, port, method, path, {**send, "Range": f"bytes={got}-"} if got else send)
+                length, skip = answer.length, 0
+                if way.device != "pc" and answer.status not in (200, 206):
+                    raise _Refused(answer.status)
+                if answer.status == 200 and (answer.headers.get("Content-Type") or "").lower().startswith("text/html"):
+                    raise ValueError("the login page of a network")
+                if begun:
+                    if answer.status == 200 and length == total:        # Steam's own servers know no parts
+                        skip = got
+                    elif answer.status != 206 or answer.headers.get("Content-Range") != f"bytes {got}-{total - 1}/{total}":
+                        raise _Refused("another file")
                 if not begun:
                     empty = method == "HEAD" or answer.status in (204, 304)
-                    total, mark, stay = length, stamp, stay and (length is not None or empty)
+                    total, stay = length, stay and (length is not None or empty)
+                    again = answer.status == 200 and total is not None and "Range" not in headers
                     lines = [f"HTTP/1.1 {answer.status} {answer.reason}", *(f"{k}: {v}" for k, v in answer.headers.items() if k.lower() not in HOP),
                              f"Connection: {'keep-alive' if stay else 'close'}"]
-                    near.sendall("\r\n".join([*lines, "", ""]).encode("latin-1"))
                     begun = True
-                    again = again and answer.status == 200 and total is not None and "Range" not in headers
-                while data := answer.read1(262144):
-                    way.got += len(data)
+                    self._say(near, "\r\n".join([*lines, "", ""]).encode("latin-1"))
+                since, came = time.monotonic(), 0
+                while data := answer.read1(core.limit.room(262144)):
+                    with self.lock:
+                        way.got += len(data)
+                        self.total += len(data)
+                        way.row = 0
+                    came += len(data)
+                    core.limit.take(len(data), self.halt)
+                    if skip:
+                        cut = min(skip, len(data))
+                        skip, data = skip - cut, data[cut:]
                     got += len(data)
-                    try:
-                        near.sendall(data)
-                    except OSError:
-                        return False                    # the program has what it wanted
+                    self._say(near, data)
+                    if way.device != "pc" and again and (took := time.monotonic() - since) > STALL and came < SLOW * took and not core.limit.holding():
+                        raise OSError("too slow")
                 if total is None or empty or got >= total:
-                    fine = not answer.will_close
+                    way.row, fine = 0, not answer.will_close
                     return stay
                 raise OSError("cut off")
-            except (OSError, ValueError, http.client.HTTPException):
-                self._fail(way, host, 10 if got else AWAY)
+            except _Gone:
+                return False
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                if self.halt.is_set():
+                    return False
+                self._fail(way, host, 10 if got else AWAY, not isinstance(e, _Refused))
                 tried.append(way)
                 if not again:
-                    break
+                    return False
             finally:
-                self._done(way, PIECE)
+                self._done(way)
                 if conn:
                     self._keep(way, conn, fine)
         if not begun:
             near.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         return False
 
-    def _request(self, way, host, port, steam, method, path, body, headers):
+    @staticmethod
+    def _say(near, data):
+        try:
+            near.sendall(data)
+        except OSError:
+            raise _Gone
+
+    def _request(self, way, host, port, method, path, headers):
         """(connection, answer) from this device. Steam asks here without encryption; from here on it is used where the server can."""
-        for attempt in range(3):
-            secure = steam and port == 80 and not self.plain.get(host)
-            with self.lock:
-                idle = way.idle.get((host, secure))
-                conn = idle.pop() if idle else None
+        while True:
+            secure = port == 443 or port == 80 and host not in self.plain
+            conn = self._waiting(way, host, secure)
             old = conn is not None
             if not conn:
                 sock = self._reach(way, host, 443 if secure else port)
@@ -360,40 +317,68 @@ class Gate:
                         self.open.discard(sock)
                         self.open.add(conn.sock)
                     conn.under = conn.sock
-                except ssl.SSLError:                # partners of Steam that have no certificate for this name
+                except ssl.SSLCertVerificationError:
                     self._drop(sock)
-                    self.plain[host] = True
+                    # Some partners have no certificate for this name, and Steam goes there without. Only this computer may
+                    # find that out: for a phone it can also be the login page of its network.
+                    if way.device != "pc" or port == 443:
+                        raise
+                    self.plain.add(host)
                     continue
                 except BaseException:
                     self._drop(sock)
                     raise
             try:
-                conn.request(method, path, body or None, headers)
+                conn.request(method, path, headers=headers)
                 return conn, conn.getresponse()
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException) as e:
                 self._keep(way, conn, False)
-                if not old:                         # one that has waited may have been closed by the server
+                if not old or isinstance(e, TimeoutError):
                     raise
-        raise OSError("no connection")
+                self._clear(way, (host, secure))    # the server has closed it meanwhile, and the others probably too
+
+    def _waiting(self, way, host, secure):
+        """A connection from before that can be used again."""
+        old = []
+        with self.lock:
+            idle, found = way.idle.get((host, secure), []), None
+            while idle and not found:
+                conn, since = idle.pop()
+                if time.monotonic() - since < FRESH:
+                    found = conn
+                else:
+                    old.append(conn)
+        for conn in old:
+            self._keep(way, conn, False)
+        return found
 
     def _keep(self, way, conn, fine):
         with self.lock:
             idle = way.idle.setdefault((conn.host, conn.secure), [])
-            if fine and conn.sock and len(idle) < 32 and not self.over:
-                idle.append(conn)
+            if fine and conn.sock and len(idle) < 32 and not self.halt.is_set() and self.ways.get(way.device) is way:
+                idle.append((conn, time.monotonic()))
                 return
         conn.close()
         self._drop(conn.under)
 
+    def _clear(self, way, key=None):
+        with self.lock:
+            idle = [c for k in ([key] if key else list(way.idle)) for c, _ in way.idle.pop(k, ())]
+        for conn in idle:
+            self._keep(way, conn, False)
+
     def shares(self):
+        """{device: bytes} of those that help now."""
         with self.lock:
             return {d: w.got for d, w in self.ways.items()}
 
     def close(self):
-        self.over = True
+        self.halt.set()
+        _hang_up(self.door)
         self.door.close()
         with self.lock:
             left = list(self.open)
+            self.lock.notify_all()
         for s in left:
             self._drop(s)
 
@@ -405,51 +390,3 @@ def _trust():
     global _context
     _context = _context or ssl.create_default_context()
     return _context
-
-
-# ---------------------------------------------------------------- for trying it out
-
-def helpers():
-    """The devices that can lend their way, as for torrents."""
-    return {d: road for d in core.find_devices(want=True)[0] if (road := core.road(d))}
-
-
-def run(command, gate):
-    """Start a program that comes to the gate. Only this program is told, by its environment; the computer's settings stay."""
-    here = f"http://127.0.0.1:{gate.port}"
-    env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
-    env.update({k: here for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}, NO_PROXY="localhost,127.0.0.1,::1")
-    if os.name != "nt":                             # on Windows the names are the same whatever their case
-        env.update({k.lower(): v for k, v in env.items() if k.endswith("_PROXY")})
-    return subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], env=env).returncode
-
-
-def main():
-    """python -m app.gate [command ...]: run a command through the devices. Without one: only open the gate."""
-    from . import cli
-    net.remembered(os.path.join(core.HOME, "settings.json"))
-    command = sys.argv[1:]
-    others = cli._others()
-    gate = Gate(helpers, every=bool(command))
-    code = 0
-    try:
-        if command:
-            code = run(command, gate)
-        else:
-            print(f"Proxy for programs: 127.0.0.1:{gate.port}\nFor Steam, in steam_dev.cfg: @sForceLocalContentCache 127.0.0.1:{gate.port}")
-            while True:
-                time.sleep(5)
-                print("  ".join(f"{d} {n / 1e6:.1f} MB" for d, n in gate.shares().items()))
-    except KeyboardInterrupt:
-        pass
-    finally:
-        print("  ".join(f"{d} {n / 1e6:.1f} MB" for d, n in gate.shares().items()), file=sys.stderr)
-        gate.close()
-        if others:
-            others.close()
-        roads.close()
-    return code
-
-
-if __name__ == "__main__":
-    sys.exit(main())

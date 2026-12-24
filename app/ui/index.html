@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="guide.css">
 <link rel="stylesheet" href="devices.css">
 <link rel="stylesheet" href="send.css">
+<link rel="stylesheet" href="steam.css">
 </head>
 <body>
 
@@ -39,6 +40,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.7" cy="10.7" r="6.7"/><path d="M15.7 15.7l4.7 4.7"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 14.600V4.200M8 8l4-4 4 4"/><path d="M7.2 11H6.900c-1.5 0-2.5 1-2.5 2.500v4.100c0 1.5 1 2.5 2.5 2.500h10.200c1.5 0 2.5-1 2.5-2.500v-4.100c0-1.5-1-2.5-2.5-2.500h-.3"/></symbol>
   <symbol id="i-receive" viewBox="0 0 24 24"><path d="M12 4.200v10.400M8 10.700l4 4 4-4"/><path d="M7.2 11H6.900c-1.5 0-2.5 1-2.5 2.500v4.100c0 1.5 1 2.5 2.5 2.500h10.200c1.5 0 2.5-1 2.5-2.500v-4.100c0-1.5-1-2.5-2.5-2.500h-.3"/></symbol>
+  <symbol id="i-game" viewBox="0 0 24 24"><path d="M7.6 6.900h8.800c3 0 4.700 2.200 4.700 5v2.700c0 1.900-1.200 3.100-2.700 3.100-1 0-1.800-.5-2.400-1.400l-1-1.500H9l-1 1.500c-.6.900-1.400 1.400-2.400 1.400-1.500 0-2.700-1.200-2.700-3.100v-2.700c0-2.800 1.700-5 4.700-5z"/><path d="M8.300 9.600v3M6.800 11.100h3"/><circle cx="14.700" cy="12" r=".95" fill="currentColor" stroke="none"/><circle cx="17" cy="10" r=".95" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.22 4.87L10.62 2.75A9.35 9.35 0 0 1 13.38 2.75L13.78 4.87A7.35 7.35 0 0 1 15.79 5.7L15.79 5.7L17.56 4.48A9.35 9.35 0 0 1 19.52 6.44L18.3 8.21A7.35 7.35 0 0 1 19.13 10.22L19.13 10.22L21.25 10.62A9.35 9.35 0 0 1 21.25 13.38L19.13 13.78A7.35 7.35 0 0 1 18.3 15.79L18.3 15.79L19.52 17.56A9.35 9.35 0 0 1 17.56 19.52L15.79 18.3A7.35 7.35 0 0 1 13.78 19.13L13.78 19.13L13.38 21.25A9.35 9.35 0 0 1 10.62 21.25L10.22 19.13A7.35 7.35 0 0 1 8.21 18.3L8.21 18.3L6.44 19.52A9.35 9.35 0 0 1 4.48 17.56L5.7 15.79A7.35 7.35 0 0 1 4.87 13.78L4.87 13.78L2.75 13.38A9.35 9.35 0 0 1 2.75 10.62L4.87 10.22A7.35 7.35 0 0 1 5.7 8.21L5.7 8.21L4.48 6.44A9.35 9.35 0 0 1 6.44 4.48L8.21 5.7A7.35 7.35 0 0 1 10.22 4.87Z"/><circle cx="12" cy="12" r="3.1"/></symbol>
 </svg>
 
@@ -84,6 +86,8 @@
   </div></div>
 
   <ul id="moves"></ul>
+  <div id="steam" hidden><div><span class="tile"><svg><use href="#i-game"/></svg></span><div class="grow"><p class="title"></p><div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
+    <button class="icon" data-label="dismiss"><svg><use href="#i-close"/></svg></button></div></div>
   <div class="list"><ul id="list"></ul><i id="gap" hidden></i>
     <div id="empty"><p></p><div id="special" hidden><p data-text="special"></p><button id="special-add" data-text="add_device"></button></div></div>
   </div>
@@ -195,6 +199,7 @@
       <ul class="known" id="known"></ul>
       <label class="line"><div class="grow"><span data-text="share"></span><small data-text="share_note"></small></div><input type="checkbox" role="switch" data-setting="share"></label>
       <label class="line"><div class="grow"><span data-text="receive"></span><small data-text="receive_note"></small></div><input type="checkbox" role="switch" data-setting="receive"></label>
+      <label class="line" id="steam-line" hidden><div class="grow"><span data-text="steam"></span><small id="steam-note" role="status"></small></div><input type="checkbox" role="switch" data-setting="steam"></label>
       <label class="line" id="air-line"><span class="grow"><span data-text="air"></span><small data-text="air_note"></small></span><input type="checkbox" role="switch" id="air-switch"></label>
     </section>
     <section data-page="browser">
@@ -326,6 +331,7 @@
 <script src="app.js"></script>
 <script src="devices.js"></script>
 <script src="send.js"></script>
+<script src="steam.js"></script>
 <script src="walk.js"></script>
 <script src="welcome.js"></script>
 </body>

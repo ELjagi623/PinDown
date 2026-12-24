@@ -136,6 +136,7 @@ class Manager:
         self.removed = {}               # id -> (task, status before, ids that came after it): taken off the list, but `undo` is still possible
         self.undoing = None             # the timer that ends this
         self.alone = {}                 # task id -> (when, Worth.alone)
+        self.guest = lambda: {}         # {device: bytes per second} of Steam, which shares the network and the limit; see steam.py
         self.rev, self._saved, self._saved_at = 1, 0, 0.0
         self.tasks = self._load()       # newest first
         self.set_limit(settings.get("limit", "0"))
@@ -633,7 +634,7 @@ class Manager:
     def fair_share(self, id=None):
         """Bytes per second for a torrent, 0: no limit."""
         with self.lock:
-            share, own = core.limit.rate // max(len(self.jobs), 1), self.own_limit(id)
+            share, own = core.limit.rate // max(len(self.jobs) + bool(self.guest()), 1), self.own_limit(id)
             return min(share or own, own) if own else share
 
     def own_limit(self, id):
@@ -653,9 +654,10 @@ class Manager:
             got = sum(run.snap["bytes"].values())
             core.limit.charge(max(got - run.charged, 0))
             run.charged = got
-            share = core.limit.rate // len(self.jobs)
+            guest = self.guest()
+            share = core.limit.rate // (len(self.jobs) + bool(guest))
             if share and not core.limit.holding():
-                share = max(share, core.limit.rate - sum(sum(r.speed[:2]) for r in self.jobs.values() if r is not run))
+                share = max(share, core.limit.rate - int(sum(guest.values())) - sum(sum(r.speed[:2]) for r in self.jobs.values() if r is not run))
             share = min(share or own, own) if own else share
             if abs(share - run.job.limit) > share / 20 or not share and run.job.limit:
                 run.job.set_limit(share)
@@ -686,9 +688,11 @@ class Manager:
         """What are the other devices worth? A torrent finds more and more peers, so how it was at first says nothing."""
         if t["torrent"]:
             return
-        job, w = run.job, run.worth
+        job, w, others = run.job, run.worth, {i: r.speed[0] for i, r in self.jobs.items() if r is not run and r.speed[0]}
+        if mine := self.guest().get("pc"):
+            others["steam"] = mine
         w.update(run.ended_at or time.time(), run.snap, getattr(job, "settled", False), bool(run.retry) or getattr(job, "cap", core.limit).holding(),
-                 {i: r.speed[0] for i, r in self.jobs.items() if r is not run and r.speed[0]})
+                 others)
         t["saved"] = run.saved + w.saved
         if w.alone and w.alone is not run.known:
             self.alone[t["id"]] = run.began, w.alone

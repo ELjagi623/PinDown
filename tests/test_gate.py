@@ -1,6 +1,7 @@
-"""Programs that download through the gate, with devices that are only imitated: each has a line of its own with a limit.
+"""Steam's pieces through the gate. Steam, its servers and the other devices are only imitated; each device has a line of its own
+with a limit.
 Run: python tests/test_gate.py            the tests
-     python tests/test_gate.py measure    how much faster it becomes, for programs of different kinds (about six minutes)"""
+     python tests/test_gate.py measure    how much faster it becomes (about two minutes)"""
 import hashlib
 import http.client
 import http.server
@@ -11,12 +12,13 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from app import core, gate as G, net, roads
+from app import adapters, core, gate as G, net, roads
 from app.wireless import _hang_up
 
-roads.LOCAL_OK = True
+roads.LOCAL_OK = adapters.LOCAL_OK = True
 net.proxy = lambda url: None
 CHUNK = 1 << 20
 SEED = hashlib.shake_128(b"pindown").digest(CHUNK + 256)
@@ -37,23 +39,27 @@ class Server(http.server.ThreadingHTTPServer):
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen, limit = [], {}                    # (host, path, Range); path -> bytes after which the server hangs up, once
+    whole = False                           # it knows no parts, like Steam's own servers
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
         self.seen.append((self.headers["Host"], self.path, self.headers.get("Range")))
+        if len(self.headers.get_all("Host")) != 1:              # what real servers do
+            self.send_error(400)
+            return
         number, _, size = self.path.rpartition("/")[2].partition("x")
         data = piece(int(number)) * int(size or 1)
         total, lo = len(data), 0
-        if r := self.headers.get("Range"):
+        if (r := self.headers.get("Range")) and not self.whole:
             lo = int(r[6:].split("-")[0])
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {lo}-{total - 1}/{total}")
         else:
             self.send_response(200)
         self.send_header("Content-Length", str(total - lo))
-        self.send_header("ETag", '"1"')
+        self.send_header("Content-Type", "application/x-steam-chunk")
         self.end_headers()
         cut = self.limit.pop(self.path, None)
         self.wfile.write(data[lo:lo + cut] if cut else data[lo:])
@@ -112,16 +118,15 @@ class Setting:
     """A server, this computer and other devices, each with its line, and a gate."""
 
     def __init__(self, *rates, **k):
-        Site.seen, Site.limit = [], {}
+        Site.seen, Site.limit, Site.whole = [], {}, False
         self.server = Server(("127.0.0.1", 0), Site)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.port = self.server.server_port
         self.lines = [Line(r) for r in rates]
         G.direct = self.lines[0].road
         self.away = set()
-        k.setdefault("shared", ("127.0.0.1", "localhost"))
         self.gate = G.Gate(lambda: {f"d{i}": line.road for i, line in enumerate(self.lines) if i and not line.gone},
-                           steam=("127.0.0.1",), **k)
+                           known=lambda host, port: host == "127.0.0.1", **k)
 
     def close(self):
         self.gate.close()
@@ -131,13 +136,13 @@ class Setting:
         self.server.server_close()
 
 
-def fetch(setting, how, workers, pieces, hosts=1, big=1, on=lambda n: None):
-    """A program with this many connections takes pieces from a list, as launchers do. Seconds it took."""
+def fetch(setting, workers, pieces, alone=False, on=lambda n: None):
+    """Takes pieces from a list, over this many connections, as Steam does. Returns the seconds it took."""
     todo, bad, began = queue.Queue(), [], time.perf_counter()
     for n in range(pieces):
         todo.put(n)
 
-    def work(k):
+    def work():
         conn = None
         while True:
             try:
@@ -146,20 +151,16 @@ def fetch(setting, how, workers, pieces, hosts=1, big=1, on=lambda n: None):
                 return
             for attempt in range(5):
                 try:
-                    there = f"127.0.0.1:{setting.port}"
                     if not conn:
-                        if how == "alone":              # without the gate: over the line of this computer
-                            conn = http.client.HTTPConnection("127.0.0.1", setting.port, timeout=30)
+                        conn = http.client.HTTPConnection("127.0.0.1", setting.port if alone else setting.gate.port, timeout=30)
+                        if alone:                   # without the gate: over the line of this computer
                             conn.sock = setting.lines[0].road("127.0.0.1", setting.port)
-                        else:
-                            conn = http.client.HTTPConnection("127.0.0.1", setting.gate.port, timeout=30)
-                            if how == "tunnel":
-                                conn.set_tunnel("127.0.0.1", setting.port)
-                    path = f"/depot/1/chunk/{n}x{big}"
-                    conn.request("GET", f"http://{there}{path}" if how == "proxy" else path, headers={"Host": there})
+                    conn.putrequest("GET", f"/depot/1/chunk/{n}", skip_host=True)
+                    conn.putheader("host", f"127.0.0.1:{setting.port}")         # Steam writes it like this
+                    conn.endheaders()
                     r = conn.getresponse()
                     data = r.read()
-                    if r.status != 200 or data != piece(n) * big:
+                    if r.status != 200 or data != piece(n):
                         raise OSError(f"{r.status}, {len(data)} bytes")
                     on(n)
                     break
@@ -169,7 +170,7 @@ def fetch(setting, how, workers, pieces, hosts=1, big=1, on=lambda n: None):
                     bad.append(repr(e))
             else:
                 bad.append(f"piece {n} is missing")
-    threads = [threading.Thread(target=work, args=(k,)) for k in range(workers)]
+    threads = [threading.Thread(target=work) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
@@ -178,7 +179,20 @@ def fetch(setting, how, workers, pieces, hosts=1, big=1, on=lambda n: None):
     return time.perf_counter() - began
 
 
+def ask(setting, path="/depot/1/chunk/0", method="GET", **headers):
+    """(status, body) of one request. `headers`: with _ for -"""
+    c = http.client.HTTPConnection("127.0.0.1", setting.gate.port, timeout=20)
+    c.request(method, path, headers={"Host": f"127.0.0.1:{setting.port}", **{k.replace("_", "-"): v for k, v in headers.items()}})
+    r = c.getresponse()
+    got = r.status, r.read()
+    c.close()
+    return got
+
+
 class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(core.limit.set, 0)
+
     def make(self, *rates, **k):
         s = Setting(*rates, **k)
         self.addCleanup(s.close)
@@ -186,90 +200,176 @@ class GateTests(unittest.TestCase):
 
     def test_steam_pieces_take_all_devices(self):
         s = self.make(4e6, 4e6, 4e6)
-        took = fetch(s, "cache", 32, 48)
+        took = fetch(s, 16, 48)
         self.assertEqual(s.bad, [])
         self.assertLess(took, 48 * CHUNK / 4e6 * 0.6)
         self.assertTrue(all(n > 6 * CHUNK for n in s.gate.shares().values()), s.gate.shares())
 
+    def test_the_server_is_named_once(self):
+        """Steam writes "host" in small letters. Named twice, real servers answer 400."""
+        s = self.make(0)
+        c = http.client.HTTPConnection("127.0.0.1", s.gate.port, timeout=10)
+        self.addCleanup(c.close)
+        for name in ("host", "Host", "HOST"):
+            c.putrequest("GET", "/depot/1/chunk/7", skip_host=True)
+            c.putheader(name, f"127.0.0.1:{s.port}")
+            c.endheaders()
+            r = c.getresponse()
+            self.assertEqual((r.status, r.read()), (200, piece(7)), name)
+        self.assertEqual({h for h, _, _ in Site.seen}, {f"127.0.0.1:{s.port}"})
+
     def test_a_device_leaves_and_steam_sees_nothing(self):
         s = self.make(4e6, 4e6)
-        fetch(s, "cache", 16, 40, on=lambda n: n == 10 and s.lines[1].leave())
+        fetch(s, 16, 40, on=lambda n: n == 10 and s.lines[1].leave())
         self.assertEqual(s.bad, [])
         self.assertTrue(any(r for _, _, r in Site.seen), "nothing was continued")
+        self.assertGreaterEqual(s.gate.total, 40 * CHUNK)
+        self.assertEqual(list(s.gate.shares()), ["pc"])
 
     def test_a_server_that_hangs_up(self):
-        s = self.make(0, 0)
-        Site.limit["/depot/1/chunk/0x1"] = 300000
-        fetch(s, "cache", 1, 1)
-        self.assertEqual(s.bad, [])
-        self.assertEqual(Site.seen[-1][2], "bytes=300000-")
-
-    def test_connections_with_encryption_are_shared(self):
-        s = self.make(4e6, 4e6)
-        fetch(s, "tunnel", 8, 24)
-        self.assertEqual(s.bad, [])
-        self.assertTrue(s.lines[1].count >= 3)
-
-    def test_a_device_whose_connections_wait_is_not_slow(self):
-        s = self.make(0, 0)
-        now = time.monotonic()
-        pc, d1 = s.gate._choose("localhost", 1, tunnel="a"), s.gate._choose("localhost", 1, tunnel="b")
-        self.assertEqual({pc.device, d1.device}, {"pc", "d1"})
-        for w in (pc, d1):
-            w.rate = 2e6
-        pc.tunnels["a"], pc.mark, d1.mark = now - 60, (now - 60, 0), (now - 1, 0)      # a minute of silence
-        self.assertEqual(s.gate._choose("localhost", 1, tunnel="c").device, "pc")
-
-    def test_everything_else_leaves_from_this_computer(self):
-        s = self.make(0, 0, shared=("steamcontent.com",))
-        for how in ("tunnel", "proxy"):
-            fetch(s, how, 6, 12)
+        for whole in (False, True):             # Steam's own servers send the whole piece again
+            s = self.make(0, 0)
+            Site.whole, Site.limit["/depot/1/chunk/0"] = whole, 300000
+            fetch(s, 1, 1)
             self.assertEqual(s.bad, [])
-        self.assertEqual(s.lines[1].count, 0)
+            self.assertEqual(Site.seen[-1][2], "bytes=300000-")
+
+    def test_a_device_that_cannot_reach_the_server(self):
+        s, tries = self.make(0, 0), []
+
+        def blocked(host, port):
+            tries.append(host)
+            raise OSError("no connection")
+        s.lines[1].road = blocked
+        fetch(s, 6, 40)
+        self.assertEqual(s.bad, [])
+        self.assertLess(len(tries), 8, "it was asked again and again")
+
+    def test_a_login_page_in_the_network_of_a_phone(self):
+        s = self.make(0, 0)
+
+        def portal(host, port):
+            near, far = socket.socketpair()
+            self.addCleanup(far.close)
+            far.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nlogin")
+            return near
+        s.lines[1].road = portal
+        fetch(s, 6, 20)
+        self.assertEqual(s.bad, [])
+
+    def test_a_device_that_is_not_welcome(self):
+        s = self.make(0, 0)
+
+        def refused(host, port):
+            near, far = socket.socketpair()
+            self.addCleanup(far.close)
+            far.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            return near
+        s.lines[1].road = refused
+        fetch(s, 6, 20)
+        self.assertEqual(s.bad, [])
+        self.assertEqual(s.gate.ways["d1"].row, 0, "other servers may like it")
+
+    def test_a_device_that_becomes_very_slow(self):
+        s = self.make(0, 3e3)
+        s.gate.ways["pc"].rate = 1e4 + 1            # so that the other one is taken first
+        with mock.patch.object(G, "STALL", 2), mock.patch.object(core.Limiter, "room", lambda self, most: min(most, 2048)):
+            began = time.monotonic()
+            while "d1" not in s.gate.ways or not s.gate.ways["d1"].got:
+                fetch(s, 6, 6)
+                self.assertEqual(s.bad, [])
+                self.assertLess(time.monotonic() - began, 40)
+
+    def test_connections_that_waited_too_long(self):
+        """The server has closed all of them meanwhile. That is nobody's fault."""
+        s = self.make(20e6)
+        fetch(s, 12, 24)
+        waiting = [c for idle in s.gate.ways["pc"].idle.values() for c, _ in idle]
+        self.assertGreater(len(waiting), 3)
+        for c in waiting:
+            c.sock.shutdown(socket.SHUT_RDWR)
+        fetch(s, 1, 1)
+        self.assertEqual((s.bad, s.gate.ways["pc"].row), ([], 0))
+
+    def test_the_limit_counts_for_all(self):
+        s = self.make(0, 0)
+        core.limit.set(4e6)
+        took = fetch(s, 8, 16)
+        self.assertEqual(s.bad, [])
+        self.assertTrue(3.2 < took < 6, took)
+
+    def test_steam_is_not_left_without_an_answer(self):
+        """With a low limit everybody has enough to do for long. No piece may wait for its turn until Steam gives up."""
+        s = self.make(0)
+        core.limit.set(5e5)
+        began, first = time.monotonic(), []
+
+        def one(n):
+            c = http.client.HTTPConnection("127.0.0.1", s.gate.port, timeout=60)
+            c.request("GET", f"/depot/1/chunk/{n}", headers={"Host": f"127.0.0.1:{s.port}"})
+            c.getresponse().read(1000)
+            first.append(time.monotonic() - began)
+            c.close()
+        threads = [threading.Thread(target=one, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(first), 8)
+        self.assertLess(max(first), G.PATIENCE + 4)
 
     def test_web_pages_reach_nothing(self):
         s = self.make(0)
-        for path, host in (("/", f"127.0.0.1:{s.port}"), ("/depot/1/chunk/1", "example.com")):
-            c = http.client.HTTPConnection("127.0.0.1", s.gate.port, timeout=5)
-            c.request("GET", path, headers={"Host": host})
-            self.assertEqual(c.getresponse().status, 403)
-            c.close()
+        good = f"127.0.0.1:{s.port}"
+        for path, headers in (("/", {}), ("/depot/1/chunk/1", {"Host": "example.com"}), ("/depot/1/chunk/1", {"Host": f"localhost:{s.gate.port}"}),
+                              ("/depot/1/chunk/1", {"Origin": "https://example.com"}), ("/depot/1/chunk/1", {"Referer": "https://example.com/"}),
+                              ("/depot/1/chunk/1", {"Sec_Fetch_Site": "cross-site"}), (f"http://{good}/depot/1/chunk/1", {})):
+            self.assertEqual(ask(s, path, **headers)[0], 403, (path, headers))
+        for method in ("POST", "PUT", "OPTIONS"):
+            self.assertEqual(ask(s, method=method)[0], 403)
+        self.assertEqual(ask(s, "127.0.0.1:80", "CONNECT")[0], 403)
         self.assertEqual(Site.seen, [])
 
-    def test_a_device_that_cannot_reach_the_server(self):
-        s = self.make(0, 0)
-        def blocked(host, port):
-            raise OSError("no connection")
-        s.lines[1].road = blocked
-        for how in ("tunnel", "cache"):
-            fetch(s, how, 6, 12)
-            self.assertEqual(s.bad, [])
+    def test_only_steam_servers(self):
+        for good in ("cache1-hkg1.steamcontent.com", "STEAMCONTENT.com.", "fastly.cdn.steampipe.steamcontent.com", "xz.pphimalayanrt.com"):
+            self.assertTrue(G.known(good, 80) and G.known(good, 443), good)
+            self.assertFalse(G.known(good, 8080), good)
+        for other in ("evilsteamcontent.com", "store.steampowered.com", "login.steampowered.com", "steamcontent.com.evil.org", "127.0.0.1", "akamaized.net", ""):
+            self.assertFalse(G.known(other, 80), other)
 
-    def test_names(self):
-        self.assertTrue(G.among("cache1-hkg1.steamcontent.com", G.SHARED) and G.among("STEAMCONTENT.com.", G.STEAM))
-        for other in ("evilsteamcontent.com", "store.steampowered.com", "login.steampowered.com", "steamcontent.com.evil.org"):
-            self.assertFalse(G.among(other, G.SHARED), other)
+    def test_only_this_computer_can_reach_it(self):
+        self.assertEqual(self.make(0).gate.door.getsockname()[0], "127.0.0.1")
+
+    def test_a_port_that_is_taken(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            port = taken.getsockname()[1]
+            g = G.Gate(ports=(port, 0))
+            self.addCleanup(g.close)
+            self.assertNotEqual(g.port, port)
+            self.assertRaises(OSError, G.Gate, ports=(port,))
+
+    def test_closing_leaves_nothing_behind(self):
+        s = self.make(1e6, 1e6)
+        threading.Thread(target=fetch, args=(s, 8, 40), daemon=True).start()
+        time.sleep(1.5)
+        s.gate.close()
+        time.sleep(1)
+        self.assertEqual(s.gate.open, set())
 
 
 def measure():
     M = 1e6
-    kinds = [("Steam, content cache, 32 connections, 1 MB each", "cache", 32, 1), ("proxy without encryption, 8 connections", "proxy", 8, 1),
-             ("proxy with https, 12 connections", "tunnel", 12, 1), ("proxy with https, 4 connections", "tunnel", 4, 1),
-             ("one file over one connection, https", "tunnel", 1, 30)]
     for rates in ((5, 5), (5, 5, 5), (5, 5, 5, 5), (5, 2, 1), (2, 5, 5)):
-        print(f"\nlines of {' + '.join(map(str, rates))} MB/s, together {sum(rates)}; this computer has {rates[0]}")
-        size, alone = 60 if len(set(rates)) == 1 else 150, 0        # MB
-        for name, how, workers, big in [("without the gate, 8 connections", "alone", 8, 1), *kinds]:
+        size, speed = 80 if len(set(rates)) == 1 else 150, {}       # MB
+        for alone in (True, False):
             s = Setting(*(r * M for r in rates))
-            speed = size * CHUNK / fetch(s, how, workers, size // big, big=big) / M
-            alone = alone or speed
-            print(f"  {name:50} {speed:5.1f} MB/s   x {speed / alone:.2f}   {len(s.bad)} errors   "
-                  f"{' '.join(f'{n / M:.0f}' for n in s.gate.shares().values())}", flush=True)
+            speed[alone] = size * CHUNK / fetch(s, 10, size, alone) / M
+            bad = len(s.bad)
             s.close()
+        print(f"lines of {' + '.join(map(str, rates))} MB/s, this computer first: {speed[True]:.1f} alone, {speed[False]:.1f} together, "
+              f"x {speed[False] / speed[True]:.2f}, {bad} errors", flush=True)
     s = Setting(0, 0)
-    for how in ("cache", "tunnel"):
-        took = fetch(s, how, 16, 1500)
-        print(f"\nthe most the gate itself can carry, {how}: {1500 * CHUNK / took / M:.0f} MB/s")
+    print(f"the most the gate itself can carry: {1500 * CHUNK / fetch(s, 16, 1500) / M:.0f} MB/s")
     s.close()
 
 

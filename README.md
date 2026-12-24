@@ -13,7 +13,7 @@
 
   English | [简体中文](README.zh-CN.md)
 
-  [Features](#features) • [Installation](#installation) • [Devices](#adding-devices) • [Browser extension](#browser-extension) • [Command line](#command-line) • [Privacy](#privacy)
+  [Features](#features) • [Installation](#installation) • [Devices](#adding-devices) • [Steam](#steam) • [Browser extension](#browser-extension) • [Command line](#command-line) • [Privacy](#privacy)
 
   <img src="docs/window.png" width="780" alt="PinDown main window with two active downloads shared by a computer, two Android phones and an iPhone">
 </div>
@@ -36,6 +36,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Browser extension**: takes over downloads in Chrome and Edge, adds a download button to videos, and lists all files on a page.
 - **Streaming video**: saves HLS and DASH streams as a single MP4 file in the selected quality.
 - **BitTorrent**: opens magnet links and `.torrent` files and downloads the files you select. Paired computers and Android phones connected by USB can take part. Uploading is limited during the download and stops when it is complete.
+- **Steam downloads** (Windows, off by default): games that Steam downloads can use all devices as well. See [Steam](#steam).
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
 - **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
 - **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored.
@@ -124,6 +125,18 @@ No app is required. There are two ways to connect without one:
 
 The folder `ios` contains the source code of an iPhone app. It is not distributed, because this requires an Apple developer account, and it is not developed further at present.
 
+## Steam
+
+Turn on **Settings > Devices > Use all devices for Steam downloads**. PinDown then tells Steam, while it is running, to request its game files through PinDown, which distributes the requests among this computer, Android phones connected by USB, additional network connections and paired computers. The main window shows the speed of each device. The download speed limit applies to Steam as well.
+
+- Steam writes and verifies the files itself, as always. PinDown does not change Steam's files or the proxy settings of the system, and never closes or restarts Steam.
+- PinDown can only be used for this by programs on this computer, and connects only to the known download servers of Steam and its partners. Accounts, sign-ins, purchases and the store are not involved.
+- The setting ends with Steam, so PinDown sends it again each time Steam starts. It is withdrawn when the option is turned off or PinDown is closed; Steam then downloads directly.
+- A download that was already running may continue on this computer only. PinDown shows a message in this case; restarting Steam applies the setting.
+- Steam does not document this setting for users. If a future version no longer supports it, PinDown says so once, and Steam downloads as usual.
+
+Phones without a cable, iPhones and iPads do not take part. The option is not available on a Mac, because it has not been tested with Steam for macOS.
+
 ## Browser extension
 
 When PinDown is opened for the first time, it offers to connect Microsoft Edge or Google Chrome and shows each step with pictures. The same guide is available at any time in **Settings > Browser > Connect browser**:
@@ -165,6 +178,7 @@ Computers that were paired in the PinDown window assist here as well. Run the sa
 | Several computers | Tested between PinDown instances on one network |
 | Several connections on one computer | Selection and binding tested on Windows 11 with one physical adapter, and with a simulated second one; on a Mac, only the selection was checked; not yet with two physical adapters |
 | BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
+| Steam downloads, Windows only | The method was tested with Steam of December 2026 and an Android phone over USB; the complete function so far only with a simulated Steam. Not tested with paired computers, nor with Steam's partner servers in China |
 | Sending files | Tested in both directions with an Android 12 phone over USB, and between PinDown instances on one computer; not yet between two devices on one Wi-Fi, nor on a Mac |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
 | iPhone app | Source code only, tested in the iOS Simulator |
@@ -184,6 +198,7 @@ Pages of other cloud drives and ed2k links are not supported; downloads from clo
 - A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
 - During a BitTorrent download, the other participants can see the public IP address of this computer and of the devices that assist, as with any BitTorrent program.
+- For the Steam option, PinDown reads the log files that Steam keeps on this computer, to see whether the setting was accepted and which game is being downloaded. Nothing from them is stored or sent, apart from the name of the game, which is shown on the devices that assist.
 - Update checks request a public file from GitHub and can be turned off in Settings.
 
 ## Building from source

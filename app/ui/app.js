@@ -76,7 +76,7 @@ function setDial(devices, fitNow) {
 /* While nothing is on its way there is nothing to measure: the dial makes room for the devices. */
 let tested = null, loaded = -9e9;
 function drawSpeed() {
-  const s = now.test, running = Object.keys(live).length > 0, others = now.devices.length > 1;
+  const s = now.test, own = Object.keys(live).length > 0, running = own || !!now.steam?.active, others = now.devices.length > 1;
   if (running || tasks.some((x) => x.status === "waiting" && !planned(x))) loaded = performance.now();
   let status = "", lines;
   if (s?.stage === "testing") {
@@ -93,14 +93,14 @@ function drawSpeed() {
     tested = null;
     setDial(now.devices);
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
-    if (running && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone", "ftp_alone"].includes(now.note)) status = t(now.note);
+    if (own && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone", "ftp_alone"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     const away = now.absent || [];                      // added, but not here: the user should not have to wonder
     lines.push(...away.slice(0, Math.max(1, 5 - lines.length)).map((d) => [d.id, -1, called(d), t(d.note)]));
     if (!others && settings.helpers !== "off") {
       const short = /^(phone_|peer_a|peer_off|adb_|searching)/.test(now.note);      // the others are whole sentences
       if (!away.length && short && !["phone_none", "adb_missing", "searching"].includes(now.note)) lines.push(["none", -1, t("other_devices"), t(now.note)]);
-      if (!short && running) status = t(now.note);
+      if (!short && own) status = t(now.note);
     }
   }
   const helped = now.serving?.[0];                          // another computer downloads through this one
@@ -393,6 +393,7 @@ async function poll() {
   drawEnding(s.ending);
   drawUpdate(s.update);
   drawMoves(s.sending);
+  drawSteam(s.steam);
   if (document.activeElement !== $("#when-done")) $("#when-done").value = s.then;
   if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
   drawSpeed();
