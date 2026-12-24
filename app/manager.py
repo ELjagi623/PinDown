@@ -39,7 +39,7 @@ def later(task):
 # What a download has besides: its queue; whether it begins without that being started; how often it was tried there; whether it takes
 # the place of a file of the same name; what the site had last; whether it is only a look for something newer; the user's words
 # about it; what the virus scanner said ("scanning", "clean", "threat", "failed").
-_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": ""}
+_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False}
 
 
 def _set(ids):
@@ -358,7 +358,9 @@ class Manager:
                 if (ids is None or t["id"] in ids) and t["status"] in ("waiting", "running"):
                     run = self.jobs.get(t["id"])
                     self.back.discard(t["id"])
-                    if run:
+                    if run and hasattr(run.job, "finish"):      # a broadcast: what was recorded becomes a video
+                        run.job.finish()
+                    elif run:
                         run.stop()
                     else:
                         t["status"] = "paused"
@@ -685,6 +687,7 @@ class Manager:
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
                                      "devices": dict(run.meter.devices), "brought": t["devices"],
+                                     "recorded": run.snap.get("recorded") if run.snap else None,
                                      "peers": run.snap.get("peers") if run.snap else None}
             speeds = [r.speed for r in self.jobs.values()]
             return {"rev": self.rev, "tasks": None if rev == self.rev else [dict(t) for t in self.tasks], "live": live,
@@ -901,7 +904,7 @@ class Manager:
         run.look()
         s = run.snap
         if s:
-            t["done"], t["size"] = max(s["done"], 0), s["total"] or t["size"]
+            t["done"], t["size"], t["live"] = max(s["done"], 0), s["total"] or t["size"], run.live
             # What each device brought is kept with the pieces themselves, so it is right even after a crash.
             by = s.get("by")
             if by is None:
@@ -1053,7 +1056,7 @@ class _Running:
     def __init__(self, manager, task):
         self.manager, self.task = manager, task
         self.job, self.error, self.snap, self.retry = None, None, None, None
-        self.same, self.version, self.counted = False, None, 0      # for a synchronisation; bytes that count for the allowance
+        self.same, self.version, self.counted, self.live = False, None, 0, task["live"]      # for a synchronisation; bytes that count for the allowance
         self.offline = None                     # since when the network is gone, while the link is read
         self.asks, self.visited = False, threading.Event()      # it needs the browser's cookies; they have come
         self.meter, self.speed, self.charged = core.Meter(), (0, 0, None), 0
@@ -1071,7 +1074,16 @@ class _Running:
             found = self.manager.found.get(t["link"]) if not t["look"] else None
             if found and getattr(found[1][0], "torrent", "") != t["torrent"]:       # another file lies there by now
                 found = None
-            sub, files = found or self._read()
+            try:
+                sub, files = found or self._read()
+                over = t["live"] and not getattr(files[0], "live", False)
+            except core.UserError:
+                if not t["live"] or not t["done"] or self.halt.is_set():
+                    raise
+                over = True
+            if over:                            # the broadcast has ended meanwhile: make a video of what was recorded
+                files = [core.RemoteFile(t["link"], t["renamed"] or t["names"][0], 0)]
+                files[0].stream = files[0].live = True
             by_name = {f.path: f for f in files}
             if len(files) == len(t["names"]) == 1:
                 by_name = {t["names"][0]: files[0]}
@@ -1084,7 +1096,9 @@ class _Running:
                 return
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
-                job = _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+                self.live = f.live
+                job = _streams().LiveDownload(files, t["folder"], over=over) if f.live else \
+                    _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             elif t["torrent"]:
                 names = [t["renamed"] or t["names"][0]] if len(files) == 1 else t["names"]
                 job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),

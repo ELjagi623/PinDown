@@ -284,7 +284,7 @@ class RemoteFile:
         self.page_url, self.path, self.size = page_url, path, size
         self.sha256, self.git_sha1, self.etag, self.ranges = sha256, git_sha1, etag, ranges
         self.release, self.mark = False, None               # one of many files to choose from; what it is known by
-        self.replace, self.modified = False, None           # takes the place of a file of the same name; when the site changed it last
+        self.live, self.replace, self.modified = False, False, None           # takes the place of a file of the same name; when the site changed it last
         self._link, self._when, self._lock = None, 0.0, threading.Lock()
 
     @property

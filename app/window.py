@@ -858,7 +858,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
                 "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
                 "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
                 "size": sum(max(f.size, 0) for f in files), "variants": release or not bt and sum(n.lower().endswith(".gguf") for n in names) > 1,
-                "listed": self._list.listed(link), "zip": len(files) == 1 and extra.peek.possible(files[0])}
+                "listed": self._list.listed(link), "zip": len(files) == 1 and extra.peek.possible(files[0]), "live": files[0].live}
 
     def look_up_end(self, link):
         """Nobody waits for the contents of this magnet link any more."""

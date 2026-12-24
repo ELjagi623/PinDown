@@ -339,6 +339,10 @@ class _Plan:
         return [o[1:] for o in sorted(out, key=lambda o: o[:3])]
 
 
+# A video whose sound lies in a file of its own: the address of the picture, then "#sound=" with that of the sound.
+_SOUND = re.compile(r"^(https?://[^#\s]+)#sound=(https?%3A%2F%2F[^&\s]+)(?:&length=(\d+(?:\.\d+)?))?$", re.I)
+
+
 def _is_list(data):
     head = data[:4096].lstrip(b"\xef\xbb\xbf \t\r\n")
     return head.startswith(b"#EXTM3U") or b"<MPD" in head
@@ -347,7 +351,7 @@ def _is_list(data):
 def is_stream(url="", content_type=""):
     """Does a link look like a list of video parts?"""
     kind = content_type.lower().split(";")[0].strip()
-    return bool(re.search(r"\.(m3u8|mpd)$", urllib.parse.urlsplit(url).path, re.I)) or kind in (
+    return bool(re.search(r"\.(m3u8|mpd)$", urllib.parse.urlsplit(url).path, re.I) or _SOUND.search(url)) or kind in (
         "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl",
         "application/mpegurl", "application/dash+xml")
 
@@ -413,6 +417,7 @@ def _attributes(text):
 
 
 class _Hls:
+    live = False
     def __init__(self, web, url, text):
         self.web, self.url, self.text, self.names = web, url, text, {}
         self.sounds, self.languages, self.direct = {}, [], None
@@ -513,8 +518,7 @@ class _Hls:
 
     def _media(self, url, text):
         """The segments of one list, cut where a new clock begins."""
-        if not re.search(r"^#EXT-X-ENDLIST", text, re.M) and not re.search(r"^#EXT-X-PLAYLIST-TYPE:\s*VOD", text, re.M):
-            raise UserError("live_stream")
+        self.live = not re.search(r"^#EXT-X-ENDLIST", text, re.M) and not re.search(r"^#EXT-X-PLAYLIST-TYPE:\s*VOD", text, re.M)
         full = lambda u: urllib.parse.urljoin(url, u)
         periods, now, number = [], [], 0
         keys, map_, maps, duration, span, ends, gap = {}, None, {}, None, None, {}, False
@@ -569,6 +573,7 @@ class _Hls:
                     fresh = True
                     if not gap:
                         now.append(_Segment(address, duration or 0.0, lo, hi, key(number), map_))
+                        now[-1].number = number
                     number, duration, span, gap = number + 1, None, None, False
         except (KeyError, ValueError) as e:
             raise UserError("stream_unsupported") from e
@@ -595,6 +600,8 @@ def _seconds(text):
 
 
 class _Dash:
+    live = False
+
     def __init__(self, web, url, text):
         self.web, self.url, self.languages = web, url, []
         self.fresh = True
@@ -758,6 +765,27 @@ class _Dash:
         return out
 
 
+class _Pair:
+    """Picture and sound in two whole files."""
+    live, languages = False, ()
+
+    def __init__(self, web, url, sound, length):
+        self.web, self.url, self.addresses, self.length = web, url, (url, sound), length
+        self.choices = [_Choice(0, 0, 0, 0, "", None)]
+
+    def load(self, choice, language=None):
+        tracks = []
+        for kind, url in zip(("video", "audio"), self.addresses):
+            c, r, _ = self.web.open(url, "0-0")
+            size = re.match(r"bytes 0-0/(\d+)$", r.headers.get("Content-Range") or "")
+            status = r.status
+            self.web.done(c, self.web._drain(r) if size else False)
+            if status not in (200, 206):
+                raise core.status_error(status, False)
+            tracks.append(((kind,), [_Segment(url, self.length or 1.0, 0, int(size[1]) - 1 if size else None)]))
+        return _Plan([tracks])
+
+
 # ---------------------------------------------------------------- looking up
 
 class RemoteStream:
@@ -768,6 +796,11 @@ class RemoteStream:
         self.page_url, self.path, self.web, self.source, self.visitor = page_url, path, web, source, visitor
         self.chosen, self.choice, self.language, self.plan, self.duration = False, None, None, None, 0.0
         self.identity, self.exact, self.rate = page_url, 0, 0.0
+
+    @property
+    def live(self):
+        """A broadcast that is still going on: it is recorded, not downloaded."""
+        return self.source.live
 
     @property
     def qualities(self):
@@ -788,6 +821,8 @@ class RemoteStream:
         return self._size(self.choice)
 
     def _size(self, choice):
+        if self.live:
+            return 0
         if choice is self.choice and self.exact:
             return self.exact
         return int((choice.bandwidth or self.rate) * self.duration / 8)
@@ -810,7 +845,7 @@ class RemoteStream:
         self.choice, self.language, self.plan, self.duration = choice, language, plan, plan.duration
         segments = [s for _, _, s in plan.segments()]
         self.exact = sum(s.hi - s.lo + 1 for s in segments) if all(s.hi is not None for s in segments) else 0
-        if not self.exact and not choice.bandwidth:
+        if not self.exact and not choice.bandwidth and not self.live:
             self.rate = self._ask(segments)
 
     def _ask(self, segments):
@@ -854,6 +889,17 @@ def look_up(url, visitor=None, name=None):
     url = url.strip().strip('"<>')
     if not re.match(r"^https?://[^/\s]+", url, re.I) or re.search(r"\s", url):
         raise UserError("bad_link")
+    if m := _SOUND.match(url):
+        web = _Web(visitor)
+        try:
+            source = _Pair(web, m[1], urllib.parse.unquote(m[2]), float(m[3] or 0))
+            remote = RemoteStream(url, _name(m[1], name) + ".mp4", web, source, visitor)
+            remote.load(source.choices[0])
+            return "", [remote]
+        except _Stopped:
+            raise UserError("no_connection")
+        finally:
+            web.rest()
     page, _, facts = url.partition("#")
     facts = dict(urllib.parse.parse_qsl(facts)) if re.match(r"(quality|language)=", facts) else {}
     web = _Web(visitor)
@@ -1728,7 +1774,7 @@ def _move(old, new, patience=2):
 
 def _clear(work, keep=(), folder=True):
     """Remove what we put into the work folder, and only that."""
-    ours = re.compile(r"(\d+-\d{5}|m\d+)(\.\w+(-\d+)?)*$|(state\.json(\.new)?|video|lock)$")
+    ours = re.compile(r"(\d+-\d{5}|m\d+)(\.\w+(-\d+)?)*$|\d+-L[0-9a-f]+$|((state|live)\.json(\.new)?|video|lock)$")
     for attempt in range(20):
         try:
             for f in list(os.scandir(work)):
@@ -1747,3 +1793,218 @@ def discard(files, folder):
     """Delete what an unfinished download left on disk. Finished files are never touched."""
     for f in files:
         _clear(_Entry(f, folder).work)
+
+
+# ---------------------------------------------------------------- broadcasts
+
+class _Taken:
+    """A segment of a broadcast that is on the disk."""
+
+    def __init__(self, folder, name, duration, map=None):
+        self.path, self.duration, self.map = os.path.join(folder, name), duration, map
+
+    def open(self):
+        return mp4.Source([self.path], 0) if os.path.exists(self.path) else None
+
+    def init(self):
+        if self.map and self.map.data is None:
+            with open(self.map.path, "rb") as f:
+                self.map.data = f.read()
+        return self.map.data if self.map else None
+
+    data = None
+
+
+class LiveDownload(StreamDownload):
+    """Records a broadcast (HLS) until it ends or `finish` is called, then puts the pieces together. `stop` only interrupts: the next
+    one with the same folder goes on, and what was sent meanwhile is missing. `over`: there is nothing more to come."""
+
+    ROOM = 1024 * 1024 * 1024           # bytes that stay free on the disk
+    SILENCE = 90                        # seconds without anything new: the broadcast is over
+
+    def __init__(self, files, folder, mode="off", over=False):
+        super().__init__(files, folder, "off")
+        self.enough, self.log, self.over = threading.Event(), {"tracks": [], "maps": [], "began": time.time()}, over
+        self.advice = "phone_none"
+
+    def finish(self):
+        self.enough.set()
+
+    def snapshot(self):
+        s = super().snapshot()
+        return {**s, "total": s["done"] if self.stage in ("checking", "finished") else 0, "recorded": max((sum(r["d"] for r in t) for t in self.log["tracks"]), default=0)}
+
+    def _run(self):
+        core._keep_awake(True)
+        guard, entry = None, self.entries[0]
+        try:
+            os.makedirs(os.path.dirname(entry.target), exist_ok=True)
+            self._free_name(entry)
+            self.work = entry.work
+            os.makedirs(self.work, exist_ok=True)
+            guard = core._lock(os.path.join(self.work, "lock"))
+            try:
+                with open(os.path.join(self.work, "live.json"), encoding="utf-8") as f:
+                    self.log = json.load(f)
+                self.base = sum(os.path.getsize(p) for r in (r for t in self.log["tracks"] for r in t) if os.path.exists(p := os.path.join(self.work, r["f"])))
+            except (OSError, ValueError, KeyError):
+                pass
+            if not self.over:
+                self._record()
+            if self.halt.is_set() and not self.enough.is_set():
+                raise _Stopped()
+            self._finish(entry, self._together())
+        except _Stopped:
+            self.stage = "error" if self.error else "paused"
+        except UserError as e:
+            self.error, self.stage = self.error or e, "error"
+        except OSError as e:
+            self.error, self.stage = UserError("file_error", detail=e.strerror or str(e)), "error"
+        except Exception as e:
+            self.error, self.stage = UserError("unexpected", detail=f"{type(e).__name__}: {e}"), "error"
+        finally:
+            self.stop()
+            if guard:
+                guard.close()
+            if self.stage == "finished":
+                _clear(self.work)
+            core._keep_awake(False)
+
+    def _write_log(self):
+        path = os.path.join(self.work, "live.json")
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            json.dump(self.log, f)
+        _move(path + ".new", path)
+
+    def _record(self):
+        remote = self.remote
+        self.web = _Web(remote.web.visitor)
+        remote.web.close()
+        remote.web = remote.source.web = self.web
+        if self.halt.is_set():
+            self.web.close()
+        source, plan = remote.source, remote.plan
+        tracks = [kinds for kinds, _ in plan.periods[0]]
+        while len(self.log["tracks"]) < len(tracks):
+            self.log["tracks"].append([])
+        self.log["kinds"] = [list(k) for k in tracks]
+        last, fresh = [None] * len(tracks), time.time()         # numbers of the segments that were taken last
+        maps = {}
+        while not self.halt.is_set() and not self.enough.is_set():
+            before, new = time.time(), 0
+            for i in range(len(tracks)):
+                rows = [(p, s) for p, period in enumerate(plan.periods) for k, segments in period if k == tracks[i] for s in segments]
+                at = next((p for p, s in rows if s.number == last[i]), None)
+                if last[i] is not None and rows and rows[-1][1].number < last[i] - 3:      # the site has begun to count again
+                    last[i] = None
+                for p, s in rows:
+                    if last[i] is not None and s.number <= last[i]:
+                        continue
+                    if self.halt.is_set():
+                        raise _Stopped()
+                    cut = bool(self.log["tracks"][i]) and (last[i] is None or p != at or s.number != last[i] + 1)      # another clock, or a gap
+                    row = self._keep(s, i, cut, maps)
+                    if row:
+                        self.log["tracks"][i].append(row)
+                        new += 1
+                    else:
+                        at = -1                                 # what follows does not join it
+                    last[i], at = s.number, p if row else -1
+            if new:
+                fresh = time.time()
+                self._write_log()
+            if not source.live or time.time() - fresh > self.SILENCE:
+                return
+            if shutil.disk_usage(self.work).free < self.ROOM + self.base:       # joining needs as much again
+                return
+            pause = max(1.0, min(max((s.duration for _, segments in plan.periods[-1] for s in segments), default=4) / 2, 6))
+            end = before + pause
+            while time.time() < end and not self.halt.is_set() and not self.enough.is_set():
+                time.sleep(0.1)
+            if self.halt.is_set() or self.enough.is_set():
+                break
+            try:
+                plan = source.load(remote.choice, remote.language)
+                self.last_fail = None
+            except UserError as e:
+                self.last_fail = e
+                if e.key == "protected":
+                    raise
+
+    def _keep(self, s, track, cut, maps):
+        """Fetch one segment. Returns its line in the log, or None."""
+        name = f"{track}-L{time.time_ns():x}"
+        data = self._bytes(s)
+        if data is None:
+            self.missing += 1
+            return None
+        map_ = None
+        if s.map:
+            key = s.map.url, s.map.lo, s.map.hi
+            if key not in maps:
+                head = self._bytes(s.map)
+                if head is None:
+                    self.missing += 1
+                    return None
+                maps[key] = f"m{len(self.log['maps'])}"
+                self.log["maps"].append(maps[key])
+                with open(os.path.join(self.work, maps[key]), "wb") as f:
+                    f.write(head)
+            map_ = maps[key]
+        with open(os.path.join(self.work, name), "wb") as f:
+            f.write(data)
+        with self.lock:
+            self.base += len(data)
+            self.bytes["pc"] += len(data)
+            self.useful["pc"] = self.by["pc"] = self.bytes["pc"]
+        return {"f": name, "d": s.duration, "cut": cut, "m": map_}
+
+    def _bytes(self, s):
+        for attempt in range(4):
+            if self.halt.is_set():
+                raise _Stopped()
+            try:
+                c, r, _ = self.web.open(self._address(s), f"{s.lo}-{s.hi}" if s.hi is not None else None)
+                if r.status == 200 or r.status == 206:
+                    data = r.read()
+                    self.web.done(c, not r.will_close)
+                    self.cap.take(len(data), self.halt)
+                    return _aes_cbc(data, self._key(s), s.key[1]) if s.key else data
+                gone = r.status in (404, 410)
+                self.web.done(c, False)
+                if gone:
+                    return None
+            except (UserError, OSError, http.client.HTTPException, mp4.Damaged) as e:
+                self.last_fail = e if isinstance(e, UserError) else self.last_fail
+            self.halt.wait(0.5 * 2 ** attempt)
+        return None
+
+    def _together(self):
+        self.stage = "checking"
+        maps = {m: _Taken(self.work, m, 0) for m in self.log["maps"]}
+        tracks = [[(r["cut"], _Taken(self.work, r["f"], r["d"], maps.get(r["m"]))) for r in t] for t in self.log["tracks"]]
+        if not any(tracks):
+            raise UserError("live_empty")
+        kinds = [tuple(k) for k in self.log["kinds"]]
+        for _ in range(20):
+            if len(tracks) == 1:                    # every new clock is a part of its own
+                periods = []
+                for cut, s in tracks[0]:
+                    if cut or not periods:
+                        periods.append([(kinds[0], [])])
+                    periods[-1][0][1].append(s)
+            else:
+                periods = [[(k, [s for _, s in t]) for k, t in zip(kinds, tracks)]]
+            try:
+                mp4.join(os.path.join(self.work, "video"), periods, lambda seconds: None, len(tracks) > 1)
+                return "mp4"
+            except mp4.Damaged as e:                # without this one
+                if e.segment is None:
+                    raise UserError("stream_unsupported")
+                tracks = [[(c, s) for c, s in t if s is not e.segment] for t in tracks]
+                self.missing += 1
+            except mp4.Protected:
+                raise UserError("protected")
+            except mp4.Unsupported:
+                raise UserError("stream_unsupported")
+        raise UserError("stream_unsupported")

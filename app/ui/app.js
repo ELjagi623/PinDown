@@ -177,6 +177,7 @@ function describe(x) {
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [brief(l.retry), part];
+  if (l.recorded != null) return [t("recording", { t: time(l.recorded, true) }), size(l.done), rate(l.pc)];
   return [part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
@@ -204,7 +205,7 @@ function updateRow(x) {
     button.dataset.action = action;
     button.innerHTML = icon(action);
   }
-  button.title = t({ folder: "show_folder", play: planned(x) ? "start_now" : "resume", pause: "pause" }[action]);
+  button.title = t({ folder: "show_folder", play: planned(x) ? "start_now" : "resume", pause: l?.recorded != null ? "record_stop" : "pause" }[action]);
   button.setAttribute("aria-label", button.title);
   $(".more", li).setAttribute("aria-label", t("more"));
 }
@@ -491,7 +492,7 @@ $(".list").onclick = (e) => { if (!putDown && e.target === $(".list") || !putDow
 /* Each entry: its words, what it does, and perhaps {danger, text, value, more, on}. null: a line. */
 function openMenu(all, left, top, alignRight) {
   const items = all.length > 1 ? forSeveral(all) : forOne(all[0]), waits = all.filter((x) => x.status !== "finished");
-  const at = items.reduce((n, it, i) => it && ["pause", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
+  const at = items.reduce((n, it, i) => it && ["pause", "record_stop", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
   if (waits.length && waits.every((x) => x.status !== "running") && ids(tasks.slice(0, waits.length)).some((id) => !waits.some((x) => x.id === id))) more.push(["first", () => { bringIn(tasks[0].id); api.first(ids(waits)); }]);
   if (waits.length) {
     const own = new Set(waits.map((x) => x.limit)), rate = own.size === 1 ? waits[0].limit : null;
@@ -518,7 +519,7 @@ function forOne(x) {
   if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
-  else items.push(halted ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
+  else items.push(halted ? ["resume", () => api.resume(x.id)] : [live[x.id]?.recorded != null ? "record_stop" : "pause", () => api.pause(x.id)]);
   if (finished) items.push(sendItem(x));
   items.push(["details", () => details(x)]);
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);

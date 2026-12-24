@@ -368,7 +368,6 @@ ts/i.m3u8?1080
         return e.exception.key
 
     def test_live(self):
-        self.assertEqual(self.refused(playlist(["ts/s0.ts"], foot="")), "live_stream")
         self.assertEqual(self.refused(SAMPLE["dash/m.mpd"].replace(b'"static"', b'"dynamic"'), "x.mpd"), "live_stream")
 
     def test_protected(self):

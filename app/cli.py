@@ -92,7 +92,8 @@ def _others():
 def run(files, folder, mode):
     kind = core.Download
     if getattr(files[0], "stream", False):
-        from .stream import StreamDownload as kind
+        from .stream import LiveDownload, StreamDownload
+        kind = LiveDownload if files[0].live else StreamDownload
     elif getattr(files[0], "torrent", ""):
         from .torrent import TorrentDownload as kind
     others = None
@@ -121,12 +122,16 @@ def run(files, folder, mode):
                 who += f", {s['peers']} peers" if "peers" in s else ""
                 print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
     except KeyboardInterrupt:
-        job.stop()
+        if hasattr(job, "finish"):              # a broadcast: what was recorded becomes a video
+            job.finish()
+        else:
+            job.stop()
         job.thread.join()
         if others:
             others.close()
-        print("Paused. Run the same command to resume.", file=sys.stderr)
-        return 130
+        if job.stage != "finished":
+            print("Paused. Run the same command to resume.", file=sys.stderr)
+            return 130
     if others:
         others.close()
     if job.stage != "finished":

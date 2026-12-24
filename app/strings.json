@@ -648,7 +648,11 @@
     "grab_saving": "Saving {a} of {b} files",
     "grab_saved": "Pages saved",
     "queue_name": "Name",
-    "sign_in_note": "This site requires a user name and password."
+    "sign_in_note": "This site requires a user name and password.",
+    "live": "Live broadcast",
+    "recording": "Recording, {t}",
+    "record_stop": "Stop and save",
+    "live_empty": "No part of the broadcast could be recorded."
   },
   "zh": {
     "paste_link": "粘贴链接，每行一个",
@@ -1299,6 +1303,10 @@
     "grab_saving": "正在保存 {a} / {b} 个文件",
     "grab_saved": "网页已保存",
     "queue_name": "名称",
-    "sign_in_note": "该网站需要用户名和密码。"
+    "sign_in_note": "该网站需要用户名和密码。",
+    "live": "直播",
+    "recording": "正在录制，{t}",
+    "record_stop": "停止并保存",
+    "live_empty": "未能录制到直播内容。"
   }
 }
