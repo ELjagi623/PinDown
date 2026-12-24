@@ -136,7 +136,8 @@ Turn on **Settings > Devices > Use all devices for Steam downloads**. PinDown th
 
 - Steam writes and verifies the files itself, as always. PinDown does not change Steam's files or the proxy settings of the system, and never closes or restarts Steam.
 - PinDown can only be used for this by programs on this computer, and connects only to the known download servers of Steam and its partners. Accounts, sign-ins, purchases and the store are not involved.
-- The setting ends with Steam, so PinDown sends it again each time Steam starts. It is withdrawn when the option is turned off or PinDown is closed; Steam then downloads directly.
+- The setting ends with Steam, so PinDown sends it again each time Steam starts. If the option is turned off during a download, PinDown first completes that download and then withdraws the setting; Steam then downloads directly.
+- Do not quit PinDown while Steam is downloading through it. Otherwise later Steam downloads may fail until Steam is restarted. PinDown warns you before it quits.
 - A download that was already running may continue on this computer only. PinDown shows a message in this case; restarting Steam applies the setting.
 - Steam does not document this setting for users. If a future version no longer supports it, PinDown says so once, and Steam downloads as usual.
 
@@ -195,7 +196,7 @@ PinDown.exe /d LINK /p FOLDER /f NAME /n
 | Several computers | Tested between PinDown instances on one network |
 | Several connections on one computer | Selection and binding tested on Windows 11 with one physical adapter, and with a simulated second one; on a Mac, only the selection was checked; not yet with two physical adapters |
 | BitTorrent with several devices | Tested with an Android phone over USB, and between PinDown instances |
-| Steam downloads, Windows only | The method was tested with Steam of December 2026 and an Android phone over USB; the complete function so far only with a simulated Steam. Not tested with paired computers, nor with Steam's partner servers in China |
+| Steam downloads, Windows only | Tested with Steam of December 2026 and an Android phone over USB, with downloads started from the Steam console. Not tested with games installed from the Steam library, with paired computers, or with Steam's partner servers in China |
 | Sending files | Tested in both directions with an Android 12 phone over USB, and between PinDown instances on one computer; not yet between two devices on one Wi-Fi, nor on a Mac |
 | macOS, Apple silicon only | Tested automatically on macOS 15 and 27, not yet used daily |
 | iPhone app | Source code only, tested in the iOS Simulator |
