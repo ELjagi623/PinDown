@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import core, net
+from . import book, core, net
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
     TEXT = json.load(_f)["en"]
@@ -37,6 +37,7 @@ def main():
     a = p.parse_args()
     core.limit.set(max(a.limit, 0) * 1e6)
     net.remembered(os.path.join(core.HOME, "settings.json"))        # the proxy that is set in the window
+    core.sites = book.Book(os.path.join(core.HOME, "sites.json"))   # and what is set for single sites
     told = [None]
 
     def tell(why):
@@ -91,7 +92,8 @@ def _others():
 def run(files, folder, mode):
     kind = core.Download
     if getattr(files[0], "stream", False):
-        from .stream import StreamDownload as kind
+        from .stream import LiveDownload, StreamDownload
+        kind = LiveDownload if files[0].live else StreamDownload
     elif getattr(files[0], "torrent", ""):
         from .torrent import TorrentDownload as kind
     others = None
@@ -120,12 +122,16 @@ def run(files, folder, mode):
                 who += f", {s['peers']} peers" if "peers" in s else ""
                 print(f"{pct}  {(pc + phone) / 1e6:.1f} MB/s (computer {pc / 1e6:.1f}{who}){eta}")
     except KeyboardInterrupt:
-        job.stop()
+        if hasattr(job, "finish"):              # a broadcast: what was recorded becomes a video
+            job.finish()
+        else:
+            job.stop()
         job.thread.join()
         if others:
             others.close()
-        print("Paused. Run the same command to resume.", file=sys.stderr)
-        return 130
+        if job.stage != "finished":
+            print("Paused. Run the same command to resume.", file=sys.stderr)
+            return 130
     if others:
         others.close()
     if job.stage != "finished":

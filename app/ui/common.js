@@ -23,7 +23,7 @@ function gained(s) {
   return m < 1 ? t("seconds", { n: Math.floor(s / 10) * 10 }) : m < 60 ? t("minutes", { n: m }) : t("hours", { h: Math.floor(m / 60), n: m % 60 });
 }
 /* What a link holds, in a few words. */
-const contents = (o) => o.note ? o.note : o.count === 1 ? about(o.size, o.stream) : t("files", { n: o.count }) + (o.variants ? "" : comma() + size(o.size));
+const contents = (o) => o.note ? o.note : o.live ? t("live") : o.count === 1 ? about(o.size, o.stream) : t("files", { n: o.count }) + (o.variants ? "" : comma() + size(o.size));
 const put = (el, value) => { if (el.textContent !== value) el.textContent = value; };
 
 function whenReady(start) {

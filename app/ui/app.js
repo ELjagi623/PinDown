@@ -1,5 +1,6 @@
 "use strict";
-const NAV = ["all", "active", "finished"], TYPES = ["programs", "documents", "compressed", "video", "music", "models", "other"];
+const NAV = ["all", "active", "finished"];
+let TYPES = [];                                         // the user may add some, see more.js
 let settings, tasks = [], live = {}, rev = 0, view = "all", offer = null, now = { devices: [], note: "searching" };
 const icon = (name) => `<svg><use href="#i-${name}"/></svg>`;
 const tone = (n) => `var(--d${n < 6 ? n : 1 + (n - 1) % 5})`;                // the colour of a device
@@ -92,6 +93,7 @@ function drawSpeed() {
   } else {
     tested = null;
     setDial(now.devices);
+    if (now.empty * 1000 > Date.now()) status = t("allowance_used", { t: when(now.empty) });
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
     if (own && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone", "ftp_alone"].includes(now.note)) status = t(now.note);
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
@@ -143,10 +145,10 @@ function drawDevices(lines) {
 const shownIn = {
   all: () => true, active: (x) => x.status !== "finished", finished: (x) => x.status === "finished",
 };
-const matches = (x, v) => (shownIn[v] || ((y) => y.category === v))(x);
+const matches = (x, v) => (shownIn[v] || ((y) => v.startsWith("queue:") ? "queue:" + y.queue === v : y.category === v))(x);
 const visible = () => {
   const q = $("#search").value.trim().toLowerCase();
-  return tasks.filter((x) => matches(x, view) && (!q || x.title.toLowerCase().includes(q)));
+  return tasks.filter((x) => matches(x, view) && (!q || (x.title + "\n" + x.note).toLowerCase().includes(q)));
 };
 function when(seconds) {
   const d = new Date(seconds * 1000), today = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
@@ -157,7 +159,7 @@ function when(seconds) {
 /* In the order in which they begin, then what is finished, the latest first. */
 const inOrder = (all) => [...all.filter((x) => x.status !== "finished").reverse(), ...all.filter((x) => x.status === "finished").sort((a, b) => b.ended - a.ended)];
 const brief = (e) => t(text[lang][e.key + "_short"] ? e.key + "_short" : e.key, e.values);      // next to other words
-const planned = (x) => x.status === "waiting" && x.start * 1000 > Date.now();       // it waits for the time that was set
+const planned = (x) => x.status === "waiting" && (x.start * 1000 > Date.now() || heldBack(x));       // it waits for the time that was set, or for its queue
 const stopped = (x) => ["paused", "error"].includes(x.status);
 const saved = (x) => x.status === "finished" && x.saved ? t("saved", { t: gained(x.saved) }) : "";
 /** One line; a sentence loses its full stop when something follows. */
@@ -165,15 +167,17 @@ const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [size(x.size), when(x.ended), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : ""];
+  if (x.status === "finished") return [size(x.size), when(x.ended), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", scanned(x), x.note];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
+  if (heldBack(x)) return heldNote(x);
   if (planned(x)) return [t("scheduled"), when(x.start), about(x.size, x.stream)];
   if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
   if (l.retry && l.stage === "reading") return [brief(l.retry), l.done ? part : ""];
   if (l.stage === "reading") return [t("reading")];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [brief(l.retry), part];
+  if (l.recorded != null) return [t("recording", { t: time(l.recorded, true) }), size(l.done), rate(l.pc)];
   return [part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
 const rows = new Map();
@@ -181,7 +185,7 @@ function makeRow(x) {
   const li = document.createElement("li");
   li.tabIndex = -1;
   li.dataset.id = x.id;
-  li.innerHTML = `<span class="tile" title="${t("select")}">${icon(x.category)}<i></i></span><div class="grow"><p class="title"></p>
+  li.innerHTML = `<span class="tile" title="${t("select")}">${typeIcon(x.category)}<i></i></span><div class="grow"><p class="title"></p>
     <div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
     <button class="icon main"></button><button class="icon more">${icon("more")}</button>`;
   return li;
@@ -201,12 +205,13 @@ function updateRow(x) {
     button.dataset.action = action;
     button.innerHTML = icon(action);
   }
-  button.title = t({ folder: "show_folder", play: planned(x) ? "start_now" : "resume", pause: "pause" }[action]);
+  button.title = t({ folder: "show_folder", play: planned(x) ? "start_now" : "resume", pause: l?.recorded != null ? "record_stop" : "pause" }[action]);
   button.setAttribute("aria-label", button.title);
   $(".more", li).setAttribute("aria-label", t("more"));
 }
 function drawList() {
   if (held) return;                                      // when it is put down
+  drawQueue();
   const show = visible(), list = $("#list"), fresh = rows.size > 0, focus = list.contains(document.activeElement) && document.activeElement;
   const keep = new Set(show.map((x) => x.id));
   for (const [id, li] of rows) if (!keep.has(id)) { li.remove(); rows.delete(id); }
@@ -246,7 +251,7 @@ function mark() {
   const all = pickedTasks(), can = resumable(all);
   $("#list").classList.toggle("many", several());
   $("header").classList.toggle("many", several());
-  put($("#heading"), several() ? t("chosen", { n: all.length }) : t(view));
+  put($("#heading"), several() ? t("chosen", { n: all.length }) : viewName());
   $("#pick-resume").hidden = !can.length;
   put($("#pick-resume"), t(can.length && planned(can[0]) ? "start_now" : "resume"));
   $("#pick-pause").hidden = !all.some(pausable);
@@ -340,7 +345,7 @@ function lift(x) {
   if (!picked.has(x.id)) choose(x.id);
   const mine = unfinished().filter((y) => picked.has(y.id)), card = $("#held");
   if (mine.length === unfinished().length) return false;       // nothing to pass
-  card.innerHTML = `<span class="tile">${icon(x.category)}</span><p class="title"></p>${mine.length > 1 ? `<b>${mine.length}</b>` : ""}`;
+  card.innerHTML = `<span class="tile">${typeIcon(x.category)}</span><p class="title"></p>${mine.length > 1 ? `<b>${mine.length}</b>` : ""}`;
   $("p", card).textContent = x.title;
   card.hidden = $("#gap").hidden = false;
   for (const y of mine) rows.get(y.id)?.classList.add("lifted");
@@ -389,7 +394,9 @@ async function poll() {
     if (s.test?.result) tested = s.test.result;
     if (s.test?.error) toast(problem(s.test.error));
   }
+  const queues = JSON.stringify(now.queues) !== JSON.stringify(s.queues);
   now = s;
+  if (queues && !s.tasks) drawList();
   drawEnding(s.ending);
   drawUpdate(s.update);
   drawMoves(s.sending);
@@ -486,17 +493,19 @@ $(".list").onclick = (e) => { if (!putDown && e.target === $(".list") || !putDow
 /* Each entry: its words, what it does, and perhaps {danger, text, value, more, on}. null: a line. */
 function openMenu(all, left, top, alignRight) {
   const items = all.length > 1 ? forSeveral(all) : forOne(all[0]), waits = all.filter((x) => x.status !== "finished");
-  const at = items.reduce((n, it, i) => it && ["pause", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
+  const at = items.reduce((n, it, i) => it && ["pause", "record_stop", "resume", "start_now"].includes(it[0]) ? i + 1 : n, 0), more = [];
   if (waits.length && waits.every((x) => x.status !== "running") && ids(tasks.slice(0, waits.length)).some((id) => !waits.some((x) => x.id === id))) more.push(["first", () => { bringIn(tasks[0].id); api.first(ids(waits)); }]);
   if (waits.length) {
     const own = new Set(waits.map((x) => x.limit)), rate = own.size === 1 ? waits[0].limit : null;
-    more.push(["limit", () => showMenu(LIMITS.map((v) => ["", () => setLimit(waits, v), { text: limitText(v), on: v === rate }]), left, top, alignRight), { value: rate && rate !== "0" ? limitText(rate) : "", more: true }]);
+    more.push(["limit", () => showMenu([...limitsWith(rate).map((v) => ["", () => setLimit(waits, v), { text: limitText(v), on: v === rate }]), ["other_value", async () => { const v = await askLimit(rate); if (v) setLimit(waits, v); }]], left, top, alignRight), { value: rate && rate !== "0" ? limitText(rate) : "", more: true }]);
   }
   items.splice(at, 0, ...more);
   if (at === 0 && more.length) items.splice(more.length, 0, null);
+  items.splice(items.lastIndexOf(null), 0, ...moreItems(all, left, top, alignRight));
   showMenu(items, left, top, alignRight);
 }
 const LIMITS = ["0", "0.5", "1", "2", "5", "10", "20", "50"];
+const limitsWith = (v) => !v || LIMITS.includes(v) ? LIMITS : [...LIMITS, v].sort((a, b) => a - b);
 const limitText = (v) => v === "0" ? t("unlimited") : v + " MB/s";
 function setLimit(all, v) { for (const x of all) x.limit = v; api.limit(ids(all), v); }
 function forSeveral(all) {
@@ -511,7 +520,7 @@ function forOne(x) {
   if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
   if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
-  else items.push(halted ? ["resume", () => api.resume(x.id)] : ["pause", () => api.pause(x.id)]);
+  else items.push(halted ? ["resume", () => api.resume(x.id)] : [live[x.id]?.recorded != null ? "record_stop" : "pause", () => api.pause(x.id)]);
   if (finished) items.push(sendItem(x));
   items.push(["details", () => details(x)]);
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
@@ -568,10 +577,13 @@ function details(x) {
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
   const facts = [["state", line(x)], ["save_to", x.folder], x.link && ["link_label", x.link],
+    l?.connections && ["connections", String(l.connections)],
     took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)],
     (l?.saved || x.saved && x.status === "finished") && ["helpers", t("saved_short", { t: gained(l?.saved || x.saved) })]];
   $("#own-limit").hidden = x.status === "finished";
-  $("#own-limit select").replaceChildren(...LIMITS.map((v) => new Option(limitText(v), v, false, v === x.limit)));
+  $("#own-limit select").replaceChildren(...limitsWith(x.limit).map((v) => new Option(limitText(v), v, false, v === x.limit)));
+  $("#own-note input").value = x.note;
+  $("#own-note input").onchange = (e) => { x.note = e.target.value.trim(); api.note(x.id, x.note); rev = 0; };
   $("#own-limit select").onchange = (e) => setLimit([x], e.target.value);
   $("#details dl").replaceChildren(...facts.filter(Boolean).flatMap(([k, v]) => {
     const a = document.createElement("dt"), b = document.createElement("dd");
@@ -623,10 +635,11 @@ function added(r) {
 }
 
 /* ---------- new download ---------- */
-let check = { link: "" }, typing = 0, folder = null, relink = null;
+let check = { link: "" }, typing = 0, folder = null, relink = null, given = null;       // given: a name and a folder that came with the link
 const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
-function openNew(link = "", replace = null) {
-  relink = replace;
+function openNew(link = "", replace = null, more = null) {
+  relink = replace; given = more;
+  offerQueues();
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
   $("#take").textContent = t(replace ? "resume" : "download");
   $("#link").placeholder = t(replace ? "paste_one" : "paste_link");
@@ -646,7 +659,7 @@ function forget() { clearTimeout(typing); for (const o of check.all || [check]) 
 function fitLink() { const e = $("#link"), n = e.value.split("\n").length; e.style.height = Math.min(n, 5) * 22 + 14 + "px"; }
 const MOST = 500;                                       // links at once
 function some(links) { if (links.length > MOST) toast(t("links_most", { n: MOST })); return links.slice(0, MOST); }
-const lines = (value) => [...new Set(value.split("\n").map((v) => v.trim()).filter(Boolean))];
+const lines = (value) => [...new Set(value.split("\n").map((v) => v.trim()).filter(Boolean).flatMap(expand))].slice(0, MOST);
 function useLink(value) {
   forget();
   $("#link").value = value;
@@ -733,11 +746,13 @@ function drawCheck() {
   const box = $("#verdict"), ok = check.state === "ok";
   $("#choices").classList.toggle("on", ok && !relink);
   $("#take").disabled = check.state === "busy" || check.state === "bad";
+  $("#sign-in").hidden = true;
   if (!check.state) { delete box.dataset.state; return; }
   if (check.all) { drawAll(); return; }
   box.dataset.state = $(".mark", box).dataset.state = check.state;
   put($("span", box), check.state === "busy" ? check.wait ? problem(check.wait) : t(/^magnet:/i.test(check.link) ? "torrent_reading" : "check_link") : ok ? check.title : problem(check.error));
   put($("small", box), ok ? contents(check) : "");
+  drawSignIn();
   $("#listed").hidden = !(ok && check.listed);
   put($("#listed"), ok && check.listed ? t(`listed_${check.listed}`) : "");
   if (!ok) return;
@@ -752,7 +767,8 @@ function drawCheck() {
   $("#sound-line").hidden = !(s?.languages.length > 1);
   $("#quality").replaceChildren(...(s?.qualities || []).map((q) => new Option(named(q) + (q.size > 0 ? comma() + about(q.size, true) : ""), q.key, false, q.key === s.quality)));
   $("#sound").replaceChildren(...(s?.languages || []).map((l) => { const key = l.key ?? l; return new Option(l.label ?? l, key, false, key === s.language); }));
-  $("#new-folder").textContent = check.folder;
+  if (given) { if (given.name && !many) $("#name").value = given.name; folder = given.folder || folder; given = null; }
+  $("#new-folder").textContent = folder || check.folder;
   const order = check.files.map((f, i) => [f, i]);
   if (check.variants) order.sort(([a], [b]) => /\.gguf$/i.test(b.name) - /\.gguf$/i.test(a.name));
   if (check.torrent) order.sort(([a], [b]) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -802,11 +818,16 @@ $("#link").onpaste = async (e) => {                      // only the links of a 
   fitLink();
   consider(0);
 };
-const startTime = () => $("#start").value ? $("#start-time").value : null;
-$("#start").onchange = () => { const later = !!$("#start").value; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
+const startTime = () => $("#start").value === "later" ? $("#start-time").value : null;
+$("#start").onchange = () => { const later = $("#start").value === "later"; $("#start-time").hidden = $("#start-note").hidden = !later; if (later) $("#start-time").focus(); };
 $("#open-torrent").onclick = async () => { const p = await api.pick_torrents(); if (p) useLink(p); };
 $("#paste").onclick = async () => { useLink(some((await api.paste()).split("\n")).join("\n")); $("#link").focus(); };
-$("#quality").onchange = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
+$("#quality").onchange = () => {
+  const name = $("#name"), sound = $("#quality").value === "audio";
+  name.value = name.value.replace(/\.(mp4|m4a)$/i, sound ? ".m4a" : ".mp4");
+  drawQuality();
+};
+const drawQuality = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
 $("#new-change").onclick = async () => { const p = await api.pick_folder($("#new-folder").textContent); if (p) { folder = p; $("#new-folder").textContent = p; } };
 $("#link-form").onsubmit = (e) => { e.preventDefault(); $("#take").click(); };
@@ -817,7 +838,7 @@ $("#take").onclick = async () => {
   clearTimeout(typing);
   if (all.length > 1 && !relink) {
     if (check.link !== all.join("\n") || check.state !== "ok") { inspectAll(all); return; }       // let the user see them first
-    added(await api.add_all(check.all.filter((o) => o.on).map((o) => o.link), folder, startTime()));
+    added(await api.add_all(check.all.filter((o) => o.on).map((o) => o.link), folder, startTime(), startQueue()));
     closeSheet($("#new"));
     return;
   }
@@ -832,7 +853,7 @@ $("#take").onclick = async () => {
   } else {
     const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0];
     added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, folder,
-      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime()));
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue()));
   }
   closeSheet($("#new"));
 };
@@ -862,9 +883,8 @@ function translate() {
   for (const e of $$("[data-text]")) e.textContent = t(e.dataset.text);
   for (const e of $$("[data-label]")) { e.title = t(e.dataset.label); e.setAttribute("aria-label", e.title); }
   for (const e of $$("[data-hint]")) { e.placeholder = t(e.dataset.hint); e.setAttribute("aria-label", e.placeholder); }
-  for (const b of $$("nav button")) { put($("span", b), t(b.dataset.view)); b.title = t(b.dataset.view); }
-  for (const o of $$("#category option")) o.textContent = t(o.value);
-  for (const o of $$("#limit option")) o.textContent = limitText(o.value);
+  buildNav();
+  drawLimit();
   for (const e of $$("#list .tile")) e.title = t("select");
   $("#folder").textContent = settings.folder;
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
@@ -878,6 +898,7 @@ $("#open-settings").onclick = async () => {
   $("#proxy-address").value = settings.proxy_address;
   $("#zoom").value = now.zoom || settings.zoom;
   translate();
+  await drawAdvanced();
   drawKnown(await api.pairing());
   $("#settings").showModal();
 };
@@ -919,7 +940,12 @@ addEventListener("wheel", (e) => {          // Ctrl and the wheel, or two finger
 }, { passive: false });
 for (const r of $$("[name=at_once]")) r.onchange = () => api.set("at_once", r.value);
 for (const r of $$("[name=helpers]")) r.onchange = () => { settings.helpers = r.value; api.set("helpers", r.value); translate(); };
-$("#limit").onchange = (e) => { settings.limit = e.target.value; api.set("limit", settings.limit); };
+$("#limit").onchange = async (e) => {
+  const v = e.target.value === "?" ? await askLimit(settings.limit) : e.target.value;
+  if (v) { settings.limit = v; api.set("limit", v); }
+  drawLimit();
+};
+function drawLimit() { $("#limit").replaceChildren(...limitsWith(settings.limit).map((v) => new Option(limitText(v), v, false, v === settings.limit)), new Option(t("other_value"), "?")); }
 $("#when-done").onchange = (e) => api.when_done(e.target.value);
 for (const c of $$("[data-setting]")) c.onchange = () => { settings[c.dataset.setting] = c.checked ? "on" : "off"; api.set(c.dataset.setting, settings[c.dataset.setting]); };
 $("#proxy").onchange = (e) => { settings.proxy = e.target.value; api.set("proxy", settings.proxy); drawProxy(); if (settings.proxy === "own") $("#proxy-address").focus(); };
@@ -932,7 +958,7 @@ $("#proxy-address").onchange = async (e) => {
 $("#proxy-address").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
 function drawProxy() {
   $("#proxy").value = settings.proxy;
-  $("#proxy-line").hidden = settings.proxy !== "own";
+  $("#proxy-line").hidden = $("#without-line").hidden = settings.proxy !== "own";
   put($("#proxy-note"), settings.proxy === "none" ? "" : t("proxy_note"));
 }
 $("#change-folder").onclick = async () => { const p = await api.pick_folder(settings.folder); if (p) { settings.folder = p; api.set("folder", p); translate(); } };
@@ -1008,6 +1034,8 @@ addEventListener("keydown", (e) => {
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", async (e) => {
   e.preventDefault();
+  const list = [...e.dataTransfer.files].find((f) => /\.ef2$/i.test(f.name) && f.size < 20 << 20);
+  if (list) { delete document.body.dataset.drop; imported(await api.import_text(list.name, await list.text())); return; }
   const files = [...e.dataTransfer.files].filter((f) => /\.torrent$/i.test(f.name) && f.size < 32 << 20);
   if (files.length) {
     const paths = await Promise.all(files.map(async (f) => {
@@ -1038,9 +1066,7 @@ whenReady(async () => {
   system = b.system;
   settings = { ...b.settings, adb: b.adb, windows: b.windows };
   lang = settings.language;
-  $("nav").innerHTML = [...NAV, null, ...TYPES].map((v) => v ? `<button data-view="${v}">${icon(v)}<span></span><small></small></button>` : "<hr>").join("");
-  $("#category").innerHTML = TYPES.map((v) => `<option value="${v}"></option>`).join("");
-  $("#limit").replaceChildren(...LIMITS.map((v) => new Option("", v, false, v === settings.limit)));
+  TYPES = b.types;
   $("#start-time").replaceChildren(...Array.from({ length: 48 }, (_, i) => { const v = `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`; return new Option(v, v, false, v === "01:00"); }));
   $("#zoom").replaceChildren(...["0.8", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2"].map((v) => new Option(Math.round(v * 100) + "%", v, false, v === settings.zoom)));
   $(`[name=look][value=${settings.look}]`).checked = true;

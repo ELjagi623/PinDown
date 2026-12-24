@@ -5,6 +5,7 @@ it is one of WAIT, says so and stays in `wait` until the network is back. Nothin
 """
 import base64
 import ctypes
+import fnmatch
 import http.client
 import ipaddress
 import json
@@ -34,13 +35,15 @@ class UserError(Exception):
 FRESH = 2                         # seconds for which what the computer says about its proxy is not asked again
 ALIVE, DEAD = 10, 20              # seconds for which a proxy program counts as running, or as closed
 mode, address = "system", ""      # "system", "none" or "own" with its address
+beside = ()                       # sites that are asked without the user's own proxy: "example.com", "*.example.com"
 _read, _checked, _script_said = (0.0, {}), {}, {}
 _gate, _doors = threading.Lock(), {}
 
 
-def use(how, own=""):
+def use(how, own="", without=""):
     """The user's choice. It counts from the next connection on."""
-    global mode, address, _read
+    global mode, address, beside, _read
+    beside = tuple(filter(None, re.split(r"[\s,;]+", str(without or "").lower())))
     mode, address, _read = how if how in ("none", "own") else "system", form(own) or "", (0.0, {})
 
 
@@ -49,7 +52,7 @@ def remembered(settings):
     try:
         with open(settings, encoding="utf-8") as f:
             s = json.load(f)
-        use(s.get("proxy"), s.get("proxy_address") or "")
+        use(s.get("proxy"), s.get("proxy_address") or "", s.get("proxy_without") or "")
     except (OSError, ValueError, AttributeError, TypeError):
         pass
 
@@ -103,7 +106,7 @@ def proxy(url):
     if mode == "none" or not host or _inside(host):
         return None
     if mode == "own":
-        found = None if _private(host) or "." not in host else address
+        found = None if _private(host) or "." not in host or _spared(host.lower()) else address
     else:
         when, all = _read
         if time.monotonic() - when > FRESH:
@@ -116,6 +119,10 @@ def proxy(url):
             found = _script(url, scheme, host)
     found = form(found)
     return found if found and _runs(found) else None
+
+
+def _spared(host):
+    return any(fnmatch.fnmatchcase(host, s) or host == s.removeprefix("*.") or "*" not in s and host.endswith("." + s) for s in beside)
 
 
 def _runs(found):

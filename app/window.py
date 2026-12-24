@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, guide, manager, net, pages, sending, startup, torrent, update
+from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, sending, startup, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -97,7 +97,7 @@ def _load():
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
          "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
-         "steam": "off", "steam_refused": ""}
+         "steam": "off", "steam_refused": "", **extra.NEW}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -105,23 +105,25 @@ def _load():
     except (OSError, ValueError, AttributeError):
         pass
     for key, values in CHOICES.items():
-        if s[key] not in values:
+        if s[key] not in values and key not in extra.GOOD:
             s[key] = usual[key]
+    s.update({k: usual[k] for k in extra.GOOD if not extra.good(k, s[k])})
     return s
 
 
-class Api(guide.Guide, sending.Sending):
+class Api(guide.Guide, sending.Sending, extra.Extra):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
         self._settings, self._saving = _load(), threading.Lock()
-        net.use(self._settings["proxy"], self._settings["proxy_address"])
+        net.use(self._settings["proxy"], self._settings["proxy_address"], self._settings["proxy_without"])
         self._main = self._corner = self._tray = None
         self._note, self._around, self._looked = "searching", [], 0.0       # devices that could help
         self._desktop, self._ways = _optional("desktop"), {}       # helpers, by the beginning of their devices' names
         self._ball_on = self._ball_off = False      # it is on the screen; the user does not want it for now
         self._ball_data, self._rest = {}, 0.0       # what it shows; when everything was paused
         self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
+        self._obeying, self._leave_after = 0, False     # orders from the command line
         self._perform = after.perform
         self._quiet = []                            # finished without a card
         self._locked_out = False                    # the network wants a login, and the user was told
@@ -138,6 +140,7 @@ class Api(guide.Guide, sending.Sending):
         with open(os.path.join(HERE, "strings.json"), encoding="utf-8") as f:
             self._text = json.load(f)
         self._list = manager.Manager(self._settings, self._ended)
+        self._begin_extra()
         self._update = update.Updater(self._updated, lambda: self._settings["updates"] == "on")
         self._extension = _extension_version()
         self._source, self._page = EXTENSION, os.path.join(HERE, "ui", "guide.html")
@@ -195,7 +198,7 @@ class Api(guide.Guide, sending.Sending):
 
     def _watch(self):
         while not self._over.wait(1):
-            for part in (self._look_around, self._finish_up, self._tell_login, self._follow_system, self._keep_place, self._doze):
+            for part in (self._look_around, self._finish_up, self._tell_login, self._follow_system, self._keep_place, self._doze, self._orders):
                 try:
                     part()
                 except Exception:               # the clipboard and the tray must go on in any case
@@ -312,6 +315,7 @@ class Api(guide.Guide, sending.Sending):
     def _ended(self, task):
         self._came_to_end = True
         done, wait = task["status"] == "finished", 0
+        self._sound(task)
         more = self._list.moving()
         if done and self._ball_on and not more and self._desktop:
             self._ball_on, wait = False, FULL       # first the ball fills up, then the card comes
@@ -330,7 +334,8 @@ class Api(guide.Guide, sending.Sending):
                                      count=max(len(task["names"]), len(all)))
         else:
             self._quiet = []
-            card = lambda: self._pop("failed", FAILED, id=task["id"], title=task["title"], error=task["error"])
+            card = lambda: self._pop("failed", FAILED, id=task["id"], title=task["title"],
+                                     error=task["error"] if task["status"] != "threat" else {"key": "scan_threat", "values": {}})
         threading.Timer(wait, card).start() if wait else card()
 
     # ---- new versions of PinDown
@@ -440,6 +445,7 @@ class Api(guide.Guide, sending.Sending):
 
     def _finish_up(self):
         """Put the computer to sleep or shut it down, after a warning, if the user wanted that."""
+        self._leave_when_done()
         if self._then == "nothing" or self._busy() or self._leaving or self._steam and self._steam.busy():
             if self._ending:
                 self._ending = None             # cancelled, or there is something new to download
@@ -454,13 +460,16 @@ class Api(guide.Guide, sending.Sending):
         elif time.time() >= self._ending["until"]:
             what, self._then, self._ending, self._came_to_end = self._then, "nothing", None, False
             self.card_close()
-            if what == "off":
+            if what == "quit":
+                threading.Thread(target=self.quit, daemon=True).start()
+                return
+            if what in ("off", "force"):
                 self._list.close()              # everything is on the disk before Windows ends
             self._perform(what)
 
     def when_done(self, what):
-        """What to do when everything is finished: "nothing", "sleep" or "off". Never remembered."""
-        if what in ("nothing", "sleep", "off"):
+        """What to do when everything is finished: "nothing", "sleep", "hibernate", "off", "force" or "quit". Never remembered."""
+        if what in ("nothing", "sleep", "hibernate", "off", "force", "quit"):
             self._then = what
             if what == "nothing" and self._ending:
                 self._ending = None
@@ -488,15 +497,15 @@ class Api(guide.Guide, sending.Sending):
             if "id" in added:
                 self._pop("progress", PROGRESS, id=added["id"], title=r["title"], source=name)
 
-    def _open_new(self, link):
-        """Many versions or files behind one link: let the user choose."""
+    def _open_new(self, link, more=None):
+        """Many versions or files behind one link: let the user choose. `more`: {"name", "folder"} that were given with it."""
         def show():
             end = time.time() + 20              # a browser or a phone may be faster than our own page
             self._show()
             self._main.events.loaded.wait(20)
             while self._main.evaluate_js("typeof settings") != "object" and time.time() < end:
                 time.sleep(0.1)
-            self._main.evaluate_js(f"openNew({json.dumps(link)})")
+            self._main.evaluate_js(f"openNew({json.dumps(link)}, null, {json.dumps(more)})")
         threading.Thread(target=show, daemon=True).start()
 
     # ---- downloads from the browser
@@ -529,6 +538,19 @@ class Api(guide.Guide, sending.Sending):
             return {"app": "PinDown", "taken": bool(id) and self._list.visit(id, visitor)}
         if action == "batch":
             return {"taken": self._take_batch(data)}
+        if action == "links":                   # links of a page: the user chooses among them here
+            links = [str(i.get("url")) for i in data.get("items") or () if isinstance(i, dict) and
+                     core.re.match(r"(https?|ftps?)://[^/\s]+|magnet:\?|ed2k://|thunder://", str(i.get("url") or ""), core.re.I)][:core.LINKS]
+            for link in links:
+                self._list.visitors[self._list.address(link)] = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+            if links:
+                self._open_new("\n".join(links))
+            return {"app": "PinDown", "take": bool(links)}
+        if action == "grab":                    # the user wants to see what is on this website
+            start = str(data.get("url") or "")
+            self._list.visitors[self._list.address(start)] = core.Visitor(data.get("cookies") or (), "", str(data.get("agent") or ""))
+            threading.Thread(target=self._reveal_grab, args=(start,), daemon=True).start()
+            return {"app": "PinDown", "take": True}
         if action != "download":
             return {"app": "PinDown", "take": False}
         self._ready_card()
@@ -540,6 +562,8 @@ class Api(guide.Guide, sending.Sending):
         name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
         size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
         visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+        if not data.get("chosen") and name.rpartition(".")[2].lower() in core.re.findall(r"[^\s,;.*]+", self._settings["browser_leave"].lower()):
+            return {"take": False}
         chosen = bool(data.get("chosen")) or media      # picked by hand: no need to ask
         began, found, ready = time.time(), {}, threading.Event()
 
@@ -573,6 +597,9 @@ class Api(guide.Guide, sending.Sending):
         if sub and (getattr(files[0], "torrent", "") or getattr(files[0], "release", False) or sum(f.path.lower().endswith(".gguf") for f in files) > 1):
             self._open_new(found["link"])
             return {"take": True}
+        if self._settings["browser_dialog"] == "on" and not media:
+            self._open_new(found["link"], {"name": files[0].path if len(files) == 1 and not sub else "", "folder": ""})
+            return {"take": True}
         old = self._list.continues(files)
         try:
             if old:                             # the user went to its page to begin it once more: go on instead
@@ -590,6 +617,10 @@ class Api(guide.Guide, sending.Sending):
         self._show()
         if id:
             self._run(f"reveal({json.dumps(id)})")
+
+    def _reveal_grab(self, start):
+        self._show()
+        self._run(f"openGrab({json.dumps(start)})")
 
     def _take_batch(self, data):
         """Many files chosen on a page. They were chosen by hand, so nothing is asked."""
@@ -755,7 +786,7 @@ class Api(guide.Guide, sending.Sending):
     # ---- called from the main window
 
     def boot(self):
-        return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS,
+        return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS, "types": [k["id"] for k in kinds.usual.all],
                 "system": "windows" if WINDOWS else "mac" if MAC else "linux", "startup": startup.possible()}
 
     def state(self, rev):
@@ -779,17 +810,18 @@ class Api(guide.Guide, sending.Sending):
 
     def set(self, key, value):
         if key in self._settings and isinstance(value, str):
-            if value not in CHOICES.get(key, (value,)):
+            if not extra.good(key, value) or key not in extra.GOOD and value not in CHOICES.get(key, (value,)):
                 return
             self._settings[key] = value
             self._save()
+            self._changed(key)
             if key == "helpers":
                 self._list.set_mode(value)
                 self._looked = 0.0
             elif key == "limit":
                 self._list.set_limit(value)
-            elif key in ("proxy", "proxy_address"):
-                net.use(self._settings["proxy"], self._settings["proxy_address"])
+            elif key in ("proxy", "proxy_address", "proxy_without"):
+                net.use(self._settings["proxy"], self._settings["proxy_address"], self._settings["proxy_without"])
             elif key == "ball":
                 self._ball_off = False
             elif key == "language":
@@ -860,13 +892,13 @@ class Api(guide.Guide, sending.Sending):
         except Exception as e:
             return {"error": {"key": "unexpected", "values": {"detail": f"{type(e).__name__}: {e}"}}}
         names = [f.path.replace(os.sep, "/") for f in files]
-        kind = manager.category_of(files, sub)
+        kind = self._list.category(link, files, sub)
         bt, release = bool(getattr(files[0], "torrent", "")), getattr(files[0], "release", False)
         return {"title": (sub if bt or release else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
                 "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
                 "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
                 "size": sum(max(f.size, 0) for f in files), "variants": release or not bt and sum(n.lower().endswith(".gguf") for n in names) > 1,
-                "listed": self._list.listed(link)}
+                "listed": self._list.listed(link), "zip": len(files) == 1 and extra.peek.possible(files[0]), "live": files[0].live}
 
     def look_up_end(self, link):
         """Nobody waits for the contents of this magnet link any more."""
@@ -898,8 +930,8 @@ class Api(guide.Guide, sending.Sending):
         """What can be chosen for a video."""
         return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language}
 
-    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None):
-        """`start`: "HH:MM", the next time it is that late; None: now."""
+    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue=""):
+        """`start`: "HH:MM", the next time it is that late; None: now. `queue`: when that one is started."""
         try:
             if link not in self._list.found:
                 self._list.look_up(link)
@@ -907,17 +939,17 @@ class Api(guide.Guide, sending.Sending):
                 link = self._list.choose(link, quality, language)
             if self._offer and self._offer["link"] == link:
                 self._offer = None
-            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start))["id"]}
+            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "")["id"]}
         except core.UserError as e:
             return {"error": _error(e)}
 
-    def add_all(self, links, folder, start=None):
+    def add_all(self, links, folder, start=None, queue=""):
         """Several links that were looked up. The first one begins first."""
         if self._offer and "\n" in self._offer["link"]:
             self._offer = None
         added, bad = None, None
         for link in links:
-            r = self.add(link, None, None, None, folder, start=start)
+            r = self.add(link, None, None, None, folder, start=start, queue=queue)
             added, bad = added or r.get("id"), bad or r.get("error")
         return {"id": added} if added else {"error": bad}
 
@@ -951,7 +983,7 @@ class Api(guide.Guide, sending.Sending):
 
     def limit(self, ids, megabytes):
         """The speed limit of single downloads."""
-        if megabytes in CHOICES["limit"]:
+        if extra.good("limit", megabytes):
             self._list.limit(ids, megabytes)
 
     def _paths(self, id):
@@ -1690,6 +1722,10 @@ def _already_open(show, hidden=False):
 
 def main():
     ref, hidden = [], startup.HIDDEN in sys.argv
+    order = orders.read(sys.argv[1:]) if not hidden and orders.meant(sys.argv[1:], sys.stdout) else None
+    if order:                                   # by way of a file, for the window that is open or for this one
+        orders.send(order)
+        hidden = bool(order.get("quiet") or order.get("wait"))
     if _already_open(lambda: ref and ref[0]._main and ref[0]._show(), hidden):
         return 0
     if WINDOWS:

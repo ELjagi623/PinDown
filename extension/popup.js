@@ -113,7 +113,7 @@ function drawRules() {
 for (const b of document.querySelectorAll('[name="mode"]')) b.onchange = () => change({ mode: b.value });
 $("#add").onsubmit = (e) => {
   e.preventDefault();
-  const typed = $("#new").value.trim(), h = site(/^https?:/i.test(typed) ? typed : "http://" + typed);
+  const typed = $("#new").value.trim(), h = /^[\w.*-]*\*[\w.*-]*$/.test(typed) && /\w/.test(typed) ? bare(typed) : site(/^https?:/i.test(typed) ? typed : "http://" + typed);
   if (!h) return $("#new").select();
   if (!r[listed()].includes(h)) change({ [listed()]: [...r[listed()], h] });
 };

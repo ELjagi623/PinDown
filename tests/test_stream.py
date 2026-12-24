@@ -314,7 +314,7 @@ ts/i.m3u8?1080
     def test_qualities(self):
         self.master()
         _, (f,) = stream.look_up(BASE + "m.m3u8", name="x")
-        self.assertEqual([q["label"] for q in f.qualities], ["1080p", "360p"])
+        self.assertEqual([q["label"] for q in f.qualities], ["1080p", "360p", "audio"])
         self.assertEqual((f.quality, f.languages, f.size), ("1080p", ["English", "Deutsch"], 1_500_000))
         self.assertEqual(f.choice.video, "h264")        # plays everywhere, so better than H.265 of the same size
         f.choose("360p", "Deutsch")
@@ -368,7 +368,6 @@ ts/i.m3u8?1080
         return e.exception.key
 
     def test_live(self):
-        self.assertEqual(self.refused(playlist(["ts/s0.ts"], foot="")), "live_stream")
         self.assertEqual(self.refused(SAMPLE["dash/m.mpd"].replace(b'"static"', b'"dynamic"'), "x.mpd"), "live_stream")
 
     def test_protected(self):

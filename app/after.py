@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import zipfile
 import zlib
 
@@ -25,12 +26,12 @@ def _long(path):
     return "\\\\?\\" + os.path.abspath(path) if core.WINDOWS and not path.startswith("\\\\") else path
 
 
-def _free(path):
-    """A name that does not exist yet."""
-    name, k = path, 1
-    while os.path.lexists(name):
+def _free(path, file=False):
+    """A name that does not exist yet. `file`: the number goes before the ending."""
+    name, k, (stem, ext) = path, 1, os.path.splitext(path) if file else (path, "")
+    while os.path.lexists(_long(name)):
         k += 1
-        name = f"{path} ({k})"
+        name = f"{stem} ({k}){ext}"
     return name
 
 
@@ -206,13 +207,68 @@ def _name(item):
     return item.filename
 
 
+def defender():
+    """The command line of Microsoft Defender, or ""."""
+    if not core.WINDOWS:
+        return ""
+    newest = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Microsoft", "Windows Defender", "Platform")
+    try:
+        found = sorted((os.path.join(newest, n) for n in os.listdir(newest)), key=lambda p: [int(x) for x in re.findall(r"\d+", os.path.basename(p))])
+    except OSError:
+        found = []
+    return next((p for d in [*reversed(found), os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Windows Defender")]
+                 if os.path.isfile(p := os.path.join(d, "MpCmdRun.exe"))), "")
+
+
+def scan(paths, settings, stopped=lambda: False):
+    """"clean", "threat" or "failed". `settings`: "scan" is "defender" or "own"; then "scan_program" is started with "scan_arguments",
+    where [File] stands for the file, and anything but 0 as its answer means that it has found something."""
+    own = settings.get("scan") == "own"
+    program = settings.get("scan_program", "") if own else defender()
+    if not program or not os.path.isfile(program):
+        return "failed"
+    for path in paths:
+        given = settings.get("scan_arguments") or "[File]"
+        # Each word by itself, so that nothing in the name of a file can become an order.
+        words = [m[0].replace('"', "").replace("[File]", path) for m in re.finditer(r'(?:"[^"]*"|[^\s"])+', given)] if own else \
+            ["-Scan", "-ScanType", "3", "-File", path, "-DisableRemediation"]
+        try:
+            p = subprocess.Popen([program, *words], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
+        except OSError:
+            return "failed"
+        out = []
+        reader = threading.Thread(target=lambda: out.append(p.stdout.read()), daemon=True)
+        reader.start()
+        while reader.is_alive():
+            reader.join(0.3)
+            if stopped():
+                p.kill()
+                return "failed"
+        p.stdout.close()
+        if p.wait():
+            return "threat" if own or re.search(rb"found \d+ threat|^Threat\s", out[0] or b"", re.I | re.M) else "failed"
+    return "clean"
+
+
+def sound(which):
+    """"system", or the path of a sound file."""
+    try:
+        if core.WINDOWS:
+            import winsound
+            winsound.PlaySound("SystemAsterisk" if which == "system" else which, (0x10000 if which == "system" else 0x20000) | 0x1 | 0x2)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["afplay", "/System/Library/Sounds/Glass.aiff" if which == "system" else which], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, RuntimeError, ImportError):
+        pass
+
+
 def perform(what):
-    """"sleep" or "off". Shutting down is not forced: a program with unsaved work can still stop it."""
-    if core.WINDOWS and what == "sleep":
-        ctypes.windll.powrprof.SetSuspendState(0, 0, 0)
+    """"sleep", "hibernate", "off" or "force". Only the last one ends programs with unsaved work."""
+    if core.WINDOWS and what in ("sleep", "hibernate"):
+        ctypes.windll.powrprof.SetSuspendState(int(what == "hibernate"), 0, 0)
     elif core.WINDOWS:
-        subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=core.NO_WINDOW)
+        subprocess.Popen(["shutdown", "/s", *(["/f"] if what == "force" else []), "/t", "0"], creationflags=core.NO_WINDOW)
     elif sys.platform == "darwin":
-        subprocess.Popen(["osascript", "-e", f'tell app "System Events" to {"sleep" if what == "sleep" else "shut down"}'])
+        subprocess.Popen(["osascript", "-e", f'tell app "System Events" to {"sleep" if what in ("sleep", "hibernate") else "shut down"}'])
     else:
-        subprocess.Popen(["systemctl", "suspend" if what == "sleep" else "poweroff"])
+        subprocess.Popen(["systemctl", "suspend" if what == "sleep" else "hibernate" if what == "hibernate" else "poweroff"])

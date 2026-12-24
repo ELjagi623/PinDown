@@ -273,7 +273,7 @@ class ManagerTests(unittest.TestCase):
                 return f.read()
         code = "".join(read("ui", f) for f in ("index.html", "app.js", "card.js", "common.js")) + read("manager.py") + read("window.py")
         used = set(re.findall(r'data-(?:text|hint|label)="(\w+)"|\bt\("(\w+)"|(?:first|second): "(\w+)"|UserError\("(\w+)"', code))
-        used = {k for group in used for k in group if k} | set(manager.FOLDERS)
+        used = {k for group in used for k in group if k} | set(manager.kinds.FOLDERS)
         texts = json.loads(read("strings.json"))
         self.assertEqual(texts["en"].keys(), texts["zh"].keys())
         self.assertLessEqual(used, texts["en"].keys())
@@ -400,7 +400,8 @@ class ManagerTests(unittest.TestCase):
             link = S.BASE + page
             _, files = self.m.look_up(link, name=name)
             self.assertTrue(files[0].stream)
-            last = files[0].qualities[-1]["key"]
+            self.assertEqual([q["key"] for q in files[0].qualities], ["1080p", "360p", "audio"])
+            last = "360p"
             for height, want in ((360, "360p"), (400, "360p"), (800, "1080p"), (0, None)):       # what the extension's button sends
                 self.assertEqual(self.m.choose_height(link, height), link + f"#quality={want}" if want else link)
                 self.assertEqual(files[0].quality, want or "1080p")
@@ -413,6 +414,9 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(t["link"], chosen)
             self.assertEqual(t["title"], "AC DC_ live.mp4" if name else "watch.mp4")
             self.assertGreater(os.path.getsize(t["paths"][0]), 1000)
+        self.m.look_up(S.BASE + "m.m3u8", name="live.ts")
+        t = self.until(self.m.add(self.m.choose_height(S.BASE + "m.m3u8", -1))["id"], "finished")       # only the sound
+        self.assertEqual((t["category"], t["missing"], t["title"]), ("music", 0, "live.m4a"))
 
     # ---- archives
 
