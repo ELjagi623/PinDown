@@ -69,10 +69,15 @@ class Pages:
 
     @staticmethod
     def _aside(window, show):
+        """Returns False if the card is on the screen already: then it stays where it is."""
         user, handle = ctypes.windll.user32, ctypes.c_void_p(window.native.Handle.ToInt64())
+        # A browser that is made in a window which WinForms takes for hidden never draws anything: an empty card. Only
+        # ShowWindow tells WinForms that the window is shown, SetWindowPos does not.
         if show and user.IsWindowVisible(handle):
+            user.SendMessageW(handle, 0x18, 1, 0)       # WM_SHOWWINDOW: it is on the screen, WinForms has to know
             return False
-        user.SetWindowPos(handle, None, -12000, 0, 0, 0, 0x55 if show else 0x95)     # same size and order, not activated; shown or hidden
+        user.SetWindowPos(handle, None, -12000, 0, 0, 0, 0x15)     # same size and order, not activated
+        user.ShowWindow(handle, 8 if show else 0)                  # shown without taking the keyboard, or hidden
         return True
 
     def _make(self, window, wait):
