@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, extra, gone, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
+from . import __version__, after, bridge, checksum, core, extra, gone, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -120,7 +120,7 @@ def _load():
     return s
 
 
-class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
+class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
@@ -360,6 +360,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
         self._pop("offer", OFFER, **self._offer)
 
     def _ended(self, task):
+        task = checksum.told(task)
         if self._board:
             self._board.ended(task)
         self._came_to_end = True
@@ -1016,7 +1017,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
         """What can be chosen for a video."""
         return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language, "subtitles": f.subtitles}
 
-    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue="", place="", subtitle=None):
+    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue="", place="", checksum="", subtitle=None):
         """`start`: "HH:MM", the next time it is that late; None: now. `queue`: when that one is started; `place`: see places.py."""
         try:
             if link not in self._list.found:
@@ -1025,7 +1026,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
                 link = self._list.choose(link, quality, language, subtitle)
             if self._offer and self._offer["link"] == link:
                 self._offer = None
-            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "", place=place or None)["id"]}
+            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "", place=place or None,
+                                        checksum=checksum or "")["id"]}
         except core.UserError as e:
             return {"error": _error(e)}
 

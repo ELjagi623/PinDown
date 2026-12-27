@@ -131,7 +131,8 @@ class Extra:
         threading.Thread(target=work, daemon=True).start()
 
     def _queue_over(self, queue):
-        if queue["program"]:
+        mismatch = any(t["queue"] == queue["id"] and t["check"] == "mismatch" and t["ended"] >= queue["since"] for t in list(self._list.tasks))
+        if queue["program"] and not mismatch:       # it may well work on what has come
             try:
                 self._open_program(queue["program"])
             except OSError:

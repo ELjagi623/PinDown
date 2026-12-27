@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, gone, kinds, net, places, play, queues, stats, subs
+from . import after, checksum, core, ftp, gone, kinds, net, places, play, queues, stats, subs
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -38,9 +38,9 @@ def later(task):
 
 # What a download has besides: its queue; whether it begins without that being started; how often it was tried there; whether it takes
 # the place of a file of the same name; what the site had last; whether it is only a look for something newer; the user's words
-# about it; what the virus scanner said ("scanning", "clean", "threat", "failed"); the place of another program it goes to, see places.py; the subtitles beside a video: {"keys", "marks"} for the
-# paths after the first one, see subs.py; what is missing of them ("partly", "failed").
-_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False, "place": None,
+# about it; what the virus scanner said ("scanning", "clean", "threat", "failed"); the place of another program it goes to, see places.py;
+# the subtitles beside a video: {"keys", "marks"} for the paths after the first one, see subs.py; what is missing of them ("partly", "failed").
+_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False, "place": None, "checksum": "", "check": "",
         "subs": None, "unsaved": ""}
 
 
@@ -287,7 +287,7 @@ class Manager(gone.Again):
             return "active" if any(t["status"] != "finished" for t in mine) else \
                 "finished" if any(t["paths"] and os.path.exists(after._long(t["paths"][0])) for t in mine) else ""
 
-    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None, queue="", replace=None, place=None):
+    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None, queue="", replace=None, place=None, checksum=""):
         """Put a link that was looked up on the list. `start`: not before this time; `queue`: only when this one is started;
         `replace`: take the place of a file of the same name (None: as the settings say); `place`: "lmstudio" or "hf", to put a model
         where these look for it. Returns the task."""
@@ -304,6 +304,8 @@ class Manager(gone.Again):
         for id, (t, *_) in list(self.removed.items()):      # it was just taken off the list, and its pieces are still there
             if t["status"] != "finished" and t["names"] == names and places.same(t["place"], place) and (t["link"] == link or torrent and t["torrent"] == torrent):
                 self.undo(id)
+        if len(files) != 1 or torrent or getattr(files[0], "stream", False):     # those check themselves, or have nothing to compare
+            checksum = ""
         visitor = self.visitors.get(link)
         with self.lock:
             old = next((t for t in self.tasks if t["link"] == link and t["status"] != "finished" and t["names"] == names and places.same(t["place"], place)), None)
@@ -312,6 +314,10 @@ class Manager(gone.Again):
             if torrent:                 # the same one may come by a magnet link and as a file, and one file name may stand for two
                 old = next((t for t in self.tasks if t["torrent"] == torrent and t["names"] == names and t["status"] != "finished"), None)
             if old:
+                if checksum:
+                    old["checksum"] = checksum
+                    if getattr(self.jobs.get(old["id"]), "job", None):
+                        self.jobs[old["id"]].job.checksum = checksum
                 self.resume(old["id"])
                 if old["status"] == "waiting":
                     old["start"], old["queue"], old["now"] = start or old["start"], queue or old["queue"], not queue and not start
@@ -330,7 +336,7 @@ class Manager(gone.Again):
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "private": bool(visitor and visitor.private), "stream": any(getattr(f, "stream", False) for f in files)}
-            task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace, place=place)
+            task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace, place=place, checksum=checksum)
             self.tasks.insert(0, task)
             self.rev += 1
         return task
@@ -734,7 +740,7 @@ class Manager(gone.Again):
                 run = self.jobs.get(t["id"])
                 if run:
                     live[t["id"]] = {"connections": len(getattr(run.job, "procs", ()) or getattr(run.job, "active", ())), "stage": run.stage(), "done": t["done"], "size": t["size"], "pc": run.speed[0],
-                                     "phone": run.speed[1], "left": run.speed[2], "took": t["took"],
+                                     "phone": run.speed[1], "left": run.speed[2], "took": t["took"], "hashed": run.snap.get("hashed") if run.snap else None,
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
                                      "plays": run.playable()[:100], "play": self.player.state(t["id"]),
                                      "devices": dict(run.meter.devices), "brought": t["devices"],
@@ -1012,6 +1018,7 @@ class Manager(gone.Again):
                         continue
                     if t["status"] == "finished":
                         t["look"], t["version"] = False, run.version
+                        checksum.ended(t, run)
                         t["saved"] = Worth.word(t["saved"], t["took"])
                         self.alone.pop(id, None)
                         t["ended"], t["paths"] = time.time(), list(getattr(run.job, "paths", None) or [e.target for e in run.job.entries])
@@ -1021,6 +1028,7 @@ class Manager(gone.Again):
                             now = {**dict(zip(redo["names"], t["paths"])), **redo["paths"]}
                             t["paths"] = [now[n] for n in t["names"] if n in now]
                             t["done"] = t["size"] = redo["size"]
+                        t["check"] = (redo.get("subs") or {}).get("check") or t["check"]
                         t["subs"], t["unsaved"] = getattr(run.job, "titles", None), getattr(run.job, "unsaved", "")
                         self.totals.count(t)
                         if len(t["paths"]) == 1 or t["subs"]:
@@ -1071,6 +1079,17 @@ class Manager(gone.Again):
                 t["place"], t["folder"] = place, places.folder(place)
             self.rev += 1
 
+    def compared(self, id, value, match):
+        """The sheet "Verify file" has compared a finished download with a value."""
+        with self.lock:
+            t = self._task(id)
+            if not t or t["status"] != "finished":
+                return
+            was, t["checksum"], t["check"] = t["check"], value, "ok" if match else "mismatch"
+            self.rev += 1
+            if was == "mismatch" and match and self.settings.get("unpack") == "on" and not t["unpacked"] and t["scan"] not in ("scanning", "threat"):
+                self._unpack_finished(t)        # what was held back
+
     def scanned(self, t, said):
         with self.lock:
             t["scan"] = said
@@ -1093,7 +1112,7 @@ class Manager(gone.Again):
 
     def _unpack_finished(self, t):
         """Unpack what is one archive. Of a split one, the download that finishes last does it."""
-        if t["place"]:                          # nothing else belongs there
+        if t["place"] or t["check"] == "mismatch":       # nothing else belongs there; what does not match is left alone
             return
         try:
             archive = after.one_archive(t["paths"])
@@ -1102,7 +1121,7 @@ class Manager(gone.Again):
         if not archive:
             return
         mine = after.volume(archive)[0]
-        others = (os.path.join(o["folder"], n) for o in self.tasks if o is not t and o["status"] != "finished"
+        others = (os.path.join(o["folder"], n) for o in self.tasks if o is not t and (o["status"] != "finished" or o["check"] == "mismatch")
                   for n in ([o["renamed"]] if o["renamed"] else o["names"]))
         if mine[2] in ("split", "part", "old") and any((v := after.volume(p)) and v[0] == mine for p in others):
             return
@@ -1128,6 +1147,7 @@ class _Running:
     def __init__(self, manager, task):
         self.manager, self.task = manager, task
         self.job, self.error, self.snap, self.retry = None, None, None, None
+        self.stale = False                      # the user's checksum belongs to an older version of the file
         self.same, self.version, self.counted, self.live = False, None, 0, task["live"]      # for a synchronisation; bytes that count for the allowance
         self.offline = None                     # since when the network is gone, while the link is read
         self.asks, self.visited = False, threading.Event()      # it needs the browser's cookies; they have come
@@ -1174,6 +1194,7 @@ class _Running:
                 return
             if t["look"]:
                 self.manager.totals.anew(t["id"], self.version)
+                self.stale = t["version"] != self.version
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 self.live = f.live
@@ -1200,6 +1221,8 @@ class _Running:
                 job.advisor.helping = True      # others helped before the pause, so they go on
             if hasattr(job, "cap"):
                 job.cap.set(self.manager.own_limit(t["id"]))
+            if not self.stale:
+                job.checksum = (self.manager._task(t["id"]) or t)["checksum"]
             if not self.halt.is_set():
                 job.nameless = t["private"]
                 self.job = job

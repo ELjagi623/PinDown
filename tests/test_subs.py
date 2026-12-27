@@ -1,6 +1,7 @@
 """Checks the subtitles that are saved beside streaming videos, against the small local site of test_stream.py.
 If ffmpeg is installed, it makes one of the samples and reads the results as well.  Run: python tests/test_subs.py"""
 import gzip
+import hashlib
 import os
 import re
 import shutil
@@ -475,9 +476,18 @@ class ListTests(HlsTests):
         t = self.until(self.add(), "finished")
         id, (film, en, de) = t["id"], t["paths"]
         before, stat = cues_of(en), os.stat(film).st_mtime_ns
-        self.assertIsNone(self.api().gone([id], "open"))
+        self.assertEqual([self.api().gone([id], a) for a in ("open", "open_with", "verify")], [None] * 3)
+        a = self.api()
+        self.assertEqual(a.checksum_info(id)["name"], "Film.mp4")
+        with open(film, "rb") as f:
+            good = hashlib.sha256(f.read()).hexdigest()
+        ask = a.checksum_start(id, good)["ask"]         # the video is meant, not what lies beside it
+        end = time.time() + 10
+        while "sha256" not in a.checksum_state(ask) and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual((a.checksum_state(ask)["match"], t["check"]), (True, "ok"))
         os.remove(en)
-        self.assertIsNone(self.api().gone([id], "open"))
+        self.assertEqual([self.api().gone([id], a) for a in ("open", "open_with", "verify")], [None] * 3)
         self.assertEqual(self.api().gone([id], "send")["items"][0]["missing"], 1)
         Site.seen.clear()
         self.assertEqual(self.m.fetch_again(id), id)
@@ -485,7 +495,17 @@ class ListTests(HlsTests):
         self.assertEqual((t["paths"], self.files(), t["title"], "redo" in t), ([film, en, de], self.ALL, "Film.mp4", False))
         self.assertEqual((cues_of(en), os.stat(film).st_mtime_ns), (before, stat))
         self.assertGreater(t["size"], 10000)
+        self.assertEqual(t["check"], "ok")
         self.assertFalse([p for p, _, h in Site.seen if p.startswith("de") or p.endswith(".ts") and h.get("Range") != "bytes=0-0"])
+
+    def test_a_video_that_is_fetched_anew_takes_its_subtitles_along(self):
+        """It did not match the user's checksum: both are replaced, without a number."""
+        t = self.until(self.add(), "finished")
+        with open(t["paths"][1], "w") as f:
+            f.write("old")
+        self.m.fetch_again(t["id"], bad=True)
+        t = self.until(t["id"], "finished")
+        self.assertEqual((self.files(), len(cues_of(t["paths"][1]))), (self.ALL, 7))
 
     def test_only_the_video_is_gone(self):
         t = self.until(self.add(), "finished")

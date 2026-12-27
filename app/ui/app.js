@@ -167,7 +167,7 @@ const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", x.unsaved ? t("subs_" + x.unsaved) : "", scanned(x), x.note];
+  if (x.status === "finished") return [differs(x), size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", x.unsaved ? t("subs_" + x.unsaved) : "", scanned(x), x.note];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
   if (heldBack(x)) return heldNote(x);
@@ -175,6 +175,7 @@ function describe(x) {
   if (x.status === "waiting" || !l) return [t("waiting"), about(x.size, x.stream)];
   if (l.retry && l.stage === "reading") return [brief(l.retry), l.done ? part : ""];
   if (l.stage === "reading") return [t("reading")];
+  if (l.stage === "checking" && l.hashed != null) return [t("checking"), Math.floor(l.hashed * 100) + "%"];
   if (l.stage !== "downloading") return [t(l.stage), part];
   if (l.retry) return [brief(l.retry), part];
   if (l.recorded != null) return [t("recording", { t: time(l.recorded, true) }), size(l.done), rate(l.pc)];
@@ -195,6 +196,7 @@ function updateRow(x) {
   if (!li) return;
   const f = total ? Math.min(done / total, 1) : 0, action = x.status === "finished" ? "folder" : ["paused", "error"].includes(x.status) || planned(x) ? "play" : "pause";
   li.dataset.status = x.status;
+  li.dataset.check = x.check || "";
   put($(".title", li), x.title);
   $(".title", li).title = x.title;
   put($(".meta", li), line(x, saved(x)));
@@ -466,7 +468,7 @@ function mainAction(x) {
   else if (stopped(x) || planned(x)) api.resume(x.id);
   else api.pause(x.id);
 }
-function openItem(x) { if (x.status === "finished") ifThere([x.id], x.names.length > 1 ? "show" : "open"); else details(x); }
+function openItem(x) { if (x.check === "mismatch" && x.status === "finished") verifyItem(x); else if (x.status === "finished") ifThere([x.id], x.names.length > 1 ? "show" : "open"); else details(x); }
 
 $("#list").onclick = (e) => {
   const li = e.target.closest("li"), x = li && byId(li.dataset.id);
@@ -528,6 +530,7 @@ function forOne(x, left, top, alignRight) {
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(halted ? ["resume", () => api.resume(x.id)] : [live[x.id]?.recorded != null ? "record_stop" : "pause", () => api.pause(x.id)]);
   if (finished) items.push(sendItem(x));
+  if (finished && x.names.length === 1) items.push(["verify_file", () => verifyItem(x)]);
   items.push(["details", () => details(x)]);
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
   if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
@@ -582,7 +585,7 @@ function details(x) {
   if (!parts.length) parts = [{ kind: "pc", color: 0, bytes: l?.from_pc ?? x.pc }, { kind: "usb", color: 1, bytes: l?.from_phone ?? x.phone }].filter((d) => d.bytes);
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
-  const facts = [["state", line(x)], x.place && ["model_place", atPlace(x)], ["save_to", x.folder], x.link && ["link_label", x.link],
+  const facts = [["state", line(x)], x.place && ["model_place", atPlace(x)], ["save_to", x.folder], x.check && ["checksum", checked(x)], x.link && ["link_label", x.link],
     l?.connections && ["connections", String(l.connections)],
     took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)],
     (l?.saved || x.saved && x.status === "finished") && ["helpers", t("saved_short", { t: gained(l?.saved || x.saved) })]];
@@ -645,6 +648,7 @@ let check = { link: "" }, typing = 0, folder = null, relink = null, given = null
 const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|flashget|qqdl|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null, more = null) {
   relink = replace; given = more;
+  resetSum();
   wantPlace(more ? more.place : settings.model_place);
   offerQueues();
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
@@ -794,7 +798,10 @@ function drawCheck() {
   count();
 }
 const boxes = () => $$("#picker input");
+/* The numbers of the chosen files of a single link. */
+const pickedFiles = () => check.files.length > 1 ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0];
 function count() {
+  drawSum();
   if (check.all) {
     const good = check.all.filter((o) => o.state === "ok"), on = good.filter((o) => o.on);
     put($("#picked"), t("selected", { n: on.reduce((n, o) => n + o.count, 0), size: size(on.reduce((n, o) => n + Math.max(o.size, 0), 0)) }));
@@ -864,9 +871,11 @@ $("#take").onclick = async () => {
     const r = await api.relink(relink.id, value);
     if (r?.error) { toast(problem(r.error)); return; }
   } else {
-    const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0], place = await takePlace();
+    const sum = await takeSum(pickedFiles());
+    if (sum === null) return;                   // the field says why
+    const many = check.files.length > 1, picks = pickedFiles(), place = await takePlace();
     added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, place ? null : folder,
-      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue(), place, takeSubtitles()));
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue(), place, sum, takeSubtitles()));
   }
   closeSheet($("#new"));
 };
@@ -879,6 +888,7 @@ function closeSheet(d) {
   if (d.id === "welcome") welcomed();
   if (d.id === "new") for (const o of check.all || [check]) giveUp(o);
   if (d.id === "gone") stopFetch();                     // see gone.js
+  if (d.id === "verify") { stopVerify(); verify = null; }      // see checksum.js
   d.classList.add("leaving");
   d.leaving = setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
 }

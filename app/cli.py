@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import book, core, net, places
+from . import book, checksum, core, net, places
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
     TEXT = json.load(_f)["en"]
@@ -33,6 +33,7 @@ def main():
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
     p.add_argument("-l", "--list", action="store_true", help="list the files and sizes, download nothing")
     p.add_argument("--limit", type=float, default=0, metavar="MB/S", help="the most to download per second, such as 2.5 (default: no limit)")
+    p.add_argument("--checksum", default="", metavar="VALUE", help="SHA-256, SHA-512, SHA-1 or MD5 that the file must have (a single file); exit code 1 if it does not")
     who = p.add_mutually_exclusive_group()
     who.add_argument("--phone", action="store_true", help="use the other devices from the start (default: when it is worth it)")
     who.add_argument("--no-phone", action="store_true", help="use this computer only")
@@ -58,11 +59,21 @@ def main():
                 print(f"{size(f.size):>10}  {f.path}")
             print(f"{len(files)} files, {size(sum(f.size for f in files))}")
             return 0
+        value = ""
+        if a.checksum:
+            if len(files) != 1 or getattr(files[0], "stream", False) or getattr(files[0], "torrent", ""):
+                print("Error:", TEXT["checksum_single"], file=sys.stderr)
+                return 1
+            try:
+                value = checksum.read(a.checksum, [files[0].path])
+            except checksum.Unreadable as e:
+                print("Error:", TEXT[str(e)], file=sys.stderr)
+                return 1
         place = None
         if a.to:
             place, files = places.plan(a.to, address, files, lambda link: core.look_up(link)[1])
         return run(files, os.path.join(os.path.abspath(a.output), sub),
-                   "off" if a.no_phone else "always" if a.phone else "auto", place)
+                   "off" if a.no_phone else "always" if a.phone else "auto", place, value)
     except core.UserError as e:
         print("Error:", message(e), file=sys.stderr)
         return 1
@@ -94,7 +105,7 @@ def _others():
     return others
 
 
-def run(files, folder, mode, place=None):
+def run(files, folder, mode, place=None, value=""):
     kind = core.Download
     if getattr(files[0], "stream", False):
         from .stream import LiveDownload, StreamDownload
@@ -108,6 +119,8 @@ def run(files, folder, mode, place=None):
     job, meter = places.Placed(files, place, mode) if place else kind(files, folder, mode), core.Meter()
     if hasattr(job, "set_limit"):               # torrents keep to it by themselves
         job.set_limit(core.limit.rate)
+    if value:
+        job.checksum = value
     began, shown = time.time(), 0.0
     job.start()
     try:
@@ -149,4 +162,9 @@ def run(files, folder, mode, place=None):
     print(f"Finished: {size(job.total)} in {took:.0f} s. {check}")
     for path in getattr(job, "paths", None) or [e.target for e in job.entries]:
         print(path)
+    if value and job.match is False:
+        print("Error:", TEXT["checksum_differs"], "The file was kept.", file=sys.stderr)
+        return 1
+    if value:
+        print("The checksum matches.")
     return 0
