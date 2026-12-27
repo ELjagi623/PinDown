@@ -1,7 +1,7 @@
 """Programs that download through the local source. The sources and the other devices are only imitated; each device has a line of its
 own with a limit.
 Run: python tests/test_source.py            the tests
-     python tests/test_source.py measure    how much faster it becomes (about two minutes)"""
+     python tests/test_source.py measure    how much faster it becomes (about three minutes)"""
 import gzip
 import hashlib
 import http.client
@@ -607,9 +607,8 @@ def _all(big):
 
 
 def measure():
-    for rates in ((5,), (5, 5), (5, 5, 5), (5, 2, 1), (2, 5, 5), (0,), (0, 0)):
-        size = 80 if any(rates) else 1500
-        speed = {}
+    for rates in ((5,), (5, 5), (5, 5, 5), (5, 2, 1), (2, 5, 5)):
+        size, speed = 80, {}
         for alone in (True, False):
             s = Setting(*(r * 1e6 for r in rates))
             Site.files["files.pythonhosted.org", WHEEL] = big = Big(size * M)

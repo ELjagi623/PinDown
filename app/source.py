@@ -349,10 +349,10 @@ class Source(gate.Gate):
 
     def _refuse(self, near, status, words):
         """The library of Hugging Face shows the line X-Error-Message, others the text."""
-        self._say(near, (f"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Error-Message: {words}\r\nContent-Length: {len(words)}\r\n"
-                         f"Connection: close\r\n\r\n{words}").encode())
-        try:                                        # what it still sends must be read, or it might not see the answer
-            near.shutdown(socket.SHUT_WR)
+        try:
+            near.sendall((f"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Error-Message: {words}\r\nContent-Length: {len(words)}\r\n"
+                          f"Connection: close\r\n\r\n{words}").encode())
+            near.shutdown(socket.SHUT_WR)           # what it still sends must be read, or it might not see the answer
             near.settimeout(2)
             for i in range(256):
                 if not near.recv(65536):
