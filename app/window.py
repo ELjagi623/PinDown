@@ -1014,15 +1014,15 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
     @staticmethod
     def _qualities(f):
         """What can be chosen for a video."""
-        return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language}
+        return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language, "subtitles": f.subtitles}
 
-    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue="", place=""):
+    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue="", place="", subtitle=None):
         """`start`: "HH:MM", the next time it is that late; None: now. `queue`: when that one is started; `place`: see places.py."""
         try:
             if link not in self._list.found:
                 self._list.look_up(link)
-            if quality or language:
-                link = self._list.choose(link, quality, language)
+            if quality or language or subtitle:
+                link = self._list.choose(link, quality, language, subtitle)
             if self._offer and self._offer["link"] == link:
                 self._offer = None
             return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "", place=place or None)["id"]}
@@ -1079,7 +1079,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
     def open_file(self, id):
         paths, t = self._paths(id), self._list._task(id)
         unpacked = t and gone.unpacked(t)           # also when the archive itself was deleted
-        if not paths and not unpacked:
+        if not paths and not unpacked or t and gone.headless(t):
             return {"error": {"key": "file_gone", "values": {}}}
         try:
             _open(unpacked or paths[0])

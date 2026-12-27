@@ -3,7 +3,7 @@ same address, in the same entry of the list. `Again` is a part of the list of do
 import os
 import re
 
-from . import after, core, net, places
+from . import after, core, net, places, subs
 
 _MOUNTED = re.compile(r"/Volumes/[^/]+|/(run/)?media/[^/]+/[^/]+")       # where a Mac and Linux put drives and shares
 
@@ -24,6 +24,11 @@ def split(t):
     return there, [p for p in paths if p not in there]
 
 
+def headless(t):
+    """Is the video gone, while subtitles of it are still there?"""
+    return len(t["names"]) == 1 < len(t["paths"]) and not os.path.exists(after._long(t["paths"][0]))
+
+
 def unpacked(t):
     """The folder its archive was unpacked into, if that is still there; else ""."""
     folder = t.get("unpacked")
@@ -32,7 +37,7 @@ def unpacked(t):
 
 def lost(t):
     """Finished, from a link, nothing of it is there any more, and that is not because a drive is missing."""
-    return t["status"] == "finished" and bool(t["link"]) and not split(t)[0] and not away(t["folder"])
+    return t["status"] == "finished" and bool(t["link"]) and (not split(t)[0] or headless(t)) and not away(t["folder"])
 
 
 class Again:
@@ -93,8 +98,11 @@ class Again:
             if not gone:
                 return False
             redo, renamed = {}, t["renamed"]
-            pairs = list(zip(t["names"], t["paths"])) if len(t["paths"]) == len(t["names"]) else []
-            if there and pairs and not t["place"]:          # only what is missing; a model's place sees to that itself
+            pairs = list(zip(t["names"], t["paths"])) if len(t["paths"]) == len(t["names"]) or t["subs"] else []
+            beside = subs.redo(t, there)
+            if beside:                                      # only the missing subtitles, or the video without those that are there
+                redo["subs"] = beside
+            if there and pairs and not t["place"] and not beside:          # only what is missing; a model's place sees to that itself
                 redo = {"names": [n for n, p in pairs if p in gone], "paths": {n: p for n, p in pairs if p in there}, "size": t["size"]}
             elif len(pairs) == 1 and not t["place"]:        # under the name it had, without "(2)" and the like
                 try:
@@ -104,7 +112,7 @@ class Again:
                 name = os.path.normpath(t["names"][0])
                 if had == name:
                     renamed = None
-                elif not had.startswith("..") and (not t["stream"] or os.path.splitext(had)[1] == os.path.splitext(name)[1]):
+                elif not had.startswith("..") and (not t["stream"] or beside.get("video") or os.path.splitext(had)[1] == os.path.splitext(name)[1]):
                     renamed = had
                 free = self._free_name(t["folder"], renamed or t["names"][0])      # another download may be writing that one
                 renamed = free if free != (renamed or t["names"][0]) else renamed
@@ -112,7 +120,7 @@ class Again:
                 redo["unpacked"] = True                     # not a second time
             self.totals.count(t)
             self.totals.forget(id)                          # what comes now has come once more
-            t.update(status="waiting", error=None, ended=None, done=0, pc=0, phone=0, devices={}, took=0, saved=0, missing=0, paths=[],
+            t.update(status="waiting", error=None, ended=None, done=0, pc=0, phone=0, devices={}, took=0, saved=0, missing=0, paths=[], subs=None, unsaved="",
                      tries=0, start=None, now=bool(t["queue"]), scan="", look=False, live=False, renamed=renamed,      # a broadcast: as it is now
                      replace=self.settings.get("again") == "replace", unpacked=unpacked(t) or None, redo=redo or None)
             self.alone.pop(id, None)
@@ -135,7 +143,7 @@ class Gone:
             there, gone = split(t)
             if action == "copy" and there:          # what is there is copied
                 return None
-            if not gone or action == "open" and there or action in ("open", "show") and not there and unpacked(t):
+            if not gone or action == "open" and there and not headless(t) or action in ("open", "show") and not there and unpacked(t):
                 continue
             items.append({"id": t["id"], "title": t["title"], "missing": len(gone), "count": len(there) + len(gone), "again": bool(t["link"]),
                           "source": t["source"], "page": t["page"].lower().startswith(("http://", "https://")), "torrent": bool(t["torrent"]),
