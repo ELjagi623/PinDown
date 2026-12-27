@@ -376,7 +376,7 @@ class Extra:
 
     def _leave_when_done(self):
         """After /q: end PinDown without a question, but never while its window is in use."""
-        if self._leave_after and not self._obeying and not self._busy() and not self._leaving and not (getattr(self, "_steam", None) and self._steam.busy()):
+        if self._leave_after and not self._obeying and not self._busy() and not self._leaving and not (hasattr(self, "_guests") and self._guests("busy")):
             self._leave_after = False
             if self._away:
                 threading.Thread(target=self.quit, daemon=True).start()

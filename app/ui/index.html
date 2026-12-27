@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="devices.css">
 <link rel="stylesheet" href="send.css">
 <link rel="stylesheet" href="steam.css">
+<link rel="stylesheet" href="source.css">
 <link rel="stylesheet" href="more.css">
 <link rel="stylesheet" href="stats.css">
 </head>
@@ -93,6 +94,7 @@
   <ul id="moves"></ul>
   <div id="steam" hidden><div><span class="tile"><svg><use href="#i-game"/></svg></span><div class="grow"><p class="title"></p><div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
     <button class="icon" data-label="dismiss"><svg><use href="#i-close"/></svg></button></div></div>
+  <div id="source-now" hidden><div><span class="tile"><svg><use href="#i-programs"/></svg></span><div class="grow"><p class="title"></p><div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b></div></div>
   <div class="list"><ul id="list"></ul><i id="gap" hidden></i>
     <div id="empty"><p></p><div id="special" hidden><p data-text="special"></p><button id="special-add" data-text="add_device"></button></div></div>
   </div>
@@ -221,6 +223,7 @@
       <label class="line"><div class="grow"><span data-text="receive"></span><small data-text="receive_note"></small></div><input type="checkbox" role="switch" data-setting="receive"></label>
       <label class="line"><div class="grow"><span data-text="phone_see"></span><small data-text="phone_see_note"></small></div><input type="checkbox" role="switch" data-setting="phone_see"></label>
       <label class="line" id="steam-line" hidden><div class="grow"><span data-text="steam"></span><small id="steam-note" role="status"></small></div><input type="checkbox" role="switch" data-setting="steam"></label>
+      <div class="line" id="source-line" hidden><div class="grow"><span data-text="source"></span><small data-text="source_note"></small></div><button class="text" id="edit-source" data-text="source_open"></button></div>
       <label class="line" id="air-line"><span class="grow"><span data-text="air"></span><small data-text="air_note"></small></span><input type="checkbox" role="switch" id="air-switch"></label>
     </section>
     <section data-page="browser">
@@ -373,6 +376,19 @@
   <div class="row"><button class="quiet" id="trackers-usual" data-text="trackers_usual"></button><button data-close data-text="done"></button></div>
 </dialog>
 
+<dialog id="source" tabindex="-1" autofocus>
+  <h2 data-text="source_title"></h2>
+  <label class="line"><div class="grow"><span data-text="source_on"></span><small data-text="source_on_note"></small></div><input type="checkbox" role="switch" id="source-on"></label>
+  <div id="source-rest">
+    <div class="segment wide" role="radiogroup" id="source-program" data-label="source_program"></div>
+    <label class="line"><span data-text="source_from"></span><select id="source-from"></select></label>
+    <label class="line"><span data-text="source_shell"></span><select id="source-shell"></select></label>
+    <div id="source-command"><code lang="en"></code><button class="quiet" id="source-copy" data-text="source_copy"></button></div>
+    <ul id="source-notes"></ul>
+  </div>
+  <div class="row"><button data-close data-text="done"></button></div>
+</dialog>
+
 <dialog id="zip" tabindex="-1" autofocus>
   <h2></h2>
   <small id="zip-note"></small>
@@ -415,6 +431,7 @@
   <h2 data-text="quit_title"></h2>
   <p data-text="quit_text"></p>
   <p id="quit-steam" data-text="quit_steam" hidden></p>
+  <p id="quit-source" data-text="quit_source" hidden></p>
   <div class="row"><button class="quiet" id="quit-now" data-text="quit"></button><button data-close autofocus data-text="keep"></button></div>
 </dialog>
 
@@ -423,6 +440,7 @@
 <script src="devices.js"></script>
 <script src="send.js"></script>
 <script src="steam.js"></script>
+<script src="source.js"></script>
 <script src="more.js"></script>
 <script src="stats.js"></script>
 <script src="models.js"></script>

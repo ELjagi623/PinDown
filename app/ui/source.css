@@ -1,0 +1,14 @@
+/* What other programs download through PinDown, and the sheet with the commands for them, see source.js. */
+#source-now { flex: none; margin: 0 16px 8px; border-radius: 13px; background: var(--fill); }
+#source-now > div { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 6px 14px 6px 8px; }
+#source-now .tile { background: none; color: var(--blue); }
+#source-now .bar { margin: 5px 0 4px; }
+#source { max-width: 560px; }
+#source-rest { display: grid; gap: 8px; }
+#source-rest[hidden] { display: none; }
+#source-command { display: flex; align-items: center; gap: 12px; margin-top: 4px; padding: 12px 12px 12px 14px; border-radius: 11px; background: var(--fill); }
+#source-command code { flex: 1; min-width: 0; font: 13px/1.6 Consolas, Menlo, monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#source-command span { display: inline-block; max-width: 100%; }
+#source textarea { position: absolute; opacity: 0; }
+#source-command button { flex: none; background: var(--lift); }
+#source-notes { display: grid; gap: 4px; padding: 0 2px; color: var(--soft); font-size: 13px; }
