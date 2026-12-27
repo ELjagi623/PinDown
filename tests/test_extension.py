@@ -3,8 +3,9 @@ button that starts it, what was asked for meanwhile, and the two copies (from Pi
 
 The copies here ask at ports of their own, so that a PinDown that runs on this computer hears nothing of the test, and the
 pindown: link is never opened: the call that would open it only notes it.
-Switched off for now: each start of the whole Chromium, killed after a few seconds, raised the account's BadPasswordAttempts
-by one. It never ran. Run only on purpose: set PINDOWN_EXTENSION_TEST=1, python tests/test_extension.py"""
+Switched off: a start of the whole Chromium raises the account's BadPasswordAttempts, and a proper close does not prevent it
+(the first start with a profile that has no stored result counts once). It never ran. Do not start it without the owner's
+word; then: set PINDOWN_EXTENSION_TEST=1, python tests/test_extension.py"""
 import base64
 import http.server
 import json

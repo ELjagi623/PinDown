@@ -2,7 +2,8 @@
 
 Never the installed Chrome or Edge, and never a new profile for each start: a browser with a new profile tries to sign in to
 Windows with an empty password, and after a few of those Windows locks the account. The result of that check is kept in the
-profile, which a browser that is killed does not get to save: so it is asked to close."""
+profile, so it is asked to close and not killed, to save it. That does not spare the first start with a profile that has no
+result yet: the whole Chromium counts there once all the same."""
 import base64
 import glob
 import os
