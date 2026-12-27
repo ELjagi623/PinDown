@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private long passed, at;
     private String asked = "", listed = "";
+    private Downloads downloads;
     private boolean adding, typed;                          // for another computer; with a code instead of the digits
     private long failed;                                    // when a pairing did not work out
 
@@ -34,7 +35,7 @@ public class MainActivity extends Activity {
         look = new Look(this);
         Window w = getWindow();
         w.setStatusBarColor(Look.BG); w.setNavigationBarColor(Look.BG);
-        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        if (!Look.dark) w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
 
         LinearLayout page = look.column();
         page.setPadding(look.dp(20), look.dp(18), look.dp(20), look.dp(24));
@@ -96,6 +97,9 @@ public class MainActivity extends Activity {
         typing.addView(go, look.gap(new LinearLayout.LayoutParams(-1, look.dp(48)), 10));
         page.addView(pairing, look.gap(look.wide(), 24));
 
+        downloads = new Downloads(this, look);
+        page.addView(downloads.view, look.gap(look.wide(), 24));
+
         paired = look.box();
         page.addView(paired, look.gap(look.wide(), 16));
         version = look.words("", 13, Look.SOFT, look.text);
@@ -116,7 +120,9 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         Meeting.open = adding || Store.keys(this).isEmpty();
-        if (HelpService.self == null) HelpService.start(this); else HelpService.self.hear();
+        HelpService.front = true;
+        if (HelpService.self == null) HelpService.start(this); else { HelpService.self.hear(); HelpService.self.eye(); }
+        downloads.opened();
         passed = HelpService.passed; at = SystemClock.elapsedRealtime();
         asked = listed = "";
         poll.run();
@@ -132,9 +138,11 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         main.removeCallbacks(poll);
+        HelpService.front = false;
+        if (HelpService.self != null) HelpService.self.eye();
         if (Meeting.busy()) return;                         // a look at another app while the digits are compared
         Meeting.open = false;
-        if (Store.keys(this).isEmpty()) stopService(new Intent(this, HelpService.class));       // it was only there to be found
+        if (!HelpService.needed(this)) stopService(new Intent(this, HelpService.class));        // it was only there to be found, or for the list
         else if (HelpService.self != null) HelpService.self.hear();
     }
 
@@ -193,6 +201,8 @@ public class MainActivity extends Activity {
         String at = s == null || s.wifi == null ? "" : s.wifi.address();
         address.setText(Store.name(this) + (at.isEmpty() ? "" : getString(R.string.comma) + at));
 
+        downloads.view.setVisibility(any && !comparing && !adding ? View.VISIBLE : View.GONE);
+        downloads.draw(known);
         List<String> open = any && yes ? missing() : new ArrayList<>();
         org.json.JSONObject news = Update.news(this);
         if (news != null) open.add(0, "update" + news.optString("version") + Update.state);
@@ -243,6 +253,8 @@ public class MainActivity extends Activity {
             HelpService.restart(this);
         }));
         paired.addView(first);
+        paired.addView(tell("tell_progress", R.string.tell_progress, Shade.progress(this)));
+        paired.addView(tell("tell_ends", R.string.tell_ends, Shade.ends(this)));
         for (Keys k : known) {
             String name = k.name.isEmpty() ? getString(R.string.computer) : k.name;
             LinearLayout r = look.row(name, look.words(getString(state(k)), 15, Look.SOFT, look.text));
@@ -288,6 +300,17 @@ public class MainActivity extends Activity {
             });
             paired.addView(more);
         }
+    }
+
+    /** The switch of a notification. */
+    private View tell(String key, int label, boolean yes) {
+        return look.row(getString(label), new Toggle(this, yes, getString(label), now -> {
+            Store.all(this).edit().putBoolean(key, now).apply();
+            if (HelpService.self != null) HelpService.self.eye();
+            if (!now && key.equals("tell_progress")) for (Keys k : Store.keys(this)) Shade.drop(this, Keys.hex(k.id));
+            if (now && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4);
+        }));
     }
 
     // ---- what the phone has to allow

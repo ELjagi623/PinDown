@@ -67,6 +67,9 @@ final class Store {
         List<Link> l = new ArrayList<>(links(c));
         if (l.removeIf(x -> x.id.equals(Keys.hex(gone.id)))) saveLinks(c, l);
         Files.forget(c, gone);
+        all(c).edit().remove("asker " + Keys.hex(gone.id)).apply();
+        Board.all.remove(Keys.hex(gone.id));
+        Shade.drop(c, Keys.hex(gone.id));
     }
 
     /** A computer that was paired anew has a new code; the old entry of the same name is of no use any more. */

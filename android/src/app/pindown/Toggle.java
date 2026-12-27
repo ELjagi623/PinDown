@@ -43,7 +43,7 @@ final class Toggle extends View {
 
     @Override protected void onDraw(Canvas c) {
         float w = 51 * dp, h = 31 * dp, x = getWidth() - w, y = (getHeight() - h) / 2, r = h / 2;
-        paint.setColor((int) new android.animation.ArgbEvaluator().evaluate(at, 0xFFE5E5EA, Look.GREEN));
+        paint.setColor((int) new android.animation.ArgbEvaluator().evaluate(at, Look.LINE, Look.GREEN));
         c.drawRoundRect(x, y, x + w, y + h, r, r, paint);
         paint.setColor(0xFFFFFFFF);
         paint.setShadowLayer(3 * dp, 0, 1.5f * dp, 0x30000000);

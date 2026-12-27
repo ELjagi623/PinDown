@@ -88,6 +88,7 @@
         </activity>
         <service android:name=".HelpService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
         <receiver android:name=".Bell" android:exported="false" />
+        <receiver android:name=".Shade" android:exported="false" />
         <receiver android:name=".Update" android:exported="false" />
         <receiver android:name=".Boot" android:exported="true">
             <intent-filter>
