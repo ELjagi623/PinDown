@@ -29,6 +29,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 
 - **Multi-device download**: several computers, Android phones, iPhones and iPads can take part in the same download. They join when a download is expected to take long and stay until it is finished.
 - **Pair once**: paired computers find each other again and help automatically. There is no fixed main device: the computer on which a download is started coordinates it.
+- **Copies from paired computers**: if a paired computer already has the file, PinDown copies it over the local network and verifies that it is the same file, so the limit of the network for each device does not apply. Both computers need version 1.7 or later. Can be turned off in **Settings > Devices**.
 - **Runs in the background**: PinDown starts with the computer and waits in the system tray or menu bar.
 - **Cable and Wi-Fi together**: a computer connected in two ways, by network cable and Wi-Fi or with two Wi-Fi adapters, uses both for the same download.
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.
@@ -177,6 +178,7 @@ python pindown.py LINK --list                         # list files and sizes
 python pindown.py LINK --include "*Q4_K_M*.gguf"      # download selected files only
 python pindown.py "magnet:?xt=..." -o FOLDER          # magnet links and .torrent files work as well
 python pindown.py LINK --to lmstudio                  # save a model for LM Studio; hf: Hugging Face cache
+python pindown.py LINK --checksum VALUE               # verify afterwards; exit code 1 if it does not match
 ```
 
 Computers that were paired in the PinDown window assist here as well. Run the same command again to resume. The exit code is `0` only when every file is complete.
@@ -220,6 +222,7 @@ Pages of other cloud drives and ed2k links are not supported; downloads from clo
 - Passwords for sites are encrypted by Windows for your user account. On other systems they are kept in memory only, until PinDown is closed. They are sent only to the site they belong to and never to another device.
 - The Hugging Face token is read from this computer and sent only to huggingface.co.
 - Paired computers exchange keys that never leave the two devices. Links are encrypted, all data is checked for changes, and a computer is visible to others only while **Add a device** is open.
+- To find out whether a paired computer already has a file, PinDown sends only a keyed hash. A computer without the file cannot tell what is being downloaded; a paired computer that has the same file can, and the other way round. Downloads from private windows, with cookies or with a sign-in are neither asked for nor offered.
 - An additional network connection of the computer is used only for addresses on the internet. To check that it works, PinDown requests one of the addresses mentioned above through it. The names of networks you have confirmed are stored on this computer only.
 - A computer that assists connects only to addresses on the internet, never to devices in its own network.
 - To confirm that an iPhone is on the same network and not on mobile data, PinDown compares public IP addresses through Cloudflare or ipify.
