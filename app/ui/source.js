@@ -53,19 +53,21 @@ function drawCommand() {
   $("#source-on").checked = settings.source === "on";
   $("#source-rest").hidden = !ready;
   if (!ready || !from) return;
-  put($("#source-command code"), p.command(`http://127.0.0.1:${sourceChoice.port}/${from}`, from, shell));
+  sourceChoice.command = p.command(`http://127.0.0.1:${sourceChoice.port}/${from}`, from, shell);
+  // Broken between its words only, as long as they fit.
+  $("#source-command code").replaceChildren(...sourceChoice.command.split(" ").flatMap((word) => [Object.assign(document.createElement("span"), { textContent: word }), " "]));
   const notes = [...(p.shells ? [shell === "Python" ? "source_python" : "source_terminal"] : p.notes), from.includes("pytorch") ? "source_cuda" : "", from === "hf-mirror.com" ? "source_token" : "", "source_while"];
   $("#source-notes").replaceChildren(...notes.filter(Boolean).map((key) => Object.assign(document.createElement("li"), { textContent: t(key) })));
 }
 $("#edit-source").onclick = () => { drawPrograms(); $("#source").showModal(); };
 $("#source-on").onchange = async (e) => { await store("source", e.target.checked ? "on" : "off"); drawCommand(); };
 $("#source-from").onchange = $("#source-shell").onchange = drawCommand;
-$("#source-copy").onclick = () => {                     // from the page itself: that needs no permission
-  const words = $("#source-command code"), range = document.createRange();
-  range.selectNodeContents(words);
-  getSelection().removeAllRanges();
-  getSelection().addRange(range);
+$("#source-copy").onclick = () => {
+  const box = document.createElement("textarea");       // inside the sheet: what lies outside cannot be selected now
+  box.value = sourceChoice.command;
+  $("#source").append(box);
+  box.select();
   document.execCommand("copy");
-  getSelection().removeAllRanges();
+  box.remove();
   toast(t("guide_copied"));
 };

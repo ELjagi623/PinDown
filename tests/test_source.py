@@ -497,6 +497,23 @@ class SourceTests(unittest.TestCase):
         r = s.ask("/huggingface.co/api/models/a/b/paths-info/main", "POST", b'{"paths": ["x"]}')
         self.assertEqual((r.status, r.data), (200, b'{"paths": ["x"]}'))
 
+    def test_a_question_that_is_sent_on(self):
+        """What hf-mirror.com does outside China."""
+        s, got = self.make(0), []
+        path = "/api/models/a/b/paths-info/main"
+        Site.answers["hf-mirror.com", path] = lambda h: h.send(308, b"", Location="https://huggingface.co" + path)
+        real = Site.do_POST
+
+        def post(h):
+            if act := Site.answers.get((h.headers["Host"], h.path)):
+                h.rfile.read(int(h.headers["Content-Length"]))
+                return act(h)
+            got.append((h.headers["Host"], h.headers["Content-Type"], h.headers["Authorization"]))
+            real(h)
+        with mock.patch.object(Site, "do_POST", post):
+            r = s.ask("/hf-mirror.com" + path, "POST", b"{}", Content_Type="application/json", Authorization="Bearer secret")
+        self.assertEqual((r.status, r.data, got), (200, b"{}", [("huggingface.co", "application/json", None)]))
+
     def test_only_this_computer_can_reach_it(self):
         self.assertEqual(self.make(0).source.door.getsockname()[0], "127.0.0.1")
 

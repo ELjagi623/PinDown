@@ -285,7 +285,7 @@ class _Ask:
         s, there, said = self.source, self.asked, {}
         for step in range(8):
             own = there[0] == self.asked[0]
-            head = {**(self.headers if own else {}), **{k: v for k, v in self.plain(there[0], way).items() if k != "Accept" or not own}, "Accept-Encoding": coding, "Host": there[0]}
+            head = {**(self.headers if own else {k: v for k, v in self.headers.items() if k.lower().startswith("content-")}), **{k: v for k, v in self.plain(there[0], way).items() if k != "Accept" or not own}, "Accept-Encoding": coding, "Host": there[0]}
             if span:
                 head["Range"] = span
             conn, answer = s._request(way, *there[:2], self.method, there[2], head, ANSWER, self.body)

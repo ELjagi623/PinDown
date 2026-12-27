@@ -8,5 +8,7 @@
 #source-rest[hidden] { display: none; }
 #source-command { display: flex; align-items: center; gap: 12px; margin-top: 4px; padding: 12px 12px 12px 14px; border-radius: 11px; background: var(--fill); }
 #source-command code { flex: 1; min-width: 0; font: 13px/1.6 Consolas, Menlo, monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#source-command span { display: inline-block; max-width: 100%; }
+#source textarea { position: absolute; opacity: 0; }
 #source-command button { flex: none; background: var(--lift); }
 #source-notes { display: grid; gap: 4px; padding: 0 2px; color: var(--soft); font-size: 13px; }
