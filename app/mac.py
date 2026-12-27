@@ -31,6 +31,11 @@ def in_dock(on):
     AppHelper.callAfter(change)
 
 
+def badge(words):
+    """A few characters on the icon in the Dock: how far the downloads are. "": none."""
+    AppHelper.callAfter(lambda: NSApplication.sharedApplication().dockTile().setBadgeLabel_(words or None))
+
+
 def dark():
     """Does the user want programs to be dark at the moment? Asked from any thread, also before there is a window."""
     return NSUserDefaults.standardUserDefaults().stringForKey_("AppleInterfaceStyle") == "Dark"

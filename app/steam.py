@@ -216,7 +216,8 @@ class Steam:
     `near()`: is there a device that could help? `tell(words, more)`: something the user has to know. `refused`: the version of
     Steam that did not know the setting; `remember(version)` keeps it."""
 
-    def __init__(self, mode, near=lambda: True, tell=lambda *a: None, refused="", remember=lambda version: None, client=None):
+    def __init__(self, mode, near=lambda: True, tell=lambda *a: None, refused="", remember=lambda version: None, client=None,
+                 count=lambda pc, other: None):
         self.mode, self.near, self.tell, self.refused, self.remember = mode, near, tell, refused, remember
         self.client, self.gate, self.watch = client or Client(), None, None
         self.lock, self.over = threading.RLock(), threading.Event()
@@ -224,6 +225,7 @@ class Steam:
         self.session, self.said, self.tries = None, 0.0, 0      # the Steam that runs; when it was told, and how often
         self.ways, self.began, self.told = {}, 0.0, None        # who helps; since when Steam downloads; the download the user knows about
         self.marks, self.speeds = deque(), {}
+        self.count, self.counted = count, {}        # for the totals, see stats.py; what was counted of each device
         self.asked, self.here = -9e9, False
         self.scout, self.parting = None, False
         self.lost = 0.0                             # the lost download the user knows about
@@ -315,6 +317,7 @@ class Steam:
         return "steam_apart" if apart else "steam_ready"
 
     def _measure(self, now):
+        self._tally()
         g = self.gate
         if not g:
             self.marks.clear()
@@ -332,6 +335,16 @@ class Steam:
         if self.began and not (self.scout and self.scout.is_alive()):
             self.scout = threading.Thread(target=self._scout, name="steam", daemon=True)
             self.scout.start()
+
+    def _tally(self):
+        """Hand what has come since the last time to the totals. A device that left and came back begins at nothing."""
+        if not self.gate:
+            return
+        shares = self.gate.shares()
+        new = {d: n - self.counted.get(d, 0) if n >= self.counted.get(d, 0) else n for d, n in shares.items()}
+        self.counted = shares
+        mine = sum(n for d, n in new.items() if d == "pc" or d.startswith("nic:"))
+        self.count(mine, sum(new.values()) - mine)
 
     # ---------------------------------------------------------------- the other devices
 
@@ -404,6 +417,7 @@ class Steam:
         it is started again (seen in December 2026)."""
         if not self.gate:
             return
+        self._tally()
         if not self.parting:
             self.parting, self.began, self.ways, self.speeds = True, 0.0, {}, {}
             self.marks.clear()
@@ -428,7 +442,9 @@ class Steam:
                 if w.value == "":
                     break
                 time.sleep(0.1)
+        self._tally()
         self.gate = self.watch = None
+        self.counted = {}
         self.said, self.tries, self.began, self.ways, self.speeds, self.parting = 0.0, 0, 0.0, {}, {}, False
         self.marks.clear()
         if gate:

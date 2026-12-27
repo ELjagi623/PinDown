@@ -1,0 +1,6 @@
+/* The totals in Settings > General, see stats.js. */
+#stats { border-top: 1px solid var(--line); }
+#stats table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+#stats th, #stats td { padding: 3px 0 3px 12px; text-align: right; white-space: nowrap; font-weight: 400; }
+#stats tr:first-child th { color: var(--soft); font-size: 12px; }
+#stats th:first-child, #stats td:first-child { text-align: left; padding-left: 0; }
