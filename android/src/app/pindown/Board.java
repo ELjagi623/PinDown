@@ -160,6 +160,7 @@ final class Board {
 
     /** Pause or continue one download, or all with `id` null. Safe to call from the screen's thread. */
     void order(String what, String id) {
+        if (state == OFF) return;
         try {
             JSONObject o = new JSONObject().put(what, id == null ? Boolean.TRUE : new JSONArray().put(id));
             synchronized (orders) { orders.add(new Object[]{o, now()}); }
