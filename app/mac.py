@@ -120,6 +120,9 @@ def listen(show, leave, ready_to_end):
     from webview.platforms.cocoa import BrowserView
 
     class AppDelegate(objc.Category(BrowserView.AppDelegate)):
+        def application_openURLs_(self, app, urls):     # a pindown: link: it only shows PinDown, what it says is not read
+            threading.Thread(target=show, daemon=True).start()
+
         def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
             threading.Thread(target=show, daemon=True).start()
             return True
