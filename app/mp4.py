@@ -968,7 +968,6 @@ class Writer:
     def _place(self, track, config, time):
         """The time of a sample in the file. Follows the clock of the segments when it jumps."""
         time = time if config.scale == track.scale else round(time * track.scale / config.scale)
-        before = None if track.fresh else track.shift
         if track.fresh:
             track.shift = round(self.base * track.scale)
         elif track.last is not None:
@@ -979,8 +978,6 @@ class Writer:
                     self.base = (track.last + track.step - time) / track.scale
                     other = round(self.base * track.scale)
                 track.shift = other
-        if track.shift != before and track.config.kind == "video":
-            self.marks.append((self.now, time / track.scale, track.shift / track.scale, (time + track.shift) / track.scale))
         return time + track.shift
 
     def add(self, config, samples, longest=False):
@@ -1004,8 +1001,11 @@ class Writer:
     def _pictures(self, track, config, samples):
         same = config.scale == track.scale
         for time, offset, length, key, size, data, place in samples:
+            old = None if track.fresh else track.shift
             when = self._place(track, config, time)
             offset = offset if same else round(offset * track.scale / config.scale)
+            if track.shift != old:
+                self.marks.append((self.now, *(t / track.scale for t in (when + offset - track.shift, track.shift, when + offset))))
             if track.fresh:
                 if track.first is None and when + offset > 0:
                     when = -offset                      # there is sound before the first picture

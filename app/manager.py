@@ -1207,7 +1207,7 @@ class _Running:
                 if self.halt.is_set():
                     job.stop()
                 job.thread.join()
-                if job.stage == "finished" and not t["place"] and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
+                if job.stage == "finished" and not t["place"] and not getattr(job, "again", None) and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
                     for e in job.entries:       # here, because thousands of files take a while
                         _mark_from_web(e.target)
                         if self.manager.settings.get("server_time") == "on" and getattr(f, "modified", None):
