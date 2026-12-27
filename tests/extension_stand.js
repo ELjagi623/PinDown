@@ -96,8 +96,8 @@ function install(id, store = false) {
 }
 
 /** A download of the browser, as both copies hear of it. Resolves when each has answered. */
-function download(url) {
-  const item = { id: 5, url, finalUrl: url, filename: "file.zip", fileSize: 2000, totalBytes: 2000, referrer: "", incognito: false };
+function download(url, more) {
+  const item = { id: 5, url, finalUrl: url, filename: "file.zip", fileSize: 2000, totalBytes: 2000, referrer: "", incognito: false, ...more };
   return Promise.all([...installed.values()].flatMap((it) => it.events.download.all.map((f) => new Promise((done) => f({ ...item }, done)))));
 }
 
@@ -171,6 +171,26 @@ const CASES = {
     await it.events.menu.all[0]({ menuItemId: "link", linkUrl: "https://example.com/a.zip" }, { id: 7, incognito: true });
     await sleep(3500);
     assert(!(await it.chrome.storage.session.get("waiting")).waiting);
+  },
+  async marked() {                              // what comes from a private window says so, and only that
+    const it = install(FOLDER);
+    it.chrome.scripting.executeScript = async () => [{ result: ["https://example.com/listed.zip"] }];
+    for (const incognito of [true, false]) {
+      const tab = { id: incognito ? 8 : 7, url: "https://example.com/", incognito }, page = "https://example.com/";
+      const message = (m, sender) => new Promise((done) => { if (!it.events.message.all[0](m, sender, done)) done(); });
+      const menu = (menuItemId, more) => it.events.menu.all[0]({ menuItemId, pageUrl: page, ...more }, tab);
+      it.chrome.tabs.get = async () => tab;
+      await menu("link", { linkUrl: page + "link.zip" });
+      await menu("chosen");
+      await menu("all");
+      await menu("grab");
+      await message({ do: "media", url: page + "video.mp4", ext: ".mp4" }, { tab, url: page });
+      await message({ do: "batch", tab: tab.id, referrer: page, items: [{ url: page + "one.zip" }, { url: page + "two.mp4", media: true }] }, { url: "popup" });
+      await message({ do: "magnet", url: "magnet:?xt=urn:btih:0" }, { tab, url: page });
+      await download(page + "by-itself.zip", { incognito });      // the browser's own: taken only outside private windows
+      await sleep(300);
+    }
+    assert(!(await it.chrome.storage.local.get("waiting")).waiting);
   },
   async copies() {
     const folder = install(FOLDER), store = install(STORE, true);

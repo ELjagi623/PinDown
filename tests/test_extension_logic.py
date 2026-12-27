@@ -71,6 +71,16 @@ class ExtensionLogicTests(unittest.TestCase):
     def test_nothing_of_a_private_window_is_kept(self):
         self.case("private")
 
+    def test_what_comes_from_a_private_window_says_so(self):
+        self.pindown()
+        self.case("marked")
+        by_hand = ["download", "links", "links", "grab", "download", "download", "batch", "download"]
+        private, ordinary = self.asked[:len(by_hand)], self.asked[len(by_hand):]
+        self.assertEqual([a for a, d in private], by_hand)
+        self.assertEqual([d.get("private") for a, d in private], [True] * len(by_hand))
+        self.assertEqual([a for a, d in ordinary], by_hand + ["download"])     # the browser's own download: not from a private one
+        self.assertEqual([d for a, d in ordinary if "private" in d], [])
+
     def test_the_copy_from_the_store_takes_over_from_the_folders(self):
         self.pindown()
         self.case("copies", store=lambda: setattr(bridge, "STORE", STORE))

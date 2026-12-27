@@ -23,10 +23,13 @@ async function storeOf(tab) {
   return (await chrome.cookies.getAllCookieStores()).find((s) => s.tabIds.includes(tab.id))?.id;
 }
 
+/** Said of everything that comes from a private window, so that PinDown can keep it apart; of other things nothing is said. */
+const privately = (tab) => tab?.incognito ? { private: true } : {};
+
 async function send(url, more, tab) {
   const finalUrl = more.finalUrl || url;
   const cookies = await cookiesFor(new Set([url, finalUrl]), await storeOf(tab));
-  const answer = await ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl });
+  const answer = await ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl, ...privately(tab) });
   if (answer?.take && cookies.length && !tab?.incognito) await remember([url, finalUrl], finalUrl);
   if (answer?.take) await chrome.storage.session.remove("waiting");
   return answer;
@@ -172,11 +175,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   let answer;
   if (info.menuItemId === "grab") {
     if (!/^https?:/i.test(page)) return;
-    answer = await ask("grab", { url: page, agent: navigator.userAgent, cookies: await cookiesFor([page], await storeOf(tab)) });
+    answer = await ask("grab", { url: page, agent: navigator.userAgent, cookies: await cookiesFor([page], await storeOf(tab)), ...privately(tab) });
   } else if (info.menuItemId !== "link") {
     const urls = await linksIn(tab, info.menuItemId === "chosen", info.frameId || 0);
     if (!urls.length) return;
-    answer = await ask("links", { items: urls.map((u) => ({ url: u })), referrer: page, agent: navigator.userAgent, cookies: await cookiesFor(new Set(urls.slice(0, 50)), await storeOf(tab)) });
+    answer = await ask("links", { items: urls.map((u) => ({ url: u })), referrer: page, agent: navigator.userAgent, cookies: await cookiesFor(new Set(urls.slice(0, 50)), await storeOf(tab)), ...privately(tab) });
   } else {
     if (!/^(https?|magnet|thunder|flashget|qqdl):/i.test(url)) return;
     const more = { referrer: info.pageUrl || tab?.url || "", chosen: true };
@@ -305,7 +308,7 @@ async function batch(items, referrer, tab) {
   for (let i = 0; i < found.length; i += 100) {
     const some = found.slice(i, i + 100);
     const cookies = await cookiesFor(new Set(some.map((f) => f.url)), storeId);
-    const answer = await ask("batch", { items: some, referrer, agent: navigator.userAgent, cookies });
+    const answer = await ask("batch", { items: some, referrer, agent: navigator.userAgent, cookies, ...privately(tab) });
     if (!answer) return taken ? { taken } : null;
     if (answer.taken && cookies.length && !tab?.incognito) await remember(some.map((f) => f.url));
     taken += answer.taken || 0;
@@ -330,7 +333,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     const url = unwrap(m.url);                         // what nobody can read, and ed2k, stays with the browser
     if (!/^(magnet:|https?:|ftps?:)/i.test(url)) return;
     return answer(rules().then((r) => !allowed(r, [site(tab.url || ""), site(sender.url || "")]) ? null
-      : /^magnet:/i.test(url) ? ask("download", { url }, 15) : send(url, { referrer: sender.url || "", chosen: true }, tab)));
+      : /^magnet:/i.test(url) ? ask("download", { url, ...privately(tab) }, 15) : send(url, { referrer: sender.url || "", chosen: true }, tab)));
   } else if (m.do === "font") {
     return answer(fetch("fonts/Inter.woff2").then((r) => r.arrayBuffer()).then((b) => {
       let s = "";
