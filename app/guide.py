@@ -26,6 +26,9 @@ BROWSERS = {"edge": {"name": "Microsoft Edge", "short": "Edge", "address": "edge
                        "link": "Chrome"}}
 SIZE = (400, 582)
 GAP = 16
+# The page of PinDown's extension in Microsoft Edge Add-ons. While it is empty, Edge loads the folder like Chrome does.
+# Set it together with bridge.STORE, the ID at the end of this address.
+STORE = ""
 
 
 # ---------------------------------------------------------------- browsers
@@ -268,13 +271,14 @@ class Guide:
         connected = self._connected()
         order = sorted(found or BROWSERS, key=lambda i: i in connected)
         return {"browsers": [{"id": i, "name": BROWSERS[i]["name"], "short": BROWSERS[i]["short"], "address": BROWSERS[i]["address"],
-                              "icon": icon(found[i]) if found else "", "here": i in found, "connected": i in connected} for i in order],
+                              "icon": icon(found[i]) if found else "", "here": i in found, "connected": i in connected,
+                              "store": STORE if i == "edge" else ""} for i in order],
                 "path": self._lay_out(), "ask_browser": self._settings["ask_browser"]}
 
-    def guide_start(self, browser):
-        """Open the browser. False: it is not there or does not start."""
+    def guide_start(self, browser, store=False):
+        """Open the browser, with `store` at the page of the extension. False: it is not there or does not start."""
         program = browsers().get(browser)
-        return bool(program and start(program))
+        return bool(program and start(program, STORE if store and browser == "edge" else None))
 
     def guide_done(self, browser):
         """Asked every second: whose extension has called since the guide was opened? The chosen browser, or one that is new."""

@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, places, sending, startup, taskbar, torrent, update
+from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -1830,6 +1830,7 @@ def main():
     main_window.events.closing += api._closing
     if startup.possible() and api._settings["startup"] == api._settings["startup_told"] == "on":     # not before the user knows
         startup.switch(True)                    # again each time: the program may have been moved
+    scheme.register()                           # pindown: links, for the button of the browser extension
 
     def dress_card():
         if api._corner:                         # its page was made again

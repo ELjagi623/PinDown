@@ -155,6 +155,25 @@ class GuideTests(unittest.TestCase):
         self.assertIn("--new-window", p.call_args[0][0])
         self.assertEqual([k for k in p.call_args[1]["env"] if k.startswith(("_PYI", "_MEI", "KEPT"))], ["KEPT"])
 
+    # ---- the store
+
+    def test_edge_gets_the_extension_from_the_store_once_there_is_one(self):
+        api = self.open()
+        self.assertEqual([b["store"] for b in api.guide_browsers()["browsers"]], ["", ""])        # none yet: the folder, as ever
+        page = "https://microsoftedge.microsoft.com/addons/detail/pindown/abc"
+        with mock.patch.object(guide, "STORE", page), mock.patch.object(guide, "start", return_value=True) as start:
+            self.assertEqual({b["id"]: b["store"] for b in api.guide_browsers()["browsers"]}, {"edge": page, "chrome": ""})
+            self.assertTrue(api.guide_start("edge", True))
+            self.assertEqual(start.call_args[0], (self.here["edge"], page))
+            for browser, store in (("edge", False), ("chrome", True)):
+                api.guide_start(browser, store)
+                self.assertIsNone(start.call_args[0][1])
+
+    def test_store_address_and_id_belong_together(self):
+        if guide.STORE:
+            self.assertTrue(bridge.STORE and guide.STORE.startswith("https://microsoftedge.microsoft.com/addons/detail/")
+                            and guide.STORE.endswith(bridge.STORE))
+
     # ---- the pages
 
     def test_words_and_pictures(self):
@@ -164,7 +183,8 @@ class GuideTests(unittest.TestCase):
         texts, code = json.loads(read("strings.json")), read("ui", "guide.html") + read("ui", "guide.js")
         keys = set(re.findall(r'data-text="(\w+)"', code)) | set(re.findall(r'\b(?:own|t)\("(\w+[^_])"', code)) | {f"guide_{n}" for n in (1, 2, 3, 4)} | \
             {"guide_1_text", "guide_2_text_edge", "guide_2_text_chrome", "guide_3_text_edge", "guide_3_text_chrome", "guide_4_text",
-             "guide_1_opened", "guide_1_by_hand", "guide_mode_edge", "guide_mode_chrome"}
+             "guide_1_opened", "guide_1_by_hand", "guide_mode_edge", "guide_mode_chrome", "guide_store", "guide_store_text",
+             "guide_store_opened", "guide_store_open", "guide_store_get", "guide_by_folder", "guide_by_store", "guide_done_store"}
         self.assertGreater(len(keys), 20)
         for language in texts:
             self.assertEqual({k for k in keys if k not in texts[language]}, set(), language)

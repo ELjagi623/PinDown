@@ -7,6 +7,8 @@ const RINGS = {
 };
 const SLOW = 30000;                                     // ms until a hint appears
 let all = [], path = "", now = null, step = 0, opened = false, failed = false, since = 0, over = false;
+let folder = false;                                     // load the folder, although the store has the extension
+const byStore = () => !!now.store && !folder;           // one click, see guide.STORE
 
 /* Words that differ between the browsers: "guide_2_chrome" instead of "guide_2". */
 const own = (key) => { const values = { b: now.short, mode: t("guide_mode_" + now.id) }, k = `${key}_${now.id}`; return t(text[lang][k] ? k : key, values); };
@@ -26,6 +28,13 @@ function draw() {
   $("#done").hidden = !over;
   $("#which").hidden = over || all.length < 2;
   if (over) return;
+  const store = byStore();
+  $("#progress").hidden = store;
+  $("#store-drawn").hidden = !store;
+  $("#by-folder").hidden = !now.store;
+  $("#folder").hidden = store;
+  put($("#by-folder"), t(folder ? "guide_by_store" : "guide_by_folder"));
+  if (store) return drawStore();
   $$("#progress i").forEach((i, n) => i.classList.toggle("on", n <= step));
   $("#progress").setAttribute("aria-valuenow", step + 1);
   const rings = $$("em"), last = step === 3;
@@ -36,11 +45,7 @@ function draw() {
     ["left", "top", "width", "height"].forEach((side, n) => { rings[0].style[side] = RINGS[now.id][step][n] + "%"; });
   } else {
     $("#picker-drawn .field b").textContent = path;
-    const f = $("figure").getBoundingClientRect();
-    $$("#picker-drawn b").forEach((b, n) => {
-      const r = b.getBoundingClientRect();
-      Object.assign(rings[n].style, { left: r.left - f.left - 5 + "px", top: r.top - f.top - 5 + "px", width: r.width + 8 + "px", height: r.height + 8 + "px" });
-    });
+    $$("#picker-drawn b").forEach((b, n) => around(rings[n], b));
   }
   rings[1].hidden = !last;
   for (const r of rings) { r.style.animation = "none"; void r.offsetWidth; r.style.animation = ""; }      // once more for each step
@@ -56,6 +61,27 @@ function draw() {
   $("#wait").hidden = !last;
   put($("#wait span"), own("guide_wait"));
 }
+/* A ring around something that is drawn. */
+function around(ring, part) {
+  const f = $("figure").getBoundingClientRect(), r = part.getBoundingClientRect();
+  Object.assign(ring.style, { left: r.left - f.left - 5 + "px", top: r.top - f.top - 5 + "px", width: r.width + 8 + "px", height: r.height + 8 + "px" });
+}
+function drawStore() {
+  const rings = $$("em");
+  $("#picture").hidden = $("#picker-drawn").hidden = rings[1].hidden = true;
+  around(rings[0], $("#store-drawn b"));
+  rings[0].style.animation = "none"; void rings[0].offsetWidth; rings[0].style.animation = "";
+  put($("#step h2"), own("guide_store"));
+  put($("#what"), own(!opened ? "guide_store_text" : failed ? "guide_1_by_hand" : "guide_store_opened"));
+  $("#copy").hidden = !failed;
+  put($("#copy span"), now.store);
+  put($("#copy button"), t("guide_copy"));
+  $("#hint").hidden = $("#back").hidden = true;
+  $("#next").hidden = opened && !failed;
+  put($("#next"), t("guide_store_open"));
+  $("#wait").hidden = !opened || failed;
+  put($("#wait span"), own("guide_wait"));
+}
 function go(to) {
   step = to;
   since = Date.now();
@@ -63,6 +89,13 @@ function go(to) {
   draw();
 }
 $("#next").onclick = async () => {
+  if (byStore()) {
+    failed = !await api.guide_start(now.id, true);
+    opened = true;
+    since = Date.now();
+    if (failed) copy(now.store);
+    return draw();
+  }
   if (step || opened) return go(step + 1);
   copy(now.address);
   failed = !await api.guide_start(now.id);
@@ -70,8 +103,9 @@ $("#next").onclick = async () => {
   draw();
 };
 $("#back").onclick = () => { if (step === 1) opened = false; go(step - 1); };
+$("#by-folder").onclick = () => { folder = !folder; opened = failed = false; go(0); };
 $("#copy button").onclick = () => {
-  copy(step ? path : now.address);
+  copy(byStore() ? now.store : step ? path : now.address);
   put($("#copy button"), t("guide_copied"));
   setTimeout(() => put($("#copy button"), t("guide_copy")), 1500);
 };
@@ -81,7 +115,7 @@ $("#ask").onchange = (e) => api.set("ask_browser", e.target.checked ? "on" : "of
 
 function choose(b) {
   now = b;
-  opened = failed = over = false;
+  opened = failed = over = folder = false;
   $(`#which input[value=${b.id}]`).checked = true;
   go(0);
 }
@@ -114,7 +148,7 @@ function finish(id) {
   $("#done .both img").src = now.icon;
   $("#done .both img").hidden = !now.icon;
   put($("#done h2"), own("guide_done"));
-  put($("#done > p"), own("guide_done_text"));
+  put($("#done > p"), own(byStore() ? "guide_done_store" : "guide_done_text"));
   const next = all.find((b) => !b.connected && b.here);
   $("#other").hidden = !next;
   if (next) {
@@ -127,7 +161,7 @@ async function watch() {
   if (now && !over) {
     const id = await api.guide_done(now.id);
     if (id) finish(id);
-    else if (step === 3 && Date.now() - since > SLOW && $("#hint").hidden) { put($("#hint span"), own("guide_slow")); $("#hint").hidden = false; }
+    else if ((byStore() ? opened && !failed : step === 3) && Date.now() - since > SLOW && $("#hint").hidden) { put($("#hint span"), own("guide_slow")); $("#hint").hidden = false; }
   }
   setTimeout(watch, 700);
 }

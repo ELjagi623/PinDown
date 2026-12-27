@@ -2,15 +2,22 @@
 
 Only the extension is answered: browsers put the sender's address in the Origin header and web pages cannot
 change it. Nothing outside this computer can connect."""
+import concurrent.futures
 import hashlib
 import http.server
 import json
 import socketserver
 import threading
+import time
 
 PORTS = (47321, 47322, 47323)
+# The addresses of the extension. EXTENSION: the copy that PinDown brings along, from the key in its manifest.
+# STORE: the copy from Microsoft Edge Add-ons, to which the store gives an address of its own. Its ID belongs here and
+# nowhere else; while it is empty, there is no such copy. (The page of the store for the guide: guide.STORE.)
 EXTENSION = "hcbdglgebpmkckjffjfjdfbififnhjkj"
+STORE = ""
 LIMIT = 1024 * 1024
+TWICE = 30                      # seconds in which the other copy of the extension may still ask about the same download
 
 
 def extension_id(public_key):
@@ -18,8 +25,44 @@ def extension_id(public_key):
     return "".join(chr(97 + int(c, 16)) for c in hashlib.sha256(public_key).hexdigest()[:32])
 
 
+def origins():
+    return {f"chrome-extension://{i}" for i in (EXTENSION, STORE) if i}
+
+
+def once(answer):
+    """Both copies can be installed in one browser, and both then hear of a download. The one that asks second about an
+    address gets the answer that the first one got, so that PinDown takes the file once; what either asks after that is a
+    new download. Returns ask(who, action, data)."""
+    lock, seen = threading.Lock(), {}           # (browser, address): (who asked, when, its answer)
+
+    def ask(who, action, data):
+        url = data.get("url")
+        if action != "download" or not isinstance(url, str):
+            return answer(action, data)
+        key, now = (data.get("browser"), url), time.monotonic()
+        with lock:
+            for k in [k for k, (_, when, f) in seen.items() if now - when > TWICE and f.done()]:
+                del seen[k]
+            first = seen.get(key)
+            if not first or first[0] == who:
+                first, mine = None, concurrent.futures.Future()
+                seen[key] = who, now, mine
+            else:
+                del seen[key]                   # both have been here
+        if first:
+            return first[2].result(40)          # it may still be asking the user
+        try:
+            mine.set_result(answer(action, data))
+        except Exception as e:
+            mine.set_exception(e)
+        return mine.result()
+    return ask
+
+
 def start(answer, ports=PORTS):
     """Call answer(action, data) -> dict for every request; data["browser"] says who asks: "edge" or "chrome". Returns the server, or None if no port is free."""
+
+    ask = once(answer)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -30,7 +73,7 @@ def start(answer, ports=PORTS):
 
         def _allowed(self):
             # The Host check stops web pages that point their own name at this computer.
-            return self.headers.get("Origin") == f"chrome-extension://{EXTENSION}" and \
+            return self.headers.get("Origin") in origins() and \
                 self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
         def _reply(self, code, data=None):
@@ -65,7 +108,11 @@ def start(answer, ports=PORTS):
             except (ValueError, OSError):
                 return self._reply(400)
             try:
-                self._reply(200, answer(self.path.strip("/"), data))
+                action = self.path.strip("/")
+                reply = ask(self.headers["Origin"], action, data)
+                if action == "ping":        # the copy in the folder makes way for the one from the store, if that is there
+                    reply = {**reply, "store": STORE}
+                self._reply(200, reply)
             except Exception:                   # the browser then simply downloads by itself
                 self._reply(500, {"take": False})
 

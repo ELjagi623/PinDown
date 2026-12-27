@@ -11,7 +11,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AT_ONCE = max(2, min(5, (os.cpu_count() or 4) // 3))
-WHOLE = {"test_ios"}              # they share one browser, see browser.py: the whole file in one process, one start instead of many
+WHOLE = {"test_extension", "test_ios"}    # each shares one browser, see browser.py: the whole file in one process, one start instead of many
 
 
 def names(file):

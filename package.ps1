@@ -1,10 +1,31 @@
 # Builds everything for a release into <Out>\<version>: installer, portable zip, Android app, source.
 # Needs Inno Setup, the Android SDK (ANDROID_HOME) and a JDK (JAVA_HOME). Commit first: the source is taken from the last commit.
-param([string]$Out = "release")
+param([string]$Out = "release", [switch]$Extension)    # -Extension: only the package for the Edge store, which needs none of that
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $version = [regex]::Match((Get-Content app\__init__.py -Raw), '"([\d.]+)"').Groups[1].Value
 $folder = New-Item -ItemType Directory -Force "$Out\$version" | ForEach-Object FullName
+
+# The extension for Microsoft Edge Add-ons, named after its own version: everything in its folder, its manifest without
+# "key", because the store gives its copy an address of its own (app\bridge.py, STORE).
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$manifest = [IO.File]::ReadAllText("$PSScriptRoot\extension\manifest.json") -replace '(?m)^\s*"key":\s*"[^"]*",\r?\n', ''
+$read = $manifest | ConvertFrom-Json
+if ($read.key -or $read.update_url) { throw "The manifest for the store must have neither key nor update_url." }
+$edge = "$folder\PinDown-$($read.version)-edge.zip"
+[IO.File]::Delete($edge)
+$zip = [IO.Compression.ZipFile]::Open($edge, 'Create')
+try {
+    $source = (Resolve-Path extension).Path
+    foreach ($file in Get-ChildItem $source -Recurse -File) {
+        $name = $file.FullName.Substring($source.Length + 1).Replace('\', '/')
+        if ($name -ne 'manifest.json') { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $name) }
+    }
+    $writer = New-Object IO.StreamWriter($zip.CreateEntry('manifest.json').Open())     # UTF-8 without a mark
+    $writer.Write($manifest); $writer.Dispose()
+} finally { $zip.Dispose() }
+if ($Extension) { Get-Item $edge | ForEach-Object FullName; return }
+
 $iscc = @("$env:ProgramFiles\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup not found." }
 & native\build.ps1; if ($LASTEXITCODE) { throw "native" }

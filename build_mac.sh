@@ -27,6 +27,12 @@ put CFBundleVersion string "$version"
 put LSMinimumSystemVersion string 12.0
 put NSHumanReadableCopyright string "Copyright (C) 2026 PinDown contributors. GNU General Public License, version 3."
 put NSLocalNetworkUsageDescription string "PinDown connects to your paired devices to download files together."
+# pindown: links, with which the browser extension starts PinDown, see app/scheme.py
+put CFBundleURLTypes array ""
+put CFBundleURLTypes:0 dict ""
+put CFBundleURLTypes:0:CFBundleURLName string app.pindown.mac
+put CFBundleURLTypes:0:CFBundleURLSchemes array ""
+put CFBundleURLTypes:0:CFBundleURLSchemes:0 string pindown
 for l in en zh-Hans; do mkdir -p "$app/Contents/Resources/$l.lproj"; done
 echo 'NSLocalNetworkUsageDescription = "PinDown 需要连接已配对的设备，以便协同下载文件。";' > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"

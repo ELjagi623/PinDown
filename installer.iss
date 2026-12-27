@@ -47,6 +47,12 @@ Name: "{autodesktop}\PinDown"; Filename: "{app}\PinDown.exe"; Tasks: desktopicon
 ; PinDown writes this itself when it is to start with Windows. It leaves together with the program.
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "PinDown"; Flags: uninsdeletevalue dontcreatekey; Check: not Portable
+; The pindown: links of the browser extension start PinDown, see app\scheme.py. PinDown writes these at each start as well;
+; an installed copy keeps them before a portable one.
+Root: HKCU; Subkey: "Software\Classes\pindown"; ValueType: string; ValueData: "URL:PinDown"; Flags: uninsdeletekey; Check: not Portable
+Root: HKCU; Subkey: "Software\Classes\pindown"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Check: not Portable
+Root: HKCU; Subkey: "Software\Classes\pindown\DefaultIcon"; ValueType: string; ValueData: "{app}\PinDown.exe,0"; Check: not Portable
+Root: HKCU; Subkey: "Software\Classes\pindown\shell\open\command"; ValueType: string; ValueData: """{app}\PinDown.exe"" --link"; Check: not Portable
 
 [Run]
 Filename: "{app}\PinDown.exe"; Description: "{cm:LaunchProgram,PinDown}"; Flags: nowait postinstall
