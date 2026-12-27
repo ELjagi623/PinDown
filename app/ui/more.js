@@ -75,8 +75,8 @@ function moreItems(all, left, top, alignRight) {
       ["queue_new", async () => { const id = await newQueue(); if (id) put_(id); }]]), { value: queues.find((q) => q.id === at)?.name || "", more: true }]);
   }
   const one = all.length === 1 && all[0], finished = all.every((x) => x.status === "finished"), files = [];
-  if (one && one.names.length === 1 && !(one.torrent && !finished)) files.push(["rename", async () => { const n = await askFor(t("rename"), one.renamed || one.title); if (n) act(api.rename(one.id, n)); }]);
-  if (all.every((x) => !x.torrent || x.status === "finished")) files.push(["move_to", () => act(api.move_to(ids(all)))]);
+  if (one && one.names.length === 1 && !(one.torrent && !finished) && !fixedPlace(one)) files.push(["rename", async () => { const n = await askFor(t("rename"), one.renamed || one.title); if (n) act(api.rename(one.id, n)); }]);
+  if (all.every((x) => (!x.torrent || x.status === "finished") && !fixedPlace(x))) files.push(["move_to", () => act(api.move_to(ids(all)))]);
   if (finished) {
     files.push([all.length > 1 ? "copy_files" : "copy_file", async () => { const r = await api.copy_files(ids(all)); toast(r?.error ? problem(r.error) : t("file_copied")); }]);
     if (one && one.names.length === 1 && settings.windows) files.push(["open_with", () => act(api.open_with(one.id))]);

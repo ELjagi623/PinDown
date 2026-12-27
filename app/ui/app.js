@@ -167,7 +167,7 @@ const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [size(x.size), when(x.ended), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", scanned(x), x.note];
+  if (x.status === "finished") return [size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", scanned(x), x.note];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
   if (heldBack(x)) return heldNote(x);
@@ -532,7 +532,7 @@ function forOne(x, left, top, alignRight) {
   if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
   if (halted && x.page) items.push(["open_page", () => api.open_page(x.id)]);
   if (halted) items.push(["new_link", () => openNew("", x)]);
-  if (finished && x.link) items.push(["again", () => openNew(x.link)]);
+  if (finished && x.link) items.push(["again", () => openNew(x.link, null, { place: x.place?.kind })]);
   items.push(null, [finished ? "remove" : "remove_unfinished", () => takeOff([x])]);
   if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), { danger: true }]);
   return items;
@@ -581,7 +581,7 @@ function details(x) {
   if (!parts.length) parts = [{ kind: "pc", color: 0, bytes: l?.from_pc ?? x.pc }, { kind: "usb", color: 1, bytes: l?.from_phone ?? x.phone }].filter((d) => d.bytes);
   const all = parts.reduce((n, d) => n + d.bytes, 0);
   $("#details h2").textContent = x.title;
-  const facts = [["state", line(x)], ["save_to", x.folder], x.link && ["link_label", x.link],
+  const facts = [["state", line(x)], x.place && ["model_place", atPlace(x)], ["save_to", x.folder], x.link && ["link_label", x.link],
     l?.connections && ["connections", String(l.connections)],
     took > 1 && all && ["average", rate(all / took) + comma() + time(took, true)],
     (l?.saved || x.saved && x.status === "finished") && ["helpers", t("saved_short", { t: gained(l?.saved || x.saved) })]];
@@ -644,6 +644,7 @@ let check = { link: "" }, typing = 0, folder = null, relink = null, given = null
 const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|flashget|qqdl|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null, more = null) {
   relink = replace; given = more;
+  wantPlace(more ? more.place : settings.model_place);
   offerQueues();
   $("#new-title").textContent = t(replace ? "new_link" : "new_download");
   $("#take").textContent = t(replace ? "resume" : "download");
@@ -713,6 +714,7 @@ function drawAll() {
   $("#choices").classList.add("on");
   for (const id of ["name", "quality", "sound", "category"]) $(`#${id}-line`).hidden = true;
   $("#listed").hidden = true;
+  hidePlaces();
   $("#picker").hidden = false;
   box.dataset.state = $(".mark", box).dataset.state = !ready ? "busy" : all.some((o) => o.state === "ok") ? "ok" : "bad";
   put($("span", box), ready ? t("links", { n: all.length }) : check.wait ? problem(check.wait) : t("check_link"));
@@ -751,6 +753,7 @@ function drawCheck() {
   const box = $("#verdict"), ok = check.state === "ok";
   $("#choices").classList.toggle("on", ok && !relink);
   $("#take").disabled = check.state === "busy" || check.state === "bad";
+  hidePlaces();
   $("#sign-in").hidden = true;
   if (!check.state) { delete box.dataset.state; return; }
   if (check.all) { drawAll(); return; }
@@ -785,6 +788,7 @@ function drawCheck() {
     label.append(input, name, small); li.append(label);
     return li;
   }));
+  if (!many) offerPlaces();
   count();
 }
 const boxes = () => $$("#picker input");
@@ -801,6 +805,7 @@ function count() {
   put($("#picked"), !on.length && check.variants ? t("choose_version") : t("selected", { n: on.length, size: size(on.reduce((n, f) => n + f.size, 0)) }));
   put($("#toggle-all"), t(on.length === check.files.length ? "none" : "select_all"));
   $("#take").disabled = !on.length;
+  offerPlaces();
 }
 const chosenBoxes = () => { if (check.all) boxes().forEach((b, i) => { check.all[i].on = b.checked; }); count(); };
 $("#picker ul").onchange = chosenBoxes;
@@ -833,7 +838,7 @@ $("#quality").onchange = () => {
   drawQuality();
 };
 const drawQuality = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
-$("#category").onchange = async () => { if (!folder) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
+$("#category").onchange = async () => { if (!folder && !chosenPlace()) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
 $("#new-change").onclick = async () => { const p = await api.pick_folder($("#new-folder").textContent); if (p) { folder = p; $("#new-folder").textContent = p; } };
 $("#link-form").onsubmit = (e) => { e.preventDefault(); $("#take").click(); };
 $("#name").onkeydown = (e) => { if (e.key === "Enter") $("#take").click(); };
@@ -856,9 +861,9 @@ $("#take").onclick = async () => {
     const r = await api.relink(relink.id, value);
     if (r?.error) { toast(problem(r.error)); return; }
   } else {
-    const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0];
-    added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, folder,
-      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue()));
+    const many = check.files.length > 1, picks = many ? boxes().filter((b) => b.checked).map((b) => +b.value) : [0], place = await takePlace();
+    added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, place ? null : folder,
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue(), place));
   }
   closeSheet($("#new"));
 };

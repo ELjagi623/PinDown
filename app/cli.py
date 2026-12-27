@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import book, core, net
+from . import book, core, net, places
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strings.json"), encoding="utf-8") as _f:
     TEXT = json.load(_f)["en"]
@@ -26,7 +26,9 @@ def main():
     p = argparse.ArgumentParser(prog="pindown", description="Download with this computer, and with a USB-connected Android "
                                 "phone and paired computers when it takes long. Run the same command again to resume.")
     p.add_argument("link", help="direct file link, a Hugging Face or ModelScope model, folder or file page, a GitHub release page, a magnet link, or a .torrent file")
-    p.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
+    to = p.add_mutually_exclusive_group()
+    to.add_argument("-o", "--output", default=".", help="folder to save into (default: current folder)")
+    to.add_argument("--to", choices=("lmstudio", "hf"), help="put a model where LM Studio or Hugging Face's Python library looks for it")
     p.add_argument("-i", "--include", action="append", metavar="PATTERN",
                    help='only files matching this, such as "*Q4_K_M*.gguf" (repeatable)')
     p.add_argument("-l", "--list", action="store_true", help="list the files and sizes, download nothing")
@@ -45,7 +47,7 @@ def main():
             print(message(why), file=sys.stderr)
         told[0] = why and why.key
     try:
-        sub, files = net.patiently(lambda: core.look_up(a.link), a.link, lambda: False, tell)
+        address, sub, files = net.patiently(lambda: core.locate(a.link), a.link, lambda: False, tell)
         if a.include:
             files = [f for f in files if any(fnmatch.fnmatch(f.path.replace(os.sep, "/"), i) for i in a.include)]
             if not files:
@@ -56,8 +58,11 @@ def main():
                 print(f"{size(f.size):>10}  {f.path}")
             print(f"{len(files)} files, {size(sum(f.size for f in files))}")
             return 0
+        place = None
+        if a.to:
+            place, files = places.plan(a.to, address, files, lambda link: core.look_up(link)[1])
         return run(files, os.path.join(os.path.abspath(a.output), sub),
-                   "off" if a.no_phone else "always" if a.phone else "auto")
+                   "off" if a.no_phone else "always" if a.phone else "auto", place)
     except core.UserError as e:
         print("Error:", message(e), file=sys.stderr)
         return 1
@@ -89,7 +94,7 @@ def _others():
     return others
 
 
-def run(files, folder, mode):
+def run(files, folder, mode, place=None):
     kind = core.Download
     if getattr(files[0], "stream", False):
         from .stream import LiveDownload, StreamDownload
@@ -100,7 +105,7 @@ def run(files, folder, mode):
     if mode != "off" and not files[0].page_url.lower().startswith("ftp"):       # FTP is for this computer alone
         others = _others()
         _adapters()
-    job, meter = kind(files, folder, mode), core.Meter()
+    job, meter = places.Placed(files, place, mode) if place else kind(files, folder, mode), core.Meter()
     if hasattr(job, "set_limit"):               # torrents keep to it by themselves
         job.set_limit(core.limit.rate)
     began, shown = time.time(), 0.0
@@ -139,9 +144,9 @@ def run(files, folder, mode):
         print("Progress is saved. Run the same command to resume.", file=sys.stderr)
         return 1
     took = max(time.time() - began, 0.1)
-    check = ("Checksums verified." if job.checked == len(files) else "The site gives no checksum."
-             if not job.checked else f"Checksums verified for {job.checked} of {len(files)} files.")
+    check = ("Checksums verified." if job.checked == len(job.entries) else "The site gives no checksum."
+             if not job.checked else f"Checksums verified for {job.checked} of {len(job.entries)} files.")
     print(f"Finished: {size(job.total)} in {took:.0f} s. {check}")
-    for e in job.entries:
-        print(e.target)
+    for path in getattr(job, "paths", None) or [e.target for e in job.entries]:
+        print(path)
     return 0

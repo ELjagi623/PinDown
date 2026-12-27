@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, sending, startup, taskbar, torrent, update
+from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, places, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -948,6 +948,10 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
                 "size": sum(max(f.size, 0) for f in files), "variants": release or not bt and sum(n.lower().endswith(".gguf") for n in names) > 1,
                 "listed": self._list.listed(link), "zip": len(files) == 1 and extra.peek.possible(files[0]), "live": files[0].live}
 
+    def places(self, link, picks):
+        """Where else the chosen files of a model can go: [{"id", "folder"}]"""
+        return places.offers(self._list.address(link), self._list.found.get(link, ("", ()))[1], picks)
+
     def look_up_end(self, link):
         """Nobody waits for the contents of this magnet link any more."""
         torrent.cancel(core.links.unwrap(link))
@@ -978,8 +982,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         """What can be chosen for a video."""
         return {"qualities": f.qualities, "quality": f.quality, "languages": f.languages, "language": f.language}
 
-    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue=""):
-        """`start`: "HH:MM", the next time it is that late; None: now. `queue`: when that one is started."""
+    def add(self, link, picks, name, category, folder, quality=None, language=None, start=None, queue="", place=""):
+        """`start`: "HH:MM", the next time it is that late; None: now. `queue`: when that one is started; `place`: see places.py."""
         try:
             if link not in self._list.found:
                 self._list.look_up(link)
@@ -987,7 +991,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
                 link = self._list.choose(link, quality, language)
             if self._offer and self._offer["link"] == link:
                 self._offer = None
-            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "")["id"]}
+            return {"id": self._list.add(link, picks, name, category, folder, start=_next(start), queue=queue or "", place=place or None)["id"]}
         except core.UserError as e:
             return {"error": _error(e)}
 
@@ -1075,8 +1079,13 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             subprocess.Popen(["open", "-R", paths[0]] if sys.platform == "darwin" else ["xdg-open", os.path.dirname(paths[0])])
 
     def trash(self, id):
-        paths = self._paths(id)
-        if paths and not _to_recycle_bin(paths):
+        paths, t = self._paths(id), self._list._task(id)
+        if t and t["place"]:
+            kept = [p for o in list(self._list.tasks) if o["id"] != id and o["status"] == "finished" for p in o["paths"]]
+            good = places.delete(t["place"], paths, kept, _to_recycle_bin)
+        else:
+            good = not paths or _to_recycle_bin(paths)
+        if not good:
             return {"error": {"key": "file_error", "values": {"detail": ""}}}
         self._list.remove(id)
 
