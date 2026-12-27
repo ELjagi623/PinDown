@@ -138,10 +138,11 @@ class Gate:
         for w in gone:
             self._clear(w)
 
-    def _choose(self, host, without=()):
-        """The device that would be done first. It counts as busy from now on. None: nobody can."""
+    def _choose(self, host, without=(), size=PIECE, patience=PATIENCE, stop=lambda: False, most=1e9):
+        """The device that would be done first with `size` bytes. It counts as busy from now on. None: nobody can, or `stop` says that
+        nobody waits any more. `most`: connections of one device."""
         began = time.monotonic()
-        while not self.halt.is_set():
+        while not self.halt.is_set() and not stop():
             self._look()
             with self.lock:
                 now = time.monotonic()
@@ -152,17 +153,17 @@ class Gate:
                     return None
                 rates = [w.rate for w in self.ways.values() if w.rate > 1e4]
                 guess = sum(rates) / len(rates) if rates else GUESS
-                ready = [w for w in free if w.due < max(3 * PIECE, w.rate * AHEAD)] if now - began < PATIENCE else free
+                ready = [w for w in free if w.due < max(3 * PIECE, w.rate * AHEAD) and w.busy < most] if now - began < patience else free
                 if ready:
-                    best = min(ready, key=lambda w: (w.due + PIECE) / max(w.rate or guess, guess / 5))
-                    best.due += PIECE
+                    best = min(ready, key=lambda w: (w.due + size) / max(w.rate or guess, guess / 5))
+                    best.due += size
                     best.busy += 1
                     return best
                 self.lock.wait(0.5)
 
-    def _done(self, way):
+    def _done(self, way, size=PIECE):
         with self.lock:
-            way.due -= PIECE
+            way.due -= size
             way.busy -= 1
             self.lock.notify_all()
 
@@ -219,14 +220,14 @@ class Gate:
                 if len(line) != 3 or len(line[1]) > 65000:
                     return
                 headers = http.client.parse_headers(inn)
-                if not self._pass_on(near, line[0].decode("latin-1"), line[1].decode("latin-1"), headers):
+                if not self._pass_on(near, line[0].decode("latin-1"), line[1].decode("latin-1"), headers, inn):
                     return
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
             self._drop(near)
 
-    def _pass_on(self, near, method, path, headers):
+    def _pass_on(self, near, method, path, headers, inn=None):
         """Answer one request. True if the connection can be used for another one."""
         host, port = split(headers.get("Host") or "", 80)
         # Web pages can reach this port too. They cannot choose the line "Host", and they say that they are pages.
@@ -304,7 +305,7 @@ class Gate:
         except OSError:
             raise _Gone
 
-    def _request(self, way, host, port, method, path, headers, wait):
+    def _request(self, way, host, port, method, path, headers, wait, body=None):
         """(connection, answer) from this device, which has `wait` seconds for its first word. Steam asks here without encryption; from here on it is used where the server can."""
         while True:
             secure = port == 443 or port == 80 and host not in self.plain
@@ -335,7 +336,7 @@ class Gate:
                     raise
             try:
                 conn.sock.settimeout(wait)
-                conn.request(method, path, headers=headers)
+                conn.request(method, path, body, headers)
                 answer = conn.getresponse()
                 conn.under.settimeout(STALL)
                 return conn, answer
