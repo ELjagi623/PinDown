@@ -539,7 +539,7 @@ class Manager(gone.Again):
                 t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
                 t["names"] = [files[0].path]
             found, link = self.found[link], self.address(link)
-            subtitle = _streams().facts_of(t["link"])[1].get("subtitles") if t["stream"] and hasattr(files[0], "link_for") else None
+            subtitle = subs.wanted(t["link"]) if t["stream"] and hasattr(files[0], "link_for") else None
             if subtitle and "#" not in link:        # the new address does not say which were wanted
                 with_, visitor = files[0].link_for(subtitle=subtitle), self.visitors.get(link)
                 self.found[with_] = found
@@ -1198,7 +1198,7 @@ class _Running:
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 self.live = f.live
-                f.subtitle = _streams().facts_of(t["link"])[1].get("subtitles")        # other downloads of this video may have chosen others
+                f.subtitle = subs.wanted(t["link"])        # other downloads of this video may have chosen others
                 job = _streams().LiveDownload(files, t["folder"], over=over) if f.live else \
                     _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             elif t["torrent"]:

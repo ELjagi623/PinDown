@@ -66,6 +66,11 @@ def chosen(remote):
     return [o["key"] for o in remote.source.subtitles] if remote.subtitle == ALL else [remote.subtitle]
 
 
+def wanted(link):
+    """The choice that the link of a video remembers, or None."""
+    return stream.facts_of(link)[1].get("subtitles")
+
+
 def of_dash(set_, representation, locked):
     """(language, name, forced) of a set of a DASH list if it has subtitles that can be read, else None."""
     get = lambda name: (representation.get(name) or set_.get(name) or "").lower()
