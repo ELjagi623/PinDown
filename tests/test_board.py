@@ -177,6 +177,11 @@ class Boards(unittest.TestCase):
         """What a knock leads to."""
         self.w._meet(self.keys, "127.0.0.1", "")
 
+    def look(self, n):
+        """The app is closed; the computer learns how much it still wants to know."""
+        self.phone.do(f"look {n}")
+        assert until(lambda: self.meet() or self.w.boards.get("phone1") == n), "the phone does not say what it wants"
+
     def test_list_and_orders(self):
         p, l = self.phone, self.list
         assert self.w.boards == {"phone1": -1} and p.now["board"] == 3 and not p.now["here"]
@@ -214,10 +219,7 @@ class Boards(unittest.TestCase):
     def test_quiet_phone(self):
         """With the screen off only what changes is sent, and the end is told once, also after a lost connection."""
         p, l = self.phone, self.list
-        p.do("look 0")
-        time.sleep(.2)
-        self.meet()
-        assert self.w.boards["phone1"] == 0
+        self.look(0)
         time.sleep(1.5)
         assert not p.now["here"], "a connection although nothing runs"
         l.add("one"), l.add("two")
@@ -244,9 +246,7 @@ class Boards(unittest.TestCase):
 
     def test_small_ones_and_switch(self):
         p, l = self.phone, self.list
-        p.do("look 1")
-        time.sleep(.2)
-        self.meet()
+        self.look(1)
         for i in range(4):
             l.add(f"f{i}", took=2)
         assert until(lambda: p.now["here"])
@@ -268,6 +268,32 @@ class Boards(unittest.TestCase):
         assert until(lambda: not p.now["here"] and not self.b.held)
         time.sleep(1.5)
         assert not p.now["here"], "connected although the phone wants nothing"
+
+    def test_real_list(self):
+        """With the real list of downloads and a real file: start, pause, continue and end, all seen on the phone."""
+        import test_core as T
+        from app import core, manager
+        T.Site.delay, T.Site.cut, T.Site.expired, T.Site.wrong, T.Site.slow, T.Site.line = 0, 0.0, set(), False, 0, 0
+        core.helpers[:], core.HOME = [], os.path.join(self.folder, "home")
+        core.find_phones, core.wake = lambda: ([], "phone_none"), lambda s, asleep=False: None
+        self.b.close()
+        m = manager.Manager({"folder": self.folder, "sort": "off", "at_once": "3", "limit": "1"}, lambda t: self.b.ended(t))
+        self.b = board.Boards(m, self.w, lambda lang, e: e["key"], lambda: True)
+        p = self.phone
+        try:
+            self.look(1)
+            m.look_up(T.BASE + "/file.bin")
+            id = m.add(T.BASE + "/file.bin")["id"]
+            assert until(lambda: any(0 < j["done"] < j["size"] for j in p.now["jobs"]), 15), p.now
+            p.do("pause " + id)
+            assert until(lambda: p.state(id) == "pause") and m._task(id)["status"] == "paused"
+            m.set_limit("0")
+            p.do("go")
+            assert until(lambda: p.ends, 40) and p.ends[0]["title"] == "file.bin" and p.ends[0]["good"], p.now
+            assert m._task(id)["status"] == "finished" and len(p.ends) == 1
+        finally:
+            m.set_limit("0")
+            m.close()
 
     def test_old_ones(self):
         """An old program does not say "board"; an old app does not answer with it."""
