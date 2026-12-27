@@ -119,6 +119,8 @@ except OSError:
 
 
 class Places(unittest.TestCase):
+    links = LINKS
+
     def setUp(self):
         Hub.repos = {"Org/Tiny-GGUF": {A: {"README.md": b"# tiny\n", "Tiny-Q4.gguf": BIG, "Q8/Tiny-Q8-00001-of-00002.gguf": BIG2,
                                            "Q8/Tiny-Q8-00002-of-00002.gguf": BIG2[:300_000], "mmproj-F16.gguf": BIG2[:400_000]}},
@@ -327,12 +329,12 @@ class Places(unittest.TestCase):
             self.assertEqual(self.loads(name), data)
         self.assertEqual(read(os.path.join(self.repo(), "refs", "main")), A.encode())
         blobs = os.path.join(self.repo(), "blobs")
-        if LINKS:
+        if self.links:
             self.assertEqual(sorted(os.listdir(blobs)), sorted([sha(BIG), oid(b"{}"), oid(b"x")]))
             self.assertEqual(os.readlink(os.path.join(t["folder"], "sub", "a b.txt")), os.path.join("..", "..", "..", "blobs", oid(b"x")))
         else:
             self.assertFalse(os.path.exists(blobs))
-        self.assertEqual(sorted(os.listdir(self.repo())), ["blobs", "refs", "snapshots"][not LINKS:])
+        self.assertEqual(sorted(os.listdir(self.repo())), ["blobs", "refs", "snapshots"][not self.links:])
         self.get("https://huggingface.co/datasets/Org/Net/resolve/main/sub/a%20b.txt")
         self.assertEqual(self.loads("sub/a b.txt", repo="datasets--Org--Net"), b"x")
 
@@ -362,7 +364,7 @@ class Places(unittest.TestCase):
         Hub.now["Org/Net"] = B
         Hub.asked = []
         new = self.get("https://huggingface.co/Org/Net")
-        if LINKS:
+        if self.links:
             self.assertFalse([p for p in Hub.asked if p.startswith("/cdn")])
         self.assertEqual((self.loads("config.json"), self.loads("config.json", A)), (b'{"new":1}', b"{}"))
         self.trash(new)
@@ -443,6 +445,48 @@ class Places(unittest.TestCase):
         Hub.now["Org/Net"] = B
         self.assertEqual(self.run_cli("https://huggingface.co/Org/Net", "--to", "hf", "--no-phone")[0], 0)
         self.assertEqual((self.loads("config.json", A), tree(self.repo())[-1].startswith("snapshots/" + A)), (b"{}", True))
+
+
+class Linked:
+    """Links for a computer that does not allow them: a second name of the same file, and a note of what it points to."""
+
+    def __init__(self):
+        self.to, self.remove, self.islink = {}, os.remove, os.path.islink
+
+    @staticmethod
+    def key(path):
+        return core.same_name(os.path.abspath(str(path).removeprefix("\\\\?\\")))
+
+    def symlink(self, target, path):
+        whole = os.path.join(os.path.dirname(path), target)
+        if os.path.exists(whole):               # else it is only tried whether links work
+            os.link(whole, path)
+            self.to[self.key(path)] = target
+
+    def patches(self):
+        def remove(path):
+            self.remove(path)
+            self.to.pop(self.key(path), None)
+        return (mock.patch.object(os, "symlink", self.symlink), mock.patch.object(os, "readlink", lambda p: self.to[self.key(p)]),
+                mock.patch.object(os, "remove", remove), mock.patch.object(os.path, "islink", lambda p: self.key(p) in self.to or self.islink(p)))
+
+
+@unittest.skipIf(LINKS, "real links are tested")
+class PlacesWithLinks(Places):
+    """The cache as it is on a Mac, and on Windows in developer mode."""
+    links = True
+
+    def setUp(self):
+        super().setUp()
+        for p in Linked().patches():
+            p.start()
+            self.addCleanup(p.stop)
+
+
+for _name in dir(Places):                       # what has nothing to do with links is not done twice
+    if _name.startswith("test_") and _name not in ("test_the_layout_of_the_library", "test_what_is_there_is_not_fetched_again_and_stays", "test_a_synchronisation_brings_the_newer_commit",
+                                                   "test_deleting_keeps_what_another_revision_needs", "test_a_damaged_cache_is_left_alone"):
+        setattr(PlacesWithLinks, _name, None)
 
 
 if __name__ == "__main__":
