@@ -1,5 +1,5 @@
 {
-  "description": { "message": "Hands browser downloads to PinDown, with multi-device acceleration." },
+  "description": { "message": "Hands downloads to the PinDown program on this computer, with multi-device acceleration." },
   "menu": { "message": "Download with PinDown" },
   "menu_chosen": { "message": "Download selected links with PinDown" },
   "menu_all": { "message": "Download all files on this page with PinDown" },

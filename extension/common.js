@@ -75,7 +75,7 @@ function unwrap(link) {
   return /^((https?|ftps?):\/\/|magnet:\?|ed2k:)/i.test(s) ? s : link;
 }
 
-// The Chrome Web Store does not allow extensions that download from YouTube.
+// Extension stores do not allow extensions that download from YouTube.
 var YOUTUBE = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/i;
 
 // ---- names

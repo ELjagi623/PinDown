@@ -1,5 +1,5 @@
 {
-  "description": { "message": "将浏览器下载交由 PinDown 处理，支持多设备协同加速。" },
+  "description": { "message": "将浏览器下载交由本机的 PinDown 程序处理，支持多设备协同加速。" },
   "menu": { "message": "使用 PinDown 下载" },
   "menu_chosen": { "message": "使用 PinDown 下载选中的链接" },
   "menu_all": { "message": "使用 PinDown 下载此页的全部文件" },
