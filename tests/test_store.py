@@ -99,8 +99,11 @@ class BridgeTests(unittest.TestCase):
             for t in threads:
                 t.join(20)
             self.assertEqual(got, [(200, {"take": True, "number": 1})] * 2)
-            self.assertEqual(self.ask(STORE)[1]["number"], 1)       # also a little later
             self.assertEqual(len(taken), 1)
+            self.assertEqual(self.ask(STORE)[1]["number"], 2)       # both have had their answer: asked again, it is wanted again
+            other = {"url": "https://example.com/c.zip"}            # one after the other counts as well
+            self.assertEqual([self.ask(id, data=other)[1]["number"] for id in (bridge.EXTENSION, STORE)], [3, 3])
+            self.assertEqual(len(taken), 3)
 
     def test_what_is_not_the_same_download_is_not_held_back(self):
         taken = []

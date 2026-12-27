@@ -31,7 +31,8 @@ def origins():
 
 def once(answer):
     """Both copies can be installed in one browser, and both then hear of a download. The one that asks second about an
-    address gets the answer that the first one got, so that PinDown takes the file once. Returns ask(who, action, data)."""
+    address gets the answer that the first one got, so that PinDown takes the file once; what either asks after that is a
+    new download. Returns ask(who, action, data)."""
     lock, seen = threading.Lock(), {}           # (browser, address): (who asked, when, its answer)
 
     def ask(who, action, data):
@@ -46,6 +47,8 @@ def once(answer):
             if not first or first[0] == who:
                 first, mine = None, concurrent.futures.Future()
                 seen[key] = who, now, mine
+            else:
+                del seen[key]                   # both have been here
         if first:
             return first[2].result(40)          # it may still be asking the user
         try:
