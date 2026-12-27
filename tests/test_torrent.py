@@ -709,8 +709,8 @@ class TorrentTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "a Mac has only one address of its own")
     def test_the_other_device_leaves_and_comes_back(self):
-        data = self.make("big.bin", {"": 40 * MB})
-        self.crowd(data)
+        data = self.make("big.bin", {"": 64 * MB})
+        people = self.crowd(data)
         friend = Friend()
         job = self.helped(self.put(data), friend)
         self.wait(lambda: job.bytes.get("test:friend", 0) > 2 * MB)
@@ -721,8 +721,14 @@ class TorrentTests(unittest.TestCase):
         self.wait(lambda: job.done > done + 3 * MB, 20, "the computer does not go on alone")
         self.wait(lambda: not torrent._sessions[0].away, 5)
         self.assertEqual(job.snapshot()["bytes"]["test:friend"], had)
-        friend.there = True
-        self.wait(lambda: job.snapshot()["bytes"]["test:friend"] > had + MB, 30, "it was not taken back")
+        for p in people:                # or the download may be over before the device has anything to do again
+            p.set_upload_limit(200_000)
+        friend.there, called = True, len(friend.called)
+        self.wait(lambda: len(friend.called) > called, 10, "it was not taken back")
+        self.wait(lambda: job.snapshot()["bytes"]["test:friend"] > had + MB, 30, "it was taken back, but brings nothing")
+        self.assertLess(job.done, job.snapshot()["total"], "the download was over too early to tell")
+        for p in people:
+            p.set_upload_limit(0)
         self.checked(job, "", "big.bin")
 
     def test_the_only_way_is_another_device(self):
