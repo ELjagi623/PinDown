@@ -4,6 +4,7 @@ Run: python tests/test_extension_logic.py"""
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -13,14 +14,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from app import bridge, core
 
-PORTS = (48751, 48752, 48753)
+
+def free(n=3):
+    """Ports nobody has, for one test: tests/all.py runs them at the same time."""
+    held = [socket.socket() for _ in range(n)]
+    for s in held:
+        s.bind(("127.0.0.1", 0))
+    ports = tuple(s.getsockname()[1] for s in held)
+    for s in held:
+        s.close()
+    return ports
+
 STORE = "a" * 32
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is not installed")
 class ExtensionLogicTests(unittest.TestCase):
     def setUp(self):
-        self.asked, self.servers = [], []
+        self.asked, self.servers, self.ports = [], [], free()
         self.addCleanup(setattr, bridge, "STORE", bridge.STORE)
         bridge.STORE = ""
 
@@ -34,12 +45,12 @@ class ExtensionLogicTests(unittest.TestCase):
             if action != "ping":
                 self.asked.append((action, data))
             return {"app": "PinDown", "extension": "9.9.9", "helpers": "auto", "note": "", "running": [], "devices": [], "take": True}
-        server = bridge.start(answer, ports=PORTS)
+        server = bridge.start(answer, ports=self.ports)
         self.assertIsNotNone(server, "the ports of the test are in use")
         self.servers.append(server)
 
     def case(self, name, start=None, store=None):
-        p = subprocess.Popen(["node", os.path.join(HERE, "extension_stand.js"), name, ",".join(map(str, PORTS)), STORE], stdin=subprocess.PIPE,
+        p = subprocess.Popen(["node", os.path.join(HERE, "extension_stand.js"), name, ",".join(map(str, self.ports)), STORE], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=core.NO_WINDOW)
         late = threading.Timer(60, p.kill)
         late.start()
