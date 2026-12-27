@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, sending, startup, torrent, update
+from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -122,6 +122,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._desktop, self._ways = _optional("desktop"), {}       # helpers, by the beginning of their devices' names
         self._ball_on = self._ball_off = False      # it is on the screen; the user does not want it for now
         self._ball_data, self._rest = {}, 0.0       # what it shows; when everything was paused
+        self._icon, self._progress, self._badge = taskbar.Shape(), None, ""     # progress on the icon, see taskbar.py
         self._then, self._ending, self._came_to_end = "nothing", None, False     # when everything is finished
         self._obeying, self._leave_after = 0, False     # orders from the command line
         self._perform = after.perform
@@ -243,7 +244,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         near = lambda: any(core.road(d) for d in list(self._around))
         self._steam = part.Steam(lambda: self._settings["steam"] == "on" and self._settings["helpers"], near,
                                  lambda words, more: self._pop("steam", FAILED, words=words, more=more), self._settings["steam_refused"],
-                                 lambda version: self.set("steam_refused", version))
+                                 lambda version: self.set("steam_refused", version),
+                                 count=lambda pc, other: self._list.totals.guest(pc, other))
         self._list.guest = lambda: self._steam.speeds
         self._steam.start()
 
@@ -389,19 +391,33 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
     def _float(self):
         """Keep the ball up to date. It is only there while something downloads."""
         d = self._desktop
-        if not d:
-            return
         try:
-            d.ball_place(self._settings["ball_place"])
-            d.ball_events(self._ball_event)
+            d and (d.ball_place(self._settings["ball_place"]), d.ball_events(self._ball_event))
         except Exception:
             pass
+        if WINDOWS:
+            self._progress = taskbar.Button(lambda: self._main.native.Handle.ToInt64())
         while not self._over.wait(0.5):
-            try:
-                self._draw_ball(d)
-            except Exception:                   # an ornament must never disturb anything
-                pass
-        d.ball_hide()
+            for draw in (lambda: d and self._draw_ball(d), self._draw_progress):
+                try:
+                    draw()
+                except Exception:               # an ornament must never disturb anything
+                    pass
+        d and d.ball_hide()
+
+    def _draw_progress(self):
+        """Progress on the icon in the taskbar or in the Dock."""
+        if not self._main or not (WINDOWS and self._main.native or MAC):
+            return
+        with self._list.lock:
+            rest = {t["id"]: (t["status"], t["done"], t["size"]) for t in self._list.tasks if t["status"] in ("paused", "error")}
+        seen = bool(rest) and (_in_front(self._main) if WINDOWS else mac.in_front(self._main))
+        shape = self._icon.look(self._list.running(), self._list.moving(), rest, seen)
+        if WINDOWS:
+            self._progress.show(shape)
+        elif taskbar.badge(shape) != self._badge:
+            self._badge = taskbar.badge(shape)
+            mac.badge(self._badge)
 
     def _draw_ball(self, d):
         running = self._list.running()
@@ -788,6 +804,13 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self.card_close()
 
     # ---- called from the main window
+
+    def totals(self):
+        return self._list.totals.view()
+
+    def totals_reset(self):
+        self._list.totals.reset()
+        return self.totals()
 
     def boot(self):
         return {"text": self._text, "settings": self._settings, "adb": bool(core.adb_path()), "windows": WINDOWS, "types": [k["id"] for k in kinds.usual.all],
@@ -1234,6 +1257,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if user.IsIconic(window):               # back to what it was before: that may have been the whole screen
             user.ShowWindow(window, 9)
         user.SetForegroundWindow(window)
+        if self._progress:
+            self._progress.again()          # the button in the taskbar is a new one
 
     def _closing(self):
         """The main window's close button."""

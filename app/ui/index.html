@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="send.css">
 <link rel="stylesheet" href="steam.css">
 <link rel="stylesheet" href="more.css">
+<link rel="stylesheet" href="stats.css">
 </head>
 <body>
 
@@ -175,6 +176,11 @@
       <label class="line"><span data-text="update_auto"></span><input type="checkbox" role="switch" data-setting="updates"></label>
       <div class="line"><div class="grow"><span data-text="update"></span><small id="update-note" role="status"></small></div>
         <button class="text" id="update-do"></button></div>
+      <div id="stats">
+        <div class="line"><div class="grow"><span data-text="stats"></span><small data-text="stats_note"></small></div>
+          <button class="text" id="stats-reset"></button></div>
+        <table></table>
+      </div>
     </section>
     <section data-page="downloads">
       <div class="line"><div class="grow"><span data-text="save_to"></span><small id="folder"></small></div>
@@ -416,6 +422,7 @@
 <script src="send.js"></script>
 <script src="steam.js"></script>
 <script src="more.js"></script>
+<script src="stats.js"></script>
 <script src="walk.js"></script>
 <script src="welcome.js"></script>
 </body>

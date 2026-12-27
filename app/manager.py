@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, kinds, net, play, queues
+from . import after, core, ftp, kinds, net, play, queues, stats
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -148,6 +148,7 @@ class Manager:
         self.used = self._used()        # the allowance: when its time began, bytes since then
         self.empty = 0.0                # it is used up until then
         self.tasks = self._load()       # newest first
+        self.totals = stats.Totals(os.path.join(core.HOME, "stats.json"), self.tasks)
         self.set_limit(settings.get("limit", "0"))
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -194,6 +195,7 @@ class Manager:
                     json.dump(self.used, f)
         except OSError:
             pass
+        self.totals.save()
 
     # ---- adding
 
@@ -587,6 +589,7 @@ class Manager:
                 if t["id"] in ids:
                     run = self.jobs.get(t["id"])
                     if run:
+                        self._measure(t, run)       # what has come so far is counted before it leaves the list
                         run.stop()
                     earlier = {id for id, (*_, below) in self.removed.items() if t["id"] not in below}
                     gone[t["id"]] = t, "waiting" if run else t["status"], earlier | {o["id"] for o in self.tasks[i + 1:]}
@@ -607,6 +610,8 @@ class Manager:
         with self.lock:
             t, run = self._task(id), self.jobs.get(id)
             if t:
+                if run:
+                    self._measure(t, run)
                 self.tasks.remove(t)
                 self.rev += 1
                 if run:
@@ -616,6 +621,8 @@ class Manager:
             else:
                 return
             self.alone.pop(id, None)
+            self.totals.count(t)
+            self.totals.forget(id)
             files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
         def clean():
@@ -680,6 +687,7 @@ class Manager:
         self._save()                    # still "running": continues next time
         for id in list(self.removed):
             self._remove(id)
+        self.totals.save()
 
     # ---- progress
 
@@ -924,6 +932,7 @@ class Manager:
             t["missing"] = s.get("missing", 0)
             t["took"] = run.before[0] + (run.ended_at or time.time()) - run.began
             self._value(t, run)
+            self.totals.count(t)
 
     def _value(self, t, run):
         """What are the other devices worth? A torrent finds more and more peers, so how it was at first says nothing."""
@@ -971,6 +980,7 @@ class Manager:
                         self.alone.pop(id, None)
                         t["ended"], t["paths"] = time.time(), [e.target for e in run.job.entries]
                         t["done"] = t["size"] = t["size"] or t["done"]
+                        self.totals.count(t)
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
                         if self.settings.get("scan", "off") != "off" and t["paths"]:
@@ -1001,6 +1011,7 @@ class Manager:
                 save = self._saved != self.rev or (self.jobs and time.time() - self._saved_at > 5)
             if save:
                 self._save()
+            self.totals.save(after=5)           # what Steam brings changes no list
             if planned != awake:                # a computer that sleeps would miss the time
                 awake = planned
                 core._keep_awake(awake)
@@ -1104,6 +1115,8 @@ class _Running:
             if t["look"] and t["version"] == self.version and t["paths"] and all(os.path.exists(after._long(p)) for p in t["paths"]):
                 self.same = True
                 return
+            if t["look"]:
+                self.manager.totals.anew(t["id"], self.version)
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 self.live = f.live
