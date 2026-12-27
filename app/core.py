@@ -2060,10 +2060,14 @@ class Download:
                     raise UserError("bad_checksum", name=e.remote.path)
                 self.checked += 1
             if not e.finished:
-                _sparse(e.part, False)
-                os.replace(e.part, e.target)
-                _remove(e.state)
-                e.finished = True
+                self._settle(e)
+
+    def _settle(self, entry):
+        """A file is complete and checked: give it its name."""
+        _sparse(entry.part, False)
+        os.replace(entry.part, entry.target)
+        _remove(entry.state)
+        entry.finished = True
 
 
 class SpeedTest:

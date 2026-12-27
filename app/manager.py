@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, kinds, net, play, queues
+from . import after, core, ftp, kinds, net, places, play, queues
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -38,8 +38,8 @@ def later(task):
 
 # What a download has besides: its queue; whether it begins without that being started; how often it was tried there; whether it takes
 # the place of a file of the same name; what the site had last; whether it is only a look for something newer; the user's words
-# about it; what the virus scanner said ("scanning", "clean", "threat", "failed").
-_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False}
+# about it; what the virus scanner said ("scanning", "clean", "threat", "failed"); the place of another program it goes to, see places.py.
+_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False, "place": None}
 
 
 def _set(ids):
@@ -282,32 +282,37 @@ class Manager:
             return "active" if any(t["status"] != "finished" for t in mine) else \
                 "finished" if any(t["paths"] and os.path.exists(after._long(t["paths"][0])) for t in mine) else ""
 
-    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None, queue="", replace=None):
+    def add(self, link, picks=None, name=None, category=None, folder=None, media=False, found=None, start=None, queue="", replace=None, place=None):
         """Put a link that was looked up on the list. `start`: not before this time; `queue`: only when this one is started;
-        `replace`: take the place of a file of the same name (None: as the settings say). Returns the task."""
+        `replace`: take the place of a file of the same name (None: as the settings say); `place`: "lmstudio" or "hf", to put a model
+        where these look for it. Returns the task."""
         sub, files = found or self.found[link]
         files = [files[i] for i in picks] if picks is not None else files
         category, link = category or self.category(link, files, sub), self.address(link)
         release = getattr(files[0], "release", False)
         if release and len(files) == 1:     # one of many: from here on it is a download like any other
             link, sub = files[0].page_url, ""
-        folder = os.path.normpath(os.path.join(folder or self.folder_for(category), "" if release else sub))
+        if place:
+            place, files = places.plan(place, link, files, lambda address: self.look_up(address, self.visitors.get(link))[1])
+        folder = places.folder(place) if place else os.path.normpath(os.path.join(folder or self.folder_for(category), "" if release else sub))
         names, torrent = [f.path for f in files], getattr(files[0], "torrent", "")
         for id, (t, *_) in list(self.removed.items()):      # it was just taken off the list, and its pieces are still there
-            if t["status"] != "finished" and t["names"] == names and (t["link"] == link or torrent and t["torrent"] == torrent):
+            if t["status"] != "finished" and t["names"] == names and places.same(t["place"], place) and (t["link"] == link or torrent and t["torrent"] == torrent):
                 self.undo(id)
         visitor = self.visitors.get(link)
         with self.lock:
-            old = self.same(link)
+            old = next((t for t in self.tasks if t["link"] == link and t["status"] != "finished" and t["names"] == names and places.same(t["place"], place)), None)
+            if place:                   # the same files, perhaps from another site
+                old = old or next((t for t in self.tasks if t["place"] and t["status"] != "finished" and places.same(t["place"], place)), None)
             if torrent:                 # the same one may come by a magnet link and as a file, and one file name may stand for two
                 old = next((t for t in self.tasks if t["torrent"] == torrent and t["names"] == names and t["status"] != "finished"), None)
-            if old and old["names"] == names:
+            if old:
                 self.resume(old["id"])
                 if old["status"] == "waiting":
                     old["start"], old["queue"], old["now"] = start or old["start"], queue or old["queue"], not queue and not start
                 return old
             renamed = None
-            if len(files) == 1 and not sub:
+            if len(files) == 1 and not sub and not place:
                 wanted = os.path.basename(core.safe_path(name)) if name else names[0]
                 renamed = self._free_name(folder, wanted)
                 renamed = None if renamed == names[0] else renamed
@@ -320,7 +325,7 @@ class Manager:
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
                     "stream": any(getattr(f, "stream", False) for f in files)}
-            task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace)
+            task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace, place=place)
             self.tasks.insert(0, task)
             self.rev += 1
         return task
@@ -431,7 +436,9 @@ class Manager:
         t = self._task(id)
         if not t:
             return
-        if t["torrent"] and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
+        if t["place"] and t["place"]["kind"] == "hf":       # the library knows them by where they are
+            raise core.UserError("place_fixed")
+        if (t["torrent"] or t["place"]) and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
             raise core.UserError("not_movable")
         name = os.path.basename(core.safe_path(name)) if name else None
         before, folder = self._aside(t), os.path.normpath(folder or t["folder"])
@@ -475,6 +482,11 @@ class Manager:
                         move(old, new)
                     if len(t["names"]) == 1:
                         t["renamed"], t["title"] = free, free
+                if t["place"] and core.same_name(folder) != core.same_name(t["folder"]):        # from now on it is like any other
+                    places.tidy(t["place"])
+                    t["place"] = None
+                elif t["place"] and len(t["names"]) == 1:
+                    t["place"] = {**t["place"], "into": [t["title"]]}
                 t["folder"] = folder
         except (OSError, shutil.Error) as e:
             for old, new in reversed(moved):        # all or nothing
@@ -504,6 +516,10 @@ class Manager:
             if not t or getattr(files[0], "torrent", "") != t["torrent"] or \
                     [f.path for f in files if f.path in t["names"]] != t["names"] and len(files) != 1:
                 raise core.UserError("other_file")
+            if t["place"] and t["place"]["kind"] == "hf":           # the same repository, also on another site
+                a, b = places.source(t["link"]), places.source(link)
+                if not b or not b["hf"] or (a["type"], a["repo"].lower()) != (b["type"], b["repo"].lower()):
+                    raise core.UserError("other_file")
             if len(files) == 1 and len(t["names"]) == 1:
                 if t["size"] and files[0].size != t["size"] and not t["stream"]:        # those are estimates
                     raise core.UserError("other_file")
@@ -618,12 +634,19 @@ class Manager:
             self.alone.pop(id, None)
             files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
+            unfinished = t["status"] != "finished"
+
         def clean():
             if run:
                 run.ended.wait(15)
+            if t["place"] and not unfinished:
+                return
             for f in files:
                 f.stream, f.torrent = bool(streams), t["torrent"]
-            (streams or core).discard(files, t["folder"])
+            if t["place"]:
+                places.discard(t["place"])
+            else:
+                (streams or core).discard(files, t["folder"])
         cleaning = threading.Thread(target=clean, daemon=True)
         cleaning.start()
         if self.over.is_set():              # PinDown ends
@@ -819,7 +842,7 @@ class Manager:
                     if q["sync"] != "on" or not t["link"]:
                         continue
                     t["look"] = t["replace"] = True
-                    if len(t["paths"]) == 1:    # that file is meant, also when it had to get a number then
+                    if len(t["paths"]) == 1 and not t["place"]:     # that file is meant, also when it had to get a number then
                         t["folder"], t["renamed"] = os.path.split(t["paths"][0])
                 t["status"], t["error"], t["start"], t["now"], t["tries"] = "waiting", None, None, False, 0
             self.on_start(q)
@@ -969,7 +992,7 @@ class Manager:
                         t["look"], t["version"] = False, run.version
                         t["saved"] = Worth.word(t["saved"], t["took"])
                         self.alone.pop(id, None)
-                        t["ended"], t["paths"] = time.time(), [e.target for e in run.job.entries]
+                        t["ended"], t["paths"] = time.time(), list(getattr(run.job, "paths", None) or [e.target for e in run.job.entries])
                         t["done"] = t["size"] = t["size"] or t["done"]
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
@@ -1011,6 +1034,13 @@ class Manager:
         if awake:
             core._keep_awake(False)
 
+    def placed(self, task, place):
+        """A running download goes to this place now: another commit in the cache."""
+        with self.lock:
+            for t in filter(None, (task, self._task(task["id"]))):
+                t["place"], t["folder"] = place, places.folder(place)
+            self.rev += 1
+
     def scanned(self, t, said):
         with self.lock:
             t["scan"] = said
@@ -1033,6 +1063,8 @@ class Manager:
 
     def _unpack_finished(self, t):
         """Unpack what is one archive. Of a split one, the download that finishes last does it."""
+        if t["place"]:                          # nothing else belongs there
+            return
         try:
             archive = after.one_archive(t["paths"])
         except OSError:
@@ -1079,9 +1111,14 @@ class _Running:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
-        t = self.task
+        t, fresh = self.task, False
         try:
-            found = self.manager.found.get(t["link"]) if not t["look"] else None
+            if t["look"] and t["place"]:            # is there a newer commit?
+                place = net.patiently(lambda: places.renew(t["place"], t["link"]), t["link"], self.halt.is_set, self._gone, core.SITE_PATIENCE)
+                self._gone(None)
+                fresh = place is not t["place"]
+                self.manager.placed(t, place)
+            found = self.manager.found.get(places.link(t["link"], t["place"])) if not t["look"] else None
             if found and getattr(found[1][0], "torrent", "") != t["torrent"]:       # another file lies there by now
                 found = None
             try:
@@ -1101,7 +1138,7 @@ class _Running:
                 raise core.UserError("changed")
             files = [by_name[n] for n in t["names"]]
             f, self.version = files[0], version(files)
-            if t["look"] and t["version"] == self.version and t["paths"] and all(os.path.exists(after._long(p)) for p in t["paths"]):
+            if t["look"] and not fresh and t["version"] == self.version and t["paths"] and all(os.path.exists(after._long(p)) for p in t["paths"]):
                 self.same = True
                 return
             if getattr(f, "stream", False):
@@ -1120,7 +1157,8 @@ class _Running:
             for f in files:
                 f.replace = t["replace"]
             if not getattr(f, "stream", False) and not t["torrent"]:
-                job = core.Download(files, t["folder"], self.manager.settings.get("helpers", "auto"))
+                helpers = self.manager.settings.get("helpers", "auto")
+                job = places.Placed(files, t["place"], helpers) if t["place"] else core.Download(files, t["folder"], helpers)
                 job.relinked = t["relinked"]
             if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
                 job.advisor.helping = True      # others helped before the pause, so they go on
@@ -1132,7 +1170,7 @@ class _Running:
                 if self.halt.is_set():
                     job.stop()
                 job.thread.join()
-                if job.stage == "finished" and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
+                if job.stage == "finished" and not t["place"] and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
                     for e in job.entries:       # here, because thousands of files take a while
                         _mark_from_web(e.target)
                         if self.manager.settings.get("server_time") == "on" and getattr(f, "modified", None):
@@ -1151,7 +1189,7 @@ class _Running:
         if t["page"] and not t["signed"] and not t["torrent"] and t["link"] not in m.visitors:       # some sites only answer when they know the page
             m.visitors[t["link"]] = core.Visitor(referer=t["page"], agent=core.sites.value(t["link"], "agent"))
         work = (lambda: core._torrents().again(t["torrent"], t["link"], m.visitors.get(t["link"]))) if t["torrent"] else \
-            lambda: m.look_up(t["link"], media=t.get("media", False))
+            lambda: m.look_up(places.link(t["link"], t["place"]), m.visitors.get(t["link"]) if t["place"] else None, media=t.get("media", False))
         read = lambda: net.patiently(work, t["link"], self.halt.is_set, self._gone, core.SITE_PATIENCE)
         try:
             return read()

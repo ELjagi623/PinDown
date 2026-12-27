@@ -15,9 +15,9 @@ from . import after, book, core, grab, kinds, lists, manager, net, orders, peek,
 
 NEW = {"again": "number", "allowance": "0", "connections": "0", "server_time": "off", "sound": "off", "scan": "off", "scan_program": "",
        "scan_arguments": "[File]", "proxy_without": "", "browser_dialog": "off", "browser_leave": "",
-       "trackers": "on", "trackers_update": "on", "trackers_own": ""}       # settings since 1.5
+       "trackers": "on", "trackers_update": "on", "trackers_own": "", "model_place": ""}       # settings since 1.5
 GOOD = {"again": r"number|replace", "allowance": r"0|[1-9]\d{0,6}/[1-9]\d{0,2}", "connections": r"0|[1-9]|[12]\d|3[0-2]", "server_time": r"on|off",
-        "scan": r"off|defender|own", "browser_dialog": r"on|off", "trackers": r"on|off", "trackers_update": r"on|off", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
+        "scan": r"off|defender|own", "browser_dialog": r"on|off", "trackers": r"on|off", "trackers_update": r"on|off", "model_place": r"|lmstudio|hf", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
 AT_ONCE = 200                   # files of a walk that are looked up in one go
 
 
