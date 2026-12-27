@@ -53,6 +53,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
 - **Data allowance**: downloads pause once a set amount has been reached within a set period.
 - **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Models can be saved directly where LM Studio or the Hugging Face library looks for them, ready to use. Files are checked against their published checksums, as are GitHub release files.
+- **File verification**: paste a checksum (SHA-256, SHA-512, SHA-1 or MD5) for a new download, or check a finished file with **Verify file…**. A file that does not match is kept but not unpacked.
 - **FTP and FTPS**: downloads `ftp://` and `ftps://` links in segments where the server allows it, with resume. Only the computer takes part.
 - **Pages of files**: paste a GitHub release page and select its files, or paste the sharing link of a file on Google Drive or Dropbox.
 - **Everyday tools**: clipboard detection, sorting by file type, extraction of ZIP, RAR and 7z archives (split ones too), a floating speed indicator, and sleep or shutdown when all downloads are complete.

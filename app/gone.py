@@ -38,14 +38,17 @@ def lost(t):
 class Again:
     """For the Manager."""
 
-    def fetch_again(self, id, stopped=lambda: False):
-        """Fetch a finished download again whose files are gone. The entry is only changed when its address has answered: else
+    def fetch_again(self, id, stopped=lambda: False, bad=False):
+        """`bad`: the files are there, but did not match the user's checksum; the new one takes their place when it is complete.
+        Fetch a finished download again whose files are gone. The entry is only changed when its address has answered: else
         this raises UserError and all stays as it was. Returns the id of the download that now runs (this one, or an
         unfinished one of the same files), or None if there is nothing to do."""
         t = self._task(id)
         if not t or t["status"] != "finished" or not t["link"]:
             return None
         there, gone = split(t)
+        if bad:
+            gone = gone + there
         if not gone:
             return None
         drive = away(gone[0]) or away(t["folder"])
@@ -58,7 +61,7 @@ class Again:
             self.resume(twin["id"])
             return twin["id"]
         self._reach(t, [n for n, p in zip(t["names"], t["paths"]) if p in gone] or t["names"])
-        return id if not stopped() and self._anew(id) else None
+        return id if not stopped() and self._anew(id, bad) else None
 
     def _reach(self, t, names):
         """Is the address still there, with these files? Asks it as a download that begins would. Raises UserError."""
@@ -83,13 +86,15 @@ class Again:
         except Exception as e:
             raise core.UserError("unexpected", detail=f"{type(e).__name__}: {e}")
 
-    def _anew(self, id):
+    def _anew(self, id, bad=False):
         """Make a finished download whose files are gone an unfinished one again. What is still there of it stays."""
         with self.lock:
             t = self._task(id)
             if not t or t["status"] != "finished" or id in self.unpacking:
                 return False
             there, gone = split(t)
+            if bad:
+                there, gone = [], gone + there
             if not gone:
                 return False
             redo, renamed = {}, t["renamed"]
@@ -114,7 +119,7 @@ class Again:
             self.totals.forget(id)                          # what comes now has come once more
             t.update(status="waiting", error=None, ended=None, done=0, pc=0, phone=0, devices={}, took=0, saved=0, missing=0, paths=[],
                      tries=0, start=None, now=bool(t["queue"]), scan="", look=False, live=False, renamed=renamed,      # a broadcast: as it is now
-                     replace=self.settings.get("again") == "replace", unpacked=unpacked(t) or None, redo=redo or None)
+                     replace=bad or self.settings.get("again") == "replace", check="", unpacked=unpacked(t) or None, redo=redo or None)
             self.alone.pop(id, None)
             self.rev += 1
         return True
@@ -142,10 +147,10 @@ class Gone:
                           "drive": away(gone[0]), "unpacked": bool(unpacked(t))})
         return {"items": items} if items else None
 
-    def fetch_again(self, id, ask=0):
+    def fetch_again(self, id, ask=0, bad=False):
         """`ask`: the number by which `fetch_stop` can call this off while the address is checked."""
         try:
-            return {"id": self._list.fetch_again(id, lambda: ask in self._stopped)}
+            return {"id": self._list.fetch_again(id, lambda: ask in self._stopped, bad)}
         except core.UserError as e:
             return {"error": {"key": e.key, "values": e.values}}
 

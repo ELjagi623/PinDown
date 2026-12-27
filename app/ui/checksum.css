@@ -1,0 +1,17 @@
+/* checksums, see checksum.js */
+.sum { display: block; min-width: 0; height: 34px; padding: 6px 10px; border: 0; border-radius: 9px; background: var(--fill); outline-offset: 0; resize: none; line-height: 22px; overflow-wrap: anywhere; scrollbar-width: none; font-variant-numeric: tabular-nums; user-select: text; -webkit-user-select: text; }
+#sum { flex: 1; max-width: 300px; }
+#sum-line[hidden] { display: none; }
+.sum-bad { display: block; color: var(--red); text-align: right; }
+#list li[data-check="mismatch"] .meta { color: var(--red); }
+#verify .sum { flex: none; }
+#verify-name { margin-top: -8px; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#verify-said b { display: block; }
+#verify-said span { color: var(--soft); }
+#verify-said[data-kind="bad"] b { color: var(--red); }
+#verify-said[data-kind="good"] b { color: var(--green); }
+#verify-said[hidden], #verify-busy[hidden], #verify-file[hidden] { display: none; }
+#verify-busy p, #verify-file p { display: flex; justify-content: space-between; align-items: center; color: var(--soft); font-variant-numeric: tabular-nums; }
+#verify-busy div { height: 6px; margin-top: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+#verify-busy i { display: block; height: 100%; background: var(--blue); transition: width .2s; }
+#verify-file code { display: block; max-width: 33ch; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }

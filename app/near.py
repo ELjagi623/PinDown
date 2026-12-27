@@ -446,8 +446,8 @@ class Shelf:
                 self._save()
 
     def _known(self, t):
-        """What is known about the files of a finished download: {name: [...]}"""
-        if t["status"] != "finished" or t["private"] or t["torrent"] or t["stream"] or len(t["paths"]) != len(t["names"]):
+        """What is known about the files of a finished download: {name: [...]}. Not of one that did not match the user's checksum."""
+        if t["status"] != "finished" or t.get("check") == "mismatch" or t["private"] or t["torrent"] or t["stream"] or len(t["paths"]) != len(t["names"]):
             return {}
         if t["id"] in self.items:
             return self.items[t["id"]]

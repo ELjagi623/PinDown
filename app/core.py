@@ -32,7 +32,7 @@ import urllib.request
 import zipfile
 from collections import deque
 
-from . import book, ftp, links, near, net
+from . import book, checksum, ftp, links, near, net
 from .net import UserError
 
 PIECE_MIN, PIECE_MAX = 256 * 1024, 16 * 1024 * 1024    # small files get small pieces
@@ -1162,6 +1162,7 @@ class Download:
         self.started = time.time()
         self.checked = 0
         self.near, self.anew = near.Finder(self), False         # computers that have the file; the check has found something to fetch once more
+        self.checksum, self.match, self.hashed = "", None, None      # the user's value and whether it holds; see checksum.py
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
@@ -1184,7 +1185,7 @@ class Download:
                     by[d] = by.get(d, 0) + n
             return {"stage": self.stage, "error": self.error, "total": self.total, "done": now,
                     "bytes": dict(self.bytes), "useful": dict(self.useful), "by": by, "phones": list(self.phones),
-                    "looking": self.looking, "note": self.phone_note, "checked": self.checked, "last_fail": self.last_fail}
+                    "looking": self.looking, "note": self.phone_note, "checked": self.checked, "last_fail": self.last_fail, "hashed": self.hashed}
 
     # ---- main thread
 
@@ -2071,6 +2072,8 @@ class Download:
 
     def _verify(self):
         self.stage = "checking"
+        self._save_all()                    # hashing takes a while, and a pause during it must not lose pieces
+        own = self.checksum if len(self.entries) == 1 else ""         # what the user pasted, see checksum.py
         for e in self.entries:
             if e.good:
                 continue
@@ -2078,27 +2081,30 @@ class Download:
             if e.asking:
                 e.asking.join(3)            # it had the whole download to answer
             sha256 = e.remote.sha256 or e.digest
-            if sha256 or e.remote.git_sha1:
-                h = hashlib.sha256() if sha256 else hashlib.sha1(b"blob %d\0" % e.remote.size)
-                with open(path, "rb") as f:
-                    while data := f.read(4 * 1024 * 1024):
-                        if self.halt.is_set():
-                            return
-                        h.update(data)
-                if h.hexdigest() != (sha256 or e.remote.git_sha1):
+            if sha256 or e.remote.git_sha1 or own:
+                official = sha256 or e.remote.git_sha1
+                h = (hashlib.sha256() if sha256 else hashlib.sha1(b"blob %d\0" % e.remote.size)) if official else None
+                kind, value = checksum.split(own)
+                mine = hashlib.new(kind) if kind else None
+                size = max(os.path.getsize(path), 1)
+                if not checksum.feed(path, [h, mine], self.halt.is_set, lambda done: setattr(self, "hashed", done / size)):
+                    return
+                if h and h.hexdigest() != official:
                     if e.finished:
                         raise UserError("existing_differs", name=e.remote.path)
                     if self.near.undo(e):
-                        self.anew = True
+                        self.anew, self.hashed = True, None
                         continue
                     _remove(e.state)
                     raise UserError("bad_checksum", name=e.remote.path)
-                self.checked += 1
-            elif e.near and not self.near.agrees(e):
+                self.checked += bool(h)
+                if mine:
+                    self.match = mine.hexdigest() == value      # a mismatch may be a typing error: the file is kept
+            if e.near and not (sha256 or e.remote.git_sha1) and not (self.match if own else self.near.agrees(e)):
                 if self.halt.is_set():
                     return
-                self.near.undo(e)
-                self.anew = True
+                self.near.undo(e)           # is it the value, or what another computer had? The site's own file will tell
+                self.anew, self.match, self.hashed = True, None, None
                 continue
             e.good = True
             if not e.finished:

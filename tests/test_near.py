@@ -236,6 +236,23 @@ class NearTests(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
 
+    def test_with_a_value_from_the_user(self):
+        """A mismatch may come from the holder, so the site's own file decides. A file that does not match is never offered."""
+        a, b, m, n = self.one(self.plain)
+        t = m.tasks[0]
+        for value, match in ((self.sha, True), ("0" * 64, False)):
+            core.helpers[:], Web.slow = [a], 0.05
+            d = core.Download(core.look_up(self.plain)[1], os.path.join(self.dir, value[:4]), "auto")
+            d.checksum = "sha256:" + value
+            d.start()
+            self.assertEqual(n in self.right(d), match)
+            self.assertGreater(d.bytes[n], 0)
+            self.assertEqual(d.match, match)
+        self.assertTrue(m.shelf._known(t))
+        t["check"] = "mismatch"
+        self.assertEqual(m.shelf._known(t), {})
+        self.assertNotIn(n, self.right(self.begin(a, slow=0.002)))
+
     def test_a_file_that_was_changed_or_deleted(self):
         a, b, m, n = self.one(self.plain)
         path = m.tasks[0]["paths"][0]

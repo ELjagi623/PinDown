@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="source.css">
 <link rel="stylesheet" href="more.css">
 <link rel="stylesheet" href="stats.css">
+<link rel="stylesheet" href="checksum.css">
 </head>
 <body>
 
@@ -129,6 +130,8 @@
     <label class="line" id="place-line" hidden><span data-text="model_place"></span><select id="place"></select></label>
     <div class="line"><div class="grow"><span data-text="save_to"></span><small id="new-folder"></small></div>
       <button class="text" id="new-change" data-text="change"></button></div>
+    <div id="sum-line" hidden><label class="line"><span data-text="checksum"></span><textarea id="sum" class="sum" rows="1" autocomplete="off" spellcheck="false" data-hint="checksum_paste"></textarea></label>
+      <small class="sum-bad" id="sum-error" role="alert" hidden></small></div>
     <div class="line" id="start-line"><span class="grow" data-text="start"></span>
       <select id="start-time" data-label="start" hidden></select>
       <select id="start"><option value="" data-text="start_now"></option><option value="later" data-text="scheduled"></option></select></div>
@@ -368,6 +371,17 @@
   <div class="row"><button class="quiet" data-close data-text="cancel"></button><button class="quiet" id="gone-second"></button><button id="gone-first"></button></div>
 </dialog>
 
+<!-- comparing a finished file with a checksum, see checksum.js -->
+<dialog id="verify" tabindex="-1">
+  <h2 data-text="verify_title"></h2>
+  <p id="verify-name"></p>
+  <textarea id="verify-sum" class="sum" rows="1" autocomplete="off" spellcheck="false" data-hint="checksum_paste"></textarea>
+  <div id="verify-said" role="status" hidden><b></b><span></span></div>
+  <div id="verify-busy" role="status" hidden><p><span data-text="verifying"></span><b></b></p><div><i></i></div></div>
+  <div id="verify-file" hidden><p><span>SHA-256</span><button class="text" id="verify-copy" data-text="copy"></button></p><code></code></div>
+  <div class="row"><button class="quiet" data-close data-text="cancel"></button><button class="quiet" id="verify-again" data-text="again"></button><button id="verify-go" data-text="verify"></button></div>
+</dialog>
+
 <dialog id="editor" tabindex="-1" autofocus>
   <div class="head"><h2></h2><button class="text" id="editor-add"></button></div>
   <select id="editor-which"></select>
@@ -458,5 +472,6 @@
 <script src="walk.js"></script>
 <script src="welcome.js"></script>
 <script src="gone.js"></script>
+<script src="checksum.js"></script>
 </body>
 </html>
