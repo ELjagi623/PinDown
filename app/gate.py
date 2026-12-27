@@ -138,9 +138,9 @@ class Gate:
         for w in gone:
             self._clear(w)
 
-    def _choose(self, host, without=(), size=PIECE, patience=PATIENCE, stop=lambda: False, most=1e9):
+    def _choose(self, host, without=(), size=PIECE, patience=PATIENCE, stop=lambda: False, most=1e9, alone=False):
         """The device that would be done first with `size` bytes. It counts as busy from now on. None: nobody can, or `stop` says that
-        nobody waits any more. `most`: connections of one device."""
+        nobody waits any more. `most`: connections of one device; `alone`: only this computer."""
         began = time.monotonic()
         while not self.halt.is_set() and not stop():
             self._look()
@@ -148,7 +148,7 @@ class Gate:
                 now = time.monotonic()
                 for w in self.ways.values():
                     w.measure(now)
-                free = [w for w in self.ways.values() if w not in without and w.free(host, now)]
+                free = [w for w in self.ways.values() if w not in without and w.free(host, now) and (not alone or w.device == "pc")]
                 if not free:
                     return None
                 rates = [w.rate for w in self.ways.values() if w.rate > 1e4]

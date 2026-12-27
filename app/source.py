@@ -20,7 +20,6 @@ import zlib
 from collections import deque
 
 from . import core, gate, steam
-from .wireless import _hang_up
 
 PORTS = (*range(48710, 48720), 0)       # the first that is free. The command names it, so it should be the same tomorrow
 FIRST = 2 << 20                 # bytes that are asked for at first, by this computer: a smaller file is complete with that
@@ -31,6 +30,8 @@ ROOM = 128 << 20                # bytes that wait here at the most, all files to
 LATE = 2                        # seconds; what takes longer and holds up the rest is given to somebody faster
 ANSWER = 15                     # seconds for the first word of a source
 TRIES = 5                       # of this computer for one part, with a growing pause
+MANY = 4                        # files at the same time that are worth other devices even if all are small
+REST = 10                       # seconds without a question after which the source closes when it was switched off
 PAGE = 64 << 20                 # bytes of the longest list
 BODY = 8 << 20                  # bytes of the longest question
 
@@ -77,10 +78,6 @@ def lead_here(page, host, base):
     return re.sub(rb"""((?:href\s*=\s*|"url"\s*:\s*)["'])/(?!/)""", rb"\g<1>" + base + host.encode() + b"/", page)
 
 
-class _Changed(Exception):
-    """The source has another file there now."""
-
-
 class _Part:
     def __init__(self, lo, size):
         self.lo, self.size, self.got, self.chunks = lo, size, 0, deque()        # in the file; what has come and was not handed over
@@ -92,9 +89,10 @@ class _Part:
 class _File:
     """One large file on its way to a program."""
 
-    def __init__(self, source, ask, near, lo, end, total, tag):
+    def __init__(self, source, ask, near, lo, end, total, answer):
         self.source, self.ask, self.near = source, ask, near
-        self.next, self.end, self.total, self.tag = lo, end, total, tag     # the next byte nobody has yet; the one after the last
+        self.next, self.end, self.total = lo, end, total        # the next byte nobody has yet; the one after the last; the size
+        self.mark = next(((k, v) for k in ("ETag", "Last-Modified") if (v := answer.headers.get(k))), None)     # all parts must have the same
         self.news, self.parts, self.held = threading.Condition(), deque(), 0
         self.over = self.failed = False
         self.renewing = threading.Lock()
@@ -156,7 +154,9 @@ class _File:
                 with self.news:
                     self.news.wait(0.2)
                 continue
-            way = s._choose(self.ask.there[0], self._not(), LEAST, 1e9, lambda: self.over or self.failed, 2 if core.limit.holding() else CONNECTIONS)
+            if time.monotonic() - self.ask.when > core.LINK_LIFETIME and self.ask.there != self.ask.asked:
+                self._renew(self.ask.there)
+            way = s._choose(self.ask.there[0], (), LEAST, 1e9, lambda: self.over or self.failed, 2 if core.limit.holding() else CONNECTIONS, self.ask.private)
             if not way:
                 continue
             size = int(max(min(way.rate * TURN / CONNECTIONS, LARGEST, self._room()), LEAST))
@@ -170,11 +170,6 @@ class _File:
                 part = self._add(size)
             threading.Thread(target=self._bring, args=(part, way), name="part", daemon=True).start()
 
-    def _not(self):
-        """What needs the user's token is fetched by this computer alone."""
-        with self.source.lock:
-            return [w for w in self.source.ways.values() if w.device != "pc"] if self.ask.private else []
-
     def _hurry(self, last):
         """Nothing more to give out. Is somebody so slow that the rest has to wait for it, and another one could do it?"""
         s, now = self.source, time.monotonic()
@@ -185,7 +180,8 @@ class _File:
             need = lambda p: (p.size - p.got) * (now - p.began) / max(p.got - p.at, 1)
             p = max(open, key=need) if last else open[0]
         with s.lock:
-            free = [w for w in s.ways.values() if w not in self._not() and w not in p.tried and w.free(self.ask.there[0], now) and w.busy < CONNECTIONS]
+            free = [w for w in s.ways.values() if w not in p.tried and w.free(self.ask.there[0], now) and w.busy < CONNECTIONS
+                    and (w.device == "pc" or not self.ask.private)]
             could = min((1 + (p.size - p.got) * (w.busy + 1) / max(w.rate, 1e5) for w in free), default=1e9)
         if need(p) > max(LATE, 2.5 * could):
             p.moved = True
@@ -200,7 +196,7 @@ class _File:
             try:
                 if not conn:
                     part.sock = None
-                    head = {**self.ask.plain(way.device == "pc"), "Host": there[0], "Range": f"bytes={part.lo + part.got}-{part.lo + part.size - 1}"}
+                    head = {**self.ask.plain(there[0], way), "Host": there[0], "Range": f"bytes={part.lo + part.got}-{part.lo + part.size - 1}"}
                     conn, answer = s._request(way, *there[:2], "GET", there[2], head, gate.STALL)
                     self._check(answer, part)
                 part.way, part.began, part.at, part.sock = way, time.monotonic(), part.got, conn.under
@@ -219,8 +215,6 @@ class _File:
                     fine = not answer.will_close
                     return
                 raise OSError("cut off")
-            except _Changed:
-                self.failed = True
             except (OSError, ValueError, gate.http.client.HTTPException) as e:
                 if self.over or s.halt.is_set():
                     return
@@ -248,16 +242,16 @@ class _File:
                 return
             if tries and way.device == "pc":
                 s.halt.wait(min(0.25 * 2 ** tries, 4))
-            stop = lambda: self.over or self.failed
-            way = s._choose(there[0], part.tried + self._not(), size, 1, stop) or s._choose(there[0], self._not(), size, 1, stop)
+            next = lambda without: s._choose(self.ask.there[0], without, size, 1, lambda: self.over or self.failed, alone=self.ask.private)
+            way = next(part.tried) or next(())
 
     def _check(self, answer, part):
         """Is this really that part of that file?"""
         if answer.status != 206 or answer.headers.get("Content-Encoding", "identity") != "identity":
             raise gate._Refused(answer.status)
         if answer.headers.get("Content-Range") != f"bytes {part.lo + part.got}-{part.lo + part.size - 1}/{self.total}" \
-                or self.tag and answer.headers.get("ETag", self.tag) != self.tag:
-            raise _Changed
+                or self.mark and answer.headers.get(self.mark[0], self.mark[1]) != self.mark[1]:
+            raise gate._Refused("another file")
 
     def _renew(self, there):
         """The address of the file was only good for an hour, or is not any more for another reason."""
@@ -278,23 +272,20 @@ class _Ask:
         self.there = self.asked                     # where it was in the end: (host, port, path)
         self.headers = {k: v for k, v in headers.items() if k.lower() not in MINE}
         self.token = headers.get("Authorization") if host in TOKEN else None
-        self.private = False                        # the last one wanted the token too
-        self.said = {}
+        # Was the token shown at the end, too? Then only this computer fetches the file. When that was; what was said on the way, see KEPT.
+        self.private, self.when, self.said = False, 0.0, {}
 
-    def plain(self, here=True):
-        """What others are told: nothing that could be a secret."""
+    def plain(self, host, way):
+        """What is said for one part. The token goes from this computer to its own site, nowhere else."""
         return {"User-Agent": self.headers.get("User-Agent", core.UA), "Accept": "*/*", "Accept-Encoding": "identity",
-                **({"Authorization": self.token} if self.private and here else {})}
+                **({"Authorization": self.token} if self.token and host == self.asked[0] and way.device == "pc" else {})}
 
     def go(self, way, span=None, coding="identity"):
         """(connection, answer) from this computer, wherever that leads. `span`: the line "Range"."""
         s, there, said = self.source, self.asked, {}
         for step in range(8):
             own = there[0] == self.asked[0]
-            head = {**(self.headers if own else self.plain()), "Accept-Encoding": coding, "Host": there[0] if there[1] in (80, 443) else f"{there[0]}:{there[1]}"}
-            head.pop("Authorization", None)
-            if own and self.token:
-                head["Authorization"] = self.token
+            head = {**(self.headers if own else {}), **{k: v for k, v in self.plain(there[0], way).items() if k != "Accept" or not own}, "Accept-Encoding": coding, "Host": there[0]}
             if span:
                 head["Range"] = span
             conn, answer = s._request(way, *there[:2], self.method, there[2], head, ANSWER, self.body)
@@ -315,10 +306,12 @@ class _Ask:
 
     def again(self):
         """Find out anew where the file is."""
-        s = self.source
+        s, before = self.source, (self.there, self.private)
         way = s._mine(LEAST)
         try:
             conn, answer = self.go(way, "bytes=0-0")
+            if answer.status != 206:
+                self.there, self.private = before
             s._keep(way, conn, False)
         finally:
             s._done(way, LEAST)
@@ -329,6 +322,7 @@ class Source(gate.Gate):
 
     def __init__(self, ways=lambda: {}, ports=PORTS):
         self.files = {}                             # what is on its way: key -> facts for the window
+        self.asked = -1e9                           # when a program asked last
         self.ports = {}                             # for tests: host -> port, without encryption
         super().__init__(ways, ports)
 
@@ -350,12 +344,21 @@ class Source(gate.Gate):
             self.total += count
             way.row = 0
             way.good.add(host)
-        self.came = time.monotonic()
+            if len(self.files) >= MANY or any(f["size"] > FIRST for f in self.files.values()):
+                self.came = time.monotonic()        # a few small files are not worth a word, nor another device
 
     def _refuse(self, near, status, words):
         """The library of Hugging Face shows the line X-Error-Message, others the text."""
-        near.sendall((f"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Error-Message: {words}\r\nContent-Length: {len(words)}\r\n"
-                      f"Connection: close\r\n\r\n{words}").encode())
+        self._say(near, (f"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Error-Message: {words}\r\nContent-Length: {len(words)}\r\n"
+                         f"Connection: close\r\n\r\n{words}").encode())
+        try:                                        # what it still sends must be read, or it might not see the answer
+            near.shutdown(socket.SHUT_WR)
+            near.settimeout(2)
+            for i in range(256):
+                if not near.recv(65536):
+                    break
+        except OSError:
+            pass
         return False
 
     def _pass_on(self, near, method, path, headers, inn=None):
@@ -374,7 +377,7 @@ class Source(gate.Gate):
                 return self._refuse(near, "411 Length Required", "PinDown: the length of the request is missing or too large.")
             body = inn.read(int(size))
         ask, way = _Ask(self, method, *found, headers, body), None
-        self.came, conn, fine, key = time.monotonic(), None, False, object()
+        self.asked, conn, fine, key = time.monotonic(), None, False, object()
         try:
             try:
                 way, conn, answer, lo, end, total = self._first(ask, headers.get("Range"))
@@ -412,14 +415,15 @@ class Source(gate.Gate):
                 fine = (method == "HEAD" or status in (204, 304)) and not answer.will_close
                 return stay
             with self.lock:
-                self.files[key] = {"name": _name(found[1]), "program": _program(headers), "size": length or 0, "sent": 0, "began": time.monotonic(), "got": self.total}
+                self.files[key] = {"name": _name(found[1]), "program": _program(headers), "size": length or 0, "sent": 0}
             if total is not None:
-                file, taken = _File(self, ask, _Counted(near, self.files[key]), lo, end, total, answer.headers.get("ETag")), (conn, answer, way)
+                file, taken = _File(self, ask, _Counted(near, self.files[key]), lo, end, total, answer), (conn, answer, way)
                 conn = way = None                   # they belong to the first part now
                 return file.hand_over(*taken) and stay
             while data := answer.read1(core.limit.room(262144)):
                 self._came(way, ask.there[0], len(data))
                 core.limit.take(len(data), self.halt)
+                self.files[key]["sent"] += len(data)
                 self._say(near, b"%x\r\n%s\r\n" % (len(data), data) if pieces else data)
             if answer.length:
                 return False                        # cut off: the program notices, and asks for the rest
@@ -499,6 +503,7 @@ class Source(gate.Gate):
         for k, v in answer.headers.items():
             k = k.lower()
             if k not in OUT and not k.startswith(("access-control-", "x-xet-", "cross-origin-")):
+                v = re.sub(r"\s*[\r\n]+\s*", " ", v)
                 head[k] = f"{head[k]}, {v}" if k in head else v
         head = {**{k.lower(): v for k, v in ask.said.items()}, **head, "cross-origin-resource-policy": "same-origin"}
         # The line "Link" leads to the next page of a list, or past here.
@@ -530,4 +535,83 @@ def _name(path):
 
 def _program(headers):
     agent = (headers.get("User-Agent") or "").lower()
-    return "pip" if agent.startswith("pip/") else "uv" if agent.startswith("uv/") else "Hugging Face" if "hf_hub" in agent or "huggingface" in agent else ""
+    return next((name for mark, name in (("pip/", "pip"), ("uv/", "uv"), ("npm/", "npm"), ("hf_hub", "Hugging Face"), ("huggingface", "Hugging Face")) if mark in agent), "")
+
+
+class Others(steam.Steam):
+    """The switch in the settings: opens and closes the source, and calls the other devices while something large is on its way, just
+    as for Steam. `mode()`: "" when the user does not want this, else how the other devices are used."""
+
+    def __init__(self, mode, **more):
+        super().__init__(mode, client=self, **more)
+        self.seen, self.shown = -1e9, {"name": "", "program": ""}
+
+    def step(self):
+        with self.lock:
+            if self.over.is_set():
+                return
+            mode, now = self.mode(), time.monotonic()
+            if mode and not self.gate:
+                try:
+                    self.gate = Source(lambda: self.ways if self.mode() not in ("", "off") else {})
+                except OSError:
+                    return
+            elif not mode and self.gate and not self.gate.files and now - self.gate.asked > REST:
+                self._shut()                        # what is running may come to its end
+            if mode == "off":
+                self.began = 0.0
+            files = self._files()
+            if files:
+                self.shown = max(files, key=lambda f: f["size"] - f["sent"])
+            self._measure(now)
+            if not files and now - self.seen > 3:
+                self.speeds = {}
+            elif self.speeds and files:
+                self.seen = now
+
+    @staticmethod
+    def ours(link):
+        """Is this a link to the source itself, out of a command that was copied?"""
+        m = re.match(r"http://(?:127\.0\.0\.1|localhost):\d+/([^/\s]+)", link)
+        return bool(m and m[1].lower() in SITES)
+
+    def _files(self):
+        g = self.gate
+        if not g:
+            return []
+        with g.lock:
+            return list(g.files.values())
+
+    def _scout(self):
+        if self.mode() not in ("", "off"):
+            super()._scout()
+
+    def needed(self):
+        """Would a download break off if PinDown ended now?"""
+        return bool(self._files())
+
+    def busy(self):
+        return self.active()
+
+    def title(self):
+        return self.shown["name"] or self.shown["program"] or "PinDown"
+
+    def state(self):
+        files, speed = self._files(), sum(self.speeds.values())
+        one = files[0] if len(files) == 1 else {"size": 0, "sent": 0}
+        size, done = one["size"], one["sent"]
+        return {"port": self.gate.port if self.gate else 0, "active": self.active(), "needed": bool(files), "title": self.title(), "program": self.shown["program"],
+                "count": len(files), "speed": speed, "done": done, "size": size, "left": (size - done) / speed if size and speed > 1e4 else None}
+
+    def _shut(self):
+        gate, self.gate = self.gate, None
+        self.began, self.ways, self.speeds, self.counted = 0.0, {}, {}, {}
+        self.marks.clear()
+        if gate:
+            gate.close()
+
+    def close(self):
+        """PinDown ends."""
+        self.over.set()
+        with self.lock:
+            self._shut()

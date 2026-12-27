@@ -77,7 +77,7 @@ function setDial(devices, fitNow) {
 /* While nothing is on its way there is nothing to measure: the dial makes room for the devices. */
 let tested = null, loaded = -9e9;
 function drawSpeed() {
-  const s = now.test, own = Object.keys(live).length > 0, running = own || !!now.steam?.active, others = now.devices.length > 1;
+  const s = now.test, own = Object.keys(live).length > 0, running = own || !!now.steam?.active || !!now.source?.active, others = now.devices.length > 1;
   if (running || tasks.some((x) => x.status === "waiting" && !planned(x))) loaded = performance.now();
   let status = "", lines;
   if (s?.stage === "testing") {
@@ -402,6 +402,7 @@ async function poll() {
   drawUpdate(s.update);
   drawMoves(s.sending);
   drawSteam(s.steam);
+  drawSource(s.source);
   if (document.activeElement !== $("#when-done")) $("#when-done").value = s.then;
   if (s.tasks) drawList(); else for (const id in live) { const x = byId(id); if (x) updateRow(x); }
   drawSpeed();
@@ -981,7 +982,7 @@ function drawUpdate(u) {
 $("#update-do").onclick = () => ({ available: api.update_get, ready: api.update_install }[news.state] || api.update_check)();
 
 window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").value = ""; drawList(); choose(id, true); };
-window.askToQuit = () => { $("#quit-steam").hidden = !steamNeeds; if (!$("#quit").open) $("#quit").showModal(); };
+window.askToQuit = () => { $("#quit-steam").hidden = !steamNeeds; $("#quit-source").hidden = !now.source?.needed; if (!$("#quit").open) $("#quit").showModal(); };
 $("#quit-now").onclick = () => api.quit();
 
 $("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; picking = false; if (picked.size > 1) choose(chosen); $(".list").scrollTop = 0; drawList(); } };
