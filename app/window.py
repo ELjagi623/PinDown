@@ -94,7 +94,7 @@ def _load():
     s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on",
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on", "phone_see": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
          "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
          "steam": "off", "steam_refused": "", **extra.NEW}
@@ -149,6 +149,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._find_helpers()
         self._begin_steam()
 
+    _board = None                               # the downloads on the phones, see board.py
+
     def _find_helpers(self):
         """Other ways to reach devices: the Android app, a page in any browser, an iPhone at the cable, other PinDowns, and the
         other connections of this computer.
@@ -169,6 +171,14 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             self._ways["lan"].share = self._settings["share"] == "on"
             self._ways["lan"].start()
         self._begin_sending()
+        if hasattr(self._ways.get("air"), "boards"):
+            from . import board
+            self._board = board.Boards(self._list, self._ways["air"], self._phone_words, lambda: self._settings["phone_see"] == "on", self.pause)
+
+    def _phone_words(self, lang, error):
+        """What an error means, in the language of a phone."""
+        text = self._text.get(lang) or self._text[self._settings["language"]]
+        return core.re.sub(r"\{(\w+)\}", lambda m: str(error["values"].get(m[1], "")), text.get(error["key"] + ("_windows" if core.WINDOWS else "_mac")) or text.get(error["key"], ""))
 
     def _busy(self):
         """Would something be cut off if PinDown ended now?"""
@@ -315,6 +325,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._pop("offer", OFFER, **self._offer)
 
     def _ended(self, task):
+        if self._board:
+            self._board.ended(task)
         self._came_to_end = True
         done, wait = task["status"] == "finished", 0
         self._sound(task)
@@ -1423,6 +1435,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._list.close()
         if self._moves:
             self._moves.close()
+        if self._board:
+            self._board.close()
         for h in core.helpers:
             try:
                 h.close()
