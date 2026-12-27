@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, checksum, core, ftp, gone, kinds, net, places, play, queues, stats, subs
+from . import after, checksum, core, ftp, gone, kinds, near, net, places, play, queues, stats, subs
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -152,6 +152,7 @@ class Manager(gone.Again):
         self.tasks = self._load()       # newest first
         self.totals = stats.Totals(os.path.join(core.HOME, "stats.json"), self.tasks)
         self.set_limit(settings.get("limit", "0"))
+        self.shelf = near.Shelf(self, os.path.join(core.HOME, "near.json"))      # what paired computers can have from here
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -743,7 +744,7 @@ class Manager(gone.Again):
                                      "phone": run.speed[1], "left": run.speed[2], "took": t["took"], "hashed": run.snap.get("hashed") if run.snap else None,
                                      "from_pc": t["pc"], "from_phone": t["phone"], "retry": run.retry, "saved": Worth.word(t["saved"], t["took"]),
                                      "plays": run.playable()[:100], "play": self.player.state(t["id"]),
-                                     "devices": dict(run.meter.devices), "brought": t["devices"],
+                                     "devices": dict(run.meter.devices), "brought": t["devices"], "near": run.job.near.names() if hasattr(run.job, "near") else [],
                                      "recorded": run.snap.get("recorded") if run.snap else None,
                                      "peers": run.snap.get("peers") if run.snap else None}
             speeds = [r.speed for r in self.jobs.values()]
@@ -761,7 +762,7 @@ class Manager(gone.Again):
             return None
         best = max(snaps, key=lambda s: (len(s.get("phones", ())), s.get("looking", False),
                                          s.get("note") == "standby"))
-        return {d for s in snaps for d in s.get("phones", ())}, best.get("note", "standby"), best.get("looking", False)
+        return {near.plain(d) for s in snaps for d in s.get("phones", ())}, best.get("note", "standby"), best.get("looking", False)
 
     def running(self):
         """The downloads that are moving: [{"id", "title", "fraction", "speed", "left", "done", "size", "took", "stage"}]"""
@@ -945,7 +946,7 @@ class Manager(gone.Again):
             return False
         now, length = time.time(), float(hours) * 3600
         for run in self.jobs.values():
-            got = sum(run.snap["bytes"].values()) if run.snap else 0
+            got = sum(n for d, n in run.snap["bytes"].items() if not near.is_near(d)) if run.snap else 0       # the local network costs nothing
             self.used[1] += max(got - run.counted, 0)
             run.counted = got
         if not self.used[0] or now - self.used[0] > length or now < self.used[0]:
@@ -967,7 +968,8 @@ class Manager(gone.Again):
             by = s.get("by")
             if by is None:
                 by = {d: run.before[1].get(d, 0) + s["useful"].get(d, 0) for d in {*run.before[1], *s["useful"]}}
-            t["devices"] = {d: {**(core.about(d) if d in core._known else t["devices"].get(d) or core.about(d)), "bytes": n}
+            by, copied = near.shown(by), near.only(by)
+            t["devices"] = {d: {**(core.about(d) if d in core._known else t["devices"].get(d) or core.about(d)), "bytes": n, "near": copied.get(d, 0)}
                             for d, n in by.items() if n}
             t["pc"] = by.get("pc", 0)
             t["phone"] = sum(by.values()) - t["pc"]
@@ -1031,6 +1033,7 @@ class Manager(gone.Again):
                         t["check"] = (redo.get("subs") or {}).get("check") or t["check"]
                         t["subs"], t["unsaved"] = getattr(run.job, "titles", None), getattr(run.job, "unsaved", "")
                         self.totals.count(t)
+                        self.shelf.note(t, run.marks)
                         if len(t["paths"]) == 1 or t["subs"]:
                             t["title"] = os.path.basename(t["paths"][0])
                         if self.settings.get("scan", "off") != "off" and t["paths"]:
@@ -1158,6 +1161,7 @@ class _Running:
         self.before = (task["took"], {d: v["bytes"] for d, v in task["devices"].items()})
         self.began, self.ended_at = time.time(), None
         self.halt, self.ended, self.plays = threading.Event(), threading.Event(), None
+        self.marks = {}                         # name -> what the file is known by, see near.py
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -1208,7 +1212,7 @@ class _Running:
             elif t["renamed"] or f.path != names[0]:
                 mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or names[0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]
-                files[0].mark = mark
+                files[0].mark, files[0].modified = mark, f.modified
             if getattr(f, "stream", False):
                 job.again = (t.get("redo") or {}).get("subs") or {}
             for f in files:
@@ -1217,7 +1221,7 @@ class _Running:
                 helpers = self.manager.settings.get("helpers", "auto")
                 job = places.Placed(files, t["place"], helpers) if t["place"] else core.Download(files, t["folder"], helpers)
                 job.relinked = t["relinked"]
-            if any(d != "pc" and v["bytes"] for d, v in t["devices"].items()):
+            if any(d != "pc" and v["bytes"] > v.get("near", 0) for d, v in t["devices"].items()):
                 job.advisor.helping = True      # others helped before the pause, so they go on
             if hasattr(job, "cap"):
                 job.cap.set(self.manager.own_limit(t["id"]))
@@ -1235,6 +1239,8 @@ class _Running:
                         _mark_from_web(e.target)
                         if self.manager.settings.get("server_time") == "on" and getattr(f, "modified", None):
                             os.utime(after._long(e.target), (f.modified, f.modified))
+                if job.stage == "finished" and type(job) in (core.Download, places.Placed):
+                    self.marks = near.marks(names, files, job)
         except core.UserError as e:
             self.error = None if self.halt.is_set() and e.key in net.WAIT | net.LOST | {"sign_in_again"} else e
         except Exception as e:      # never leave a task running for ever

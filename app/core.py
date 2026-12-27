@@ -32,7 +32,7 @@ import urllib.request
 import zipfile
 from collections import deque
 
-from . import book, checksum, ftp, links, net
+from . import book, checksum, ftp, links, near, net
 from .net import UserError
 
 PIECE_MIN, PIECE_MAX = 256 * 1024, 16 * 1024 * 1024    # small files get small pieces
@@ -921,6 +921,8 @@ limit = Limiter()
 
 def open_range(device, remote, link, lo, hi):
     """Start curl for a part of a file. Its output is the reply with headers."""
+    if near.is_near(device):
+        return near.open_range(device, remote, lo, hi)
     if ftp.is_ftp(link):
         if device != "pc":
             raise UserError("no_connection")
@@ -965,6 +967,7 @@ class _Entry:
         self.spread = True                # may write anywhere in the file without delay
         self.doubt, self.was = False, ""  # there is progress, but from an address or version that may be another file
         self.have = {}                    # unfinished piece -> bytes already on disk from its start
+        self.near, self.far, self.good = near.Spans(), False, False       # what came from a computer that has the file; none is asked any more; checked
         self._cut(min(max(-(-remote.size // 256 // GRAIN) * GRAIN, PIECE_MIN), PIECE_MAX))
 
     def _cut(self, piece):
@@ -996,6 +999,7 @@ class _Entry:
                 self.doubt, self.was = s["id"] != r.identity or not r.identity, str(s["id"])
                 self.done = {n for n in s["done"] if 0 <= n < self.count}
                 self.by = {str(d): int(n) for d, n in s.get("by", {}).items()}
+                self.near, self.far = near.Spans(s.get("near") or ()), bool(s.get("far"))
                 for n, got in s["have"]:
                     lo, hi = self.bounds(n)
                     if 0 <= n < self.count and n not in self.done and 0 < got <= hi - lo + 1:
@@ -1014,7 +1018,7 @@ class _Entry:
 
     def begin(self):
         """Nothing is there yet, or nothing that can be used."""
-        self.done, self.have, self.by, self.doubt = set(), {}, {}, False
+        self.done, self.have, self.by, self.doubt, self.near = set(), {}, {}, False, near.Spans()
         open(self.part, "wb").close()
         self.spread = _sparse(self.part, True)
         with open(self.part, "r+b") as f:
@@ -1030,7 +1034,8 @@ class _Entry:
     def note(self, moving=None):
         """What to remember. `moving` holds the pieces that are arriving right now, like `have`."""
         return {"size": self.remote.size, "id": self.remote.identity, "piece": self.piece, "done": sorted(self.done),
-                "have": sorted({**self.have, **(moving or {})}.items()), "by": dict(self.by)}
+                "have": sorted({**self.have, **(moving or {})}.items()), "by": dict(self.by),
+                **({"near": self.near.listed()} if self.near else {}), **({"far": True} if self.far else {})}
 
     def save(self, note=None):
         text = json.dumps(note or self.note())
@@ -1156,6 +1161,7 @@ class Download:
         self.base, self.next_id = 0, 0
         self.started = time.time()
         self.checked = 0
+        self.near, self.anew = near.Finder(self), False         # computers that have the file; the check has found something to fetch once more
         self.checksum, self.match, self.hashed = "", None, None      # the user's value and whether it holds; see checksum.py
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -1218,41 +1224,22 @@ class Download:
             for e in whole:
                 if not (e.remote.git_sha1 or e.remote.sha256) and not self.halt.is_set():
                     self._whole(e)
-            self.free = {e: {n for n in range(e.count) if n not in e.done} for e in self.entries
-                         if e.remote.ranges and e.remote.size > 0}
-            threads = []
-            if any(self.free.values()):
-                self.fixed = min((n for e in self.entries if (n := connections(e.remote.page_url))), default=0)
-                self.starting = count = min(self.fixed or 99, ftp.CONNECTIONS) if self.ftp else self.fixed or WORKERS
-                threads = [self._spawn("pc") for _ in range(count)]
-                grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
-                grower.start()
-                watcher = threading.Thread(target=self._watch, daemon=True)
-                watcher.start()
-                keeper = threading.Thread(target=self._keep, daemon=True)
-                keeper.start()
-                for t in threads:           # the list may still grow while this runs
+            self.anew = True
+            while self.anew:                    # once more if what another computer had was not the same file
+                self._pull()
+                for t in helpers:
                     while t.is_alive():
                         t.join(5)
                         doze(self)
-                self.arrived.set()
-                self.stage = "stopping" if self.halt.is_set() else self.stage
-                self._kill_all()
-                watcher.join()
-                grower.join()
-                keeper.join()
-            for t in helpers:
-                while t.is_alive():
-                    t.join(5)
-                    doze(self)
-            if self.error:
-                self._save_all()
-                raise self.error
-            if self.halt.is_set():
-                self._save_all()
-                self.stage = "paused"
-                return
-            self._verify()
+                if self.error:
+                    self._save_all()
+                    raise self.error
+                if self.halt.is_set():
+                    self._save_all()
+                    self.stage = "paused"
+                    return
+                self.anew = False
+                self._verify()
             self.stage = "paused" if self.halt.is_set() else "finished"
         except UserError as e:
             self.error, self.stage = e, "error"
@@ -1270,6 +1257,34 @@ class Download:
                 except OSError:
                     pass
             _keep_awake(False)
+
+    def _pull(self):
+        """Fetch all pieces that are missing, with everybody who can help."""
+        self.free = {e: {n for n in range(e.count) if n not in e.done} for e in self.entries
+                     if e.remote.ranges and e.remote.size > 0}
+        if not any(self.free.values()):
+            return
+        self.stage = "downloading"
+        self.arrived.clear()
+        self.fixed = min((n for e in self.entries if (n := connections(e.remote.page_url))), default=0)
+        self.starting = count = min(self.fixed or 99, ftp.CONNECTIONS) if self.ftp else self.fixed or WORKERS
+        threads = [self._spawn("pc") for _ in range(count)]
+        grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
+        grower.start()
+        watcher = threading.Thread(target=self._watch, daemon=True)
+        watcher.start()
+        keeper = threading.Thread(target=self._keep, daemon=True)
+        keeper.start()
+        for t in threads:                       # the list may still grow while this runs
+            while t.is_alive():
+                t.join(5)
+                doze(self)
+        self.arrived.set()
+        self.stage = "stopping" if self.halt.is_set() else self.stage
+        self._kill_all()
+        watcher.join()
+        grower.join()
+        keeper.join()
 
     def _same(self, entry):
         """Does the site still have what we have? Compares some of it. Another address, or a mark that a site gives anew
@@ -1426,6 +1441,7 @@ class Download:
                 # Calling a phone keeps the radio busy, so rest a while when nobody answers for a minute.
                 good, note = find_devices(want=lonely is None or (now - lonely) % 240 < 60)
                 lonely = None if good else lonely or now
+                good = [d for d in good if not self.near.covers(d)]
                 usable = [s for s in good if not self._useless(s)]
                 if now - forgave > 60:          # a site or a page may think differently after a while
                     forgave = now
@@ -1445,6 +1461,7 @@ class Download:
                     crew[s] = [t for t in crew.get(s, []) if t.is_alive()]
                     while len(crew[s]) < min(_room.get(s, WORKERS), self.fixed or 99) and not self._finished_all() and not self.halt.is_set():
                         crew[s].append(self._spawn(s))
+            self.near.step(crew)
             self._drop_stuck()
             self.arrived.wait(0.2)          # notice the end at once
         # A device that hangs must not hold up the end: wait a moment, then take the file away from it.
@@ -1476,6 +1493,7 @@ class Download:
     def _only(self, stay, note, looking):
         """From now on only these other devices work on this download."""
         with self.lock:
+            stay = {*stay, *filter(near.is_near, self.phones)}          # `near` decides about those itself
             self.phones, self.phone_note, self.looking = list(stay), note, looking
             gone = [p for p in self.procs.values() if p.device != "pc" and p.device not in stay]
         for p in gone:
@@ -1833,7 +1851,7 @@ class Download:
                 continue
             link, why = None, None
             try:
-                link = job.entry.remote.link(bad)
+                link = "" if near.is_near(device) else job.entry.remote.link(bad)
                 if not _fits(device, link, job.entry.remote):
                     with self.lock:
                         self.unfit.add((device, job.entry))
@@ -1854,6 +1872,11 @@ class Download:
                 bad = link if not job.got else None
                 if job.got:                 # it worked for a while, so just connect again
                     self._rest_a_moment(0.5)
+                    continue
+                if near.is_near(device):
+                    bad = None
+                    self.near.failed(device, job.entry, why)
+                    self._rest_a_moment(1)
                     continue
                 if device == "pc":
                     why = net.explain(why, link or job.entry.remote.page_url, self.halt.is_set)
@@ -1944,6 +1967,8 @@ class Download:
                     with self.lock:
                         if job.n in entry.done or f.closed:
                             return None     # another device was faster
+                        if near.is_near(device):        # noted before it is written: it may reach beyond the pieces that count
+                            entry.near.add(f.tell(), f.tell() + len(data))
                     if f.write(data) != len(data):
                         raise OSError(errno.ENOSPC, "short write")
                     if not job.got:
@@ -2050,6 +2075,8 @@ class Download:
         self._save_all()                    # hashing takes a while, and a pause during it must not lose pieces
         own = self.checksum if len(self.entries) == 1 else ""         # what the user pasted, see checksum.py
         for e in self.entries:
+            if e.good:
+                continue
             path = e.target if e.finished else e.part
             if e.asking:
                 e.asking.join(3)            # it had the whole download to answer
@@ -2065,11 +2092,21 @@ class Download:
                 if h and h.hexdigest() != official:
                     if e.finished:
                         raise UserError("existing_differs", name=e.remote.path)
+                    if self.near.undo(e):
+                        self.anew, self.hashed = True, None
+                        continue
                     _remove(e.state)
                     raise UserError("bad_checksum", name=e.remote.path)
                 self.checked += bool(h)
                 if mine:
                     self.match = mine.hexdigest() == value      # a mismatch may be a typing error: the file is kept
+            if e.near and not (sha256 or e.remote.git_sha1) and not (self.match if own else self.near.agrees(e)):
+                if self.halt.is_set():
+                    return
+                self.near.undo(e)           # is it the value, or what another computer had? The site's own file will tell
+                self.anew, self.match, self.hashed = True, None, None
+                continue
+            e.good = True
             if not e.finished:
                 self._settle(e)
 
@@ -2305,21 +2342,24 @@ def _sparse(path, on):
 
 def peep(path, at, count):
     """Read a part of a file that others write, rename or delete at the same time, without being in their way."""
+    with quietly(path) as f:
+        f.seek(at)
+        return f.read(count)
+
+
+def quietly(path, others=7):
+    """Open a file for reading that others may read (1), write (2), rename and delete (4) meanwhile. Only Windows can forbid it."""
     if len(path) >= 240 and WINDOWS and not path.startswith("\\\\"):
         path = "\\\\?\\" + os.path.abspath(path)
     if not WINDOWS:
-        with open(path, "rb", buffering=0) as f:
-            f.seek(at)
-            return f.read(count)
+        return open(path, "rb", buffering=0)
     import msvcrt
     create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
     create.restype, create.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
-    handle = create(path, 0x80000000, 7, None, 3, 0x80, None)       # others may write, rename and delete it
+    handle = create(path, 0x80000000, others, None, 3, 0x80, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
-    with os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb", buffering=0) as f:
-        f.seek(at)
-        return f.read(count)
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb", buffering=0)
 
 
 def _kill(p):
@@ -2414,12 +2454,13 @@ class Meter:
 
     def update(self, snap):
         now = time.time()
-        self.samples.append((now, snap["bytes"], snap["done"]))
+        bytes = near.shown(snap["bytes"])
+        self.samples.append((now, bytes, snap["done"]))
         while len(self.samples) > 2 and now - self.samples[0][0] > self.window:
             self.samples.popleft()
         t0, b0, d0 = self.samples[0]
         dt = max(now - t0, 0.5)
-        self.devices = {k: (v - b0.get(k, 0)) / dt for k, v in snap["bytes"].items()}
+        self.devices = {k: (v - b0.get(k, 0)) / dt for k, v in bytes.items()}
         pc = self.devices.get("pc", 0)
         phone = sum(v for k, v in self.devices.items() if k != "pc")
         rate = (snap["done"] - d0) / dt

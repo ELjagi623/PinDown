@@ -96,6 +96,8 @@ function drawSpeed() {
     if (now.empty * 1000 > Date.now()) status = t("allowance_used", { t: when(now.empty) });
     if (running && settings.limit !== "0") status = t("limited", { v: settings.limit });
     if (own && others && ["no_gain", "no_ranges", "needs_login", "torrent_alone", "ftp_alone"].includes(now.note)) status = t(now.note);
+    const holder = Object.values(live).flatMap((l) => l.near || [])[0];         // a paired computer has the file
+    if (holder && !status) status = t("near_from", { name: holder });
     lines = now.devices.map((d) => [d.id, d.color, called(d), d.state === "helping" ? rate(d.speed) : t(d.state === "ready" ? "phone_ready" : "standby")]);
     const away = now.absent || [];                      // added, but not here: the user should not have to wonder
     lines.push(...away.slice(0, Math.max(1, 5 - lines.length)).map((d) => [d.id, -1, called(d), t(d.note)]));

@@ -103,7 +103,7 @@ def _load():
     s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "receive": "on", "phone_see": "on",
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "near": "on", "receive": "on", "phone_see": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
          "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
          "steam": "off", "steam_refused": "", "source": "off", **extra.NEW}
@@ -180,6 +180,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             self._ways["air"].on_link(self._from_phone)
         if "lan" in self._ways:
             self._ways["lan"].share = self._settings["share"] == "on"
+            if hasattr(self._ways["lan"], "more"):
+                self._list.shelf.serve(self._ways["lan"], lambda: self._settings["near"] == "on")
             self._ways["lan"].start()
         self._begin_sending()
         if hasattr(self._ways.get("air"), "boards"):
