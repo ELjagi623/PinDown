@@ -1,7 +1,7 @@
 """Checks the way over the iPhone's cable against a made-up iPhone.
 
-The fake speaks usbmux, lockdown (with TLS), pcapd and the web inspector. Its "Safari" is a private, invisible Chrome or
-Edge: the script really runs, the page really fetches from a small local server. What only a real iPhone can show
+The fake speaks usbmux, lockdown (with TLS), pcapd and the web inspector. Its "Safari" is a private, invisible
+Chromium: the script really runs, the page really fetches from a small local server. What only a real iPhone can show
 is speed, Safari's own rules, and what Apple changed lately.
 Run: python tests/test_ios.py
 """
@@ -17,7 +17,6 @@ import shutil
 import socket
 import ssl
 import struct
-import subprocess
 import socketserver
 import sys
 import tempfile
@@ -28,7 +27,8 @@ import unittest.mock
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
+import browser  # noqa: E402
 from app import core, ios  # noqa: E402
 
 DATA = random.Random(5).randbytes(6 * 1024 * 1024 + 77)
@@ -93,20 +93,10 @@ class Browser:
     """A private headless browser, spoken to over its debugging WebSocket."""
 
     def __init__(self, url):
-        found = [p for p in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                             shutil.which("google-chrome"), shutil.which("chromium")) if p and os.path.exists(p)]
-        if not found:
-            raise unittest.SkipTest("no Chrome or Edge")
-        self.home = tempfile.mkdtemp(prefix="pindown-ios-")
-        self.process = subprocess.Popen([found[0], "--headless=new", "--mute-audio", "--no-first-run", "--disable-extensions",
-                                         "--disable-gpu", f"--user-data-dir={self.home}", "--remote-debugging-port=0", url],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        port, pages = None, []
+        self.program = browser.Browser(url)
+        port, pages = self.program.port, []
         for _ in range(150):
             try:
-                with open(os.path.join(self.home, "DevToolsActivePort")) as f:
-                    port = int(f.readline())
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=2) as r:
                     pages = [p for p in json.load(r) if p["type"] == "page" and p["title"] == "x"]     # loaded
                 if pages:
@@ -149,13 +139,7 @@ class Browser:
 
     def close(self):
         self.sock.close()
-        self.process.kill()
-        self.process.wait()
-        for _ in range(30):
-            shutil.rmtree(self.home, ignore_errors=True)
-            if not os.path.exists(self.home):
-                break
-            time.sleep(0.1)
+        self.program.close()
 
 
 class Phone:

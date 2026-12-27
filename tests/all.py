@@ -11,6 +11,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AT_ONCE = max(2, min(5, (os.cpu_count() or 4) // 3))
+WHOLE = {"test_ios"}              # they share one browser, see browser.py: the whole file in one process, one start instead of many
 
 
 def names(file):
@@ -38,15 +39,15 @@ def run(test):
     file, name = test
     began = time.time()
     try:
-        p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), name], stdout=subprocess.PIPE,
+        p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.join(HERE, file + ".py"), *name.split()], stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", start_new_session=True)
-        words = p.communicate(timeout=150)[0]
+        words = p.communicate(timeout=150 if name else 400)[0]
         print(f"{'ok ' if not p.returncode else 'BAD'} {time.time() - began:5.0f} s  {file} {name}", flush=True)
         return test, p.returncode == 0, words, time.time() - began
     except subprocess.TimeoutExpired:
         end(p)
         print(f"BAD no end  {file} {name}", flush=True)
-        return test, False, "no end after 150 seconds", time.time() - began
+        return test, False, "no end", time.time() - began
 
 
 def main():
@@ -54,7 +55,8 @@ def main():
     files = [os.path.splitext(os.path.basename(f))[0] for f in sys.argv[1:] or sorted(glob.glob(os.path.join(HERE, "test_*.py")))]
     began, bad, shaky = time.time(), [], []
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        tests = [(f, n) for f, all in zip(files, pool.map(names, files)) for n in all]
+        found = list(zip(files, pool.map(names, files)))
+        tests = [(f, n) for f, all in found for n in ([""] if f in WHOLE else all)]
         results = list(pool.map(run, tests))
     for test, good, words, _ in results:
         if not good:
@@ -64,7 +66,7 @@ def main():
         print(f"FAILED {file} {name}\n{words[-3000:]}\n")
     for (file, name), words in shaky:
         print(f"passed only when it ran alone: {file} {name}\n    " + "\n    ".join(words.strip().splitlines()[-14:]))
-    print(f"{len(tests)} tests, {len(bad)} failed, {len(shaky)} repeated, {time.time() - began:.0f} s")
+    print(f"{sum(len(all) for _, all in found)} tests, {len(bad)} failed, {len(shaky)} repeated, {time.time() - began:.0f} s")
     return bool(bad)
 
 
