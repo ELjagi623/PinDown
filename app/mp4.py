@@ -946,6 +946,7 @@ class Writer:
         self.duration, self.main, self.sure = duration, main or {}, set() if sure is None else sure
         self.tracks, self.base, self.room, self.at = {}, 0.0, None, 0
         self.sources = []
+        self.marks, self.now = [], 0.0                  # see join(); where in the list the samples stand that come now
         self.seen = {}                                  # setups and how many seconds there are of each
 
     # ---- times
@@ -1000,8 +1001,11 @@ class Writer:
     def _pictures(self, track, config, samples):
         same = config.scale == track.scale
         for time, offset, length, key, size, data, place in samples:
+            old = None if track.fresh else track.shift
             when = self._place(track, config, time)
             offset = offset if same else round(offset * track.scale / config.scale)
+            if track.shift != old:
+                self.marks.append((self.now, *(t / track.scale for t in (when + offset - track.shift, track.shift, when + offset))))
             if track.fresh:
                 if track.first is None and when + offset > 0:
                     when = -offset                      # there is sound before the first picture
@@ -1203,21 +1207,22 @@ class Writer:
         return box(b"moov", head, *traks)
 
 
-def join(path, periods, step=lambda seconds: None, mixed=False):
+def join(path, periods, step=lambda seconds: None, mixed=False, marks=None):
     """Write the mp4. `periods` is a list of parts of the video, each with its own clock; a period is a list of tracks
     (kinds, segments); a segment has .duration, .init() -> bytes or None and .open() -> Source, or None if it is missing,
     and may have .shift, seconds to take off its times. `mixed`: the setup may change inside a period.
-    Calls step(seconds done) after every segment. Returns {"video": Config, "audio": Config}."""
+    Calls step(seconds done) after every segment. `marks`: a list that gets the places where the clock of the pictures begins or jumps,
+    see subs.py. Returns {"video": Config, "audio": Config}."""
     main, sure = {}, set()
     for _ in range(5):
         try:
-            return _join(path, periods, step, mixed, main, sure)
+            return _join(path, periods, step, mixed, main, sure, [] if marks is None else marks)
         except _Again as e:
             main[e.config.kind] = e.config
     raise Unsupported("mixed")
 
 
-def _join(path, periods, step, mixed, main, sure):
+def _join(path, periods, step, mixed, main, sure, marks):
     lengths = [max((sum(s.duration for s in segments) for _, segments in p), default=0) for p in periods]
     total, elapsed = sum(lengths), 0.0
     # Several setups in one file: then every key picture carries its own.
@@ -1225,12 +1230,14 @@ def _join(path, periods, step, mixed, main, sure):
              if getattr(s, "map", None)}
     keep = mixed or len(periods) > 1 or len(inits) > 1 or "video" in main
     out = Writer(path, total, main, sure)
+    marks.clear()
+    out.marks = marks
     try:
         for period, length in zip(periods, lengths):
             try:
                 _period(out, period, keep, step, elapsed, length > elapsed)
             except _SkipPeriod:
-                pass
+                marks.append((elapsed, None, 0, elapsed))
             elapsed += length
         out.check_main()
         out.finish()
@@ -1246,13 +1253,13 @@ def _period(out, inputs, keep, step, elapsed, longest):
     held, open_ = [], True                              # until the first segment of every track is there
 
     def give(batches, shift=0.0):
-        waiting = 0
+        waiting, out.now = 0, elapsed + s["time"]
         for config, samples in batches:
             if shift:
                 back = round(shift * config.scale)
                 samples = [(s[0] - back, *s[1:]) for s in samples]
             if open_:
-                held.append((config, samples))
+                held.append((config, samples, out.now))
                 waiting += sum(s[4] for s in samples if isinstance(s[5], bytes))
                 if len(states) == 1 and waiting > 32 << 20:     # one endless segment
                     begin()
@@ -1263,13 +1270,13 @@ def _period(out, inputs, keep, step, elapsed, longest):
     def begin():
         nonlocal open_
         first = {}
-        for config, samples in held:
+        for config, samples, _ in held:
             if config.kind not in first:
                 # B pictures: the first one shown need not be the first in the file.
                 first[config.kind] = min(s[0] + s[1] for s in samples[:20]) / config.scale
         out.next_period(first)
         open_ = False
-        for config, samples in sorted(held, key=lambda h: h[0].kind != "video"):
+        for config, samples, out.now in sorted(held, key=lambda h: h[0].kind != "video"):
             out.add(config, samples, longest)
         held.clear()
 

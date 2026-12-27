@@ -167,7 +167,7 @@ const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [differs(x), size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", scanned(x), x.note];
+  if (x.status === "finished") return [differs(x), size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", x.unsaved ? t(x.unsaved === "partly" ? "subs_partly" : "subs_failed") : "", scanned(x), x.note];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
   if (heldBack(x)) return heldNote(x);
@@ -717,7 +717,7 @@ function inspectAll(links) {
 function drawAll() {
   const all = check.all, box = $("#verdict"), ready = check.state === "ok";
   $("#choices").classList.add("on");
-  for (const id of ["name", "quality", "sound", "category"]) $(`#${id}-line`).hidden = true;
+  for (const id of ["name", "quality", "sound", "subtitles", "category"]) $(`#${id}-line`).hidden = true;
   $("#listed").hidden = true;
   hidePlaces();
   $("#picker").hidden = false;
@@ -780,6 +780,7 @@ function drawCheck() {
   $("#sound-line").hidden = !(s?.languages.length > 1);
   $("#quality").replaceChildren(...(s?.qualities || []).map((q) => new Option(named(q) + (q.size > 0 ? comma() + about(q.size, true) : ""), q.key, false, q.key === s.quality)));
   $("#sound").replaceChildren(...(s?.languages || []).map((l) => { const key = l.key ?? l; return new Option(l.label ?? l, key, false, key === s.language); }));
+  offerSubtitles();
   if (given) { if (given.name && !many) $("#name").value = given.name; folder = given.folder || folder; given = null; }
   $("#new-folder").textContent = folder || check.folder;
   const order = check.files.map((f, i) => [f, i]);
@@ -844,6 +845,7 @@ $("#quality").onchange = () => {
   const name = $("#name"), sound = $("#quality").value === "audio";
   name.value = name.value.replace(/\.(mp4|m4a)$/i, sound ? ".m4a" : ".mp4");
   drawQuality();
+  drawSubtitles();
 };
 const drawQuality = () => put($("#verdict small"), about(check.stream.qualities.find((q) => q.key === $("#quality").value).size, true));
 $("#category").onchange = async () => { if (!folder && !chosenPlace()) $("#new-folder").textContent = await api.folder_for($("#category").value, check.link); };
@@ -873,7 +875,7 @@ $("#take").onclick = async () => {
     if (sum === null) return;                   // the field says why
     const many = check.files.length > 1, picks = pickedFiles(), place = await takePlace();
     added(await api.add(value, picks, many ? null : $("#name").value.trim(), $("#category").value, place ? null : folder,
-      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue(), place, sum));
+      ...(check.stream ? [$("#quality").value || null, $("#sound").value || null] : [null, null]), startTime(), startQueue(), place, sum, takeSubtitles()));
   }
   closeSheet($("#new"));
 };

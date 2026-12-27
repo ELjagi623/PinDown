@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from collections import deque
 
-from . import core, mp4, net
+from . import core, mp4, net, subs
 from .core import UserError
 
 WORKERS, WORKERS_MAX = 8, 32      # connections of the computer: at first, and when more of them are faster
@@ -377,6 +377,7 @@ class _Choice:
         self.only_sound = bool(self.audio and not self.video and not height)
         self.others = []                                # the same at another address
         self.alone, self.group = False, None            # the sound of a video, which has pictures as well
+        self.texts = None                               # its group of subtitles
 
     @property
     def lines(self):
@@ -431,13 +432,15 @@ class _Hls:
     def __init__(self, web, url, text):
         self.web, self.url, self.text, self.names = web, url, text, {}
         self.sounds, self.languages, self.direct = {}, [], None
-        choices, waiting = [], None
+        choices, waiting, texts = [], None, []
         lines = self._lines(url, text)
         for line in lines:
             if line.startswith("#EXT-X-MEDIA:"):
                 a = _attributes(line[13:])
                 if a.get("TYPE") == "AUDIO":
                     self.sounds.setdefault(a.get("GROUP-ID", ""), []).append(a)
+                elif a.get("TYPE") == "SUBTITLES" and a.get("URI"):
+                    texts.append(a)
             elif line.startswith("#EXT-X-STREAM-INF:"):
                 waiting = _attributes(line[18:])
             elif waiting is not None and not line.startswith("#"):
@@ -457,12 +460,13 @@ class _Hls:
         self.choices = _sort(choices)
         if not self.languages or len(self.languages) == 1:
             self.languages = []
+        self.subtitles = subs.offers((a.get("LANGUAGE"), a.get("NAME"), a.get("FORCED") == "YES", a) for a in texts)
 
     def _choice(self, a, url):
         size = re.match(r"(\d+)x(\d+)", a.get("RESOLUTION", ""))
         c = _Choice(*(map(int, size.groups()) if size else (0, 0)), _number(a.get("FRAME-RATE")),
                     _number(a.get("AVERAGE-BANDWIDTH")) or _number(a.get("BANDWIDTH")), a.get("CODECS", ""), None)
-        c.url, c.group = url, a.get("AUDIO")
+        c.url, c.group, c.texts = url, a.get("AUDIO"), a.get("SUBTITLES")
         return c
 
     def _lines(self, url, text):
@@ -527,15 +531,24 @@ class _Hls:
         flat = lambda periods: [s for p in periods for s in p]
         return _Plan([[(("video",), flat(pictures)), (("audio",), flat(sounds))]], mixed=True)
 
-    def _fetch(self, url):
+    def text_plan(self, key, choice):
+        """([segments of every period], False) of the subtitles with this key, see subs.py."""
+        places = next((o["at"] for o in self.subtitles if o["key"] == key), None)
+        if not places:
+            raise UserError("stream_unsupported")
+        a = next((a for a in places if a.get("GROUP-ID") == choice.texts), places[0])
+        return self._fetch(urllib.parse.urljoin(self.url, a["URI"]), True), False
+
+    def _fetch(self, url, text=False):
         url, data = self.web.read(url)
         if not _is_list(data):
             raise UserError("not_found")
-        return self._media(url, data.decode("utf-8", "replace"))
+        return self._media(url, data.decode("utf-8", "replace"), text)
 
-    def _media(self, url, text):
-        """The segments of one list, cut where a new clock begins."""
-        self.live = not re.search(r"^#EXT-X-ENDLIST", text, re.M) and not re.search(r"^#EXT-X-PLAYLIST-TYPE:\s*VOD", text, re.M)
+    def _media(self, url, text, aside=False):
+        """The segments of one list, cut where a new clock begins. `aside`: it does not tell whether this is a broadcast."""
+        if not aside:
+            self.live = not re.search(r"^#EXT-X-ENDLIST", text, re.M) and not re.search(r"^#EXT-X-PLAYLIST-TYPE:\s*VOD", text, re.M)
         full = lambda u: urllib.parse.urljoin(url, u)
         periods, now, number = [], [], 0
         keys, map_, maps, duration, span, ends, gap = {}, None, {}, None, None, {}, False
@@ -632,7 +645,7 @@ class _Dash:
         if root.get("type") == "dynamic":
             raise UserError("live_stream")
         whole, base, start = _seconds(root.get("mediaPresentationDuration")), self._base(root, self.url), 0.0
-        self.periods = []                               # [(video sets, audio sets), ...]; a set entry is a dict
+        texts, self.periods = [], []                    # [(video sets, audio sets), ...]; a set entry is a dict
         found = _children(root, "Period")
         for i, p in enumerate(found):
             begin = _seconds(p.get("start"))
@@ -643,12 +656,14 @@ class _Dash:
                 length = after - begin if after is not None else 0.0
             start = begin + length
             self.periods.append(self._period(p, self._base(p, base), length))
+            texts.append(self._texts(p, self._base(p, base), length))
         locked = any(r["locked"] for period in self.periods for kind in period.values() for r in kind)
         for period in self.periods:
             for kind, found in period.items():
                 period[kind] = [r for r in found if not r["locked"]]
                 if found and not period[kind]:
                     raise UserError("protected")
+        texts = [t for t, p in zip(texts, self.periods) if p["video"] or p["audio"]]
         self.periods = [p for p in self.periods if p["video"] or p["audio"]]
         if not self.periods:
             raise UserError("protected" if locked else "stream_unsupported")
@@ -664,6 +679,26 @@ class _Dash:
         self.choices = _sort(choices)
         names = list(dict.fromkeys(r["language"] for r in main["audio"] if r["language"]))
         self.languages = names if len(names) > 1 else []
+        self.subtitles = subs.offers((*facts, (i, r)) for i, t in enumerate(texts) for facts, r in t)
+
+    def _texts(self, p, base, length):
+        """[((language, name, forced), entry)] of the subtitles of a period."""
+        out = []
+        for s in _children(p, "AdaptationSet"):
+            for r in _children(s, "Representation"):
+                facts = subs.of_dash(s, r, any(_child(e, "ContentProtection") is not None for e in (p, s, r)))
+                if facts:                               # one of each set is enough
+                    out.append((facts, {"nodes": (p, s, r), "base": self._base(r, self._base(s, base)), "length": length,
+                                        "bandwidth": _number(r.get("bandwidth"))}))
+                    break
+        return out
+
+    def text_plan(self, key, choice):
+        """([segments of every period], True) of the subtitles with this key, see subs.py."""
+        places = dict(next((o["at"] for o in self.subtitles if o["key"] == key), ()))
+        if not places:
+            raise UserError("stream_unsupported")
+        return [self._segments(places[i]) if i in places else [] for i in range(len(self.periods))], True
 
     @staticmethod
     def _base(e, base):
@@ -786,7 +821,7 @@ class _Dash:
 
 class _Pair:
     """Picture and sound in two whole files."""
-    live, languages = False, ()
+    live, languages, subtitles = False, (), ()
 
     def __init__(self, web, url, sound, length):
         self.web, self.url, self.addresses, self.length = web, url, (url, sound), length
@@ -815,6 +850,7 @@ class RemoteStream:
         self.page_url, self.path, self.web, self.source, self.visitor = page_url, path, web, source, visitor
         self.chosen, self.choice, self.language, self.plan, self.duration = False, None, None, None, 0.0
         self.identity, self.exact, self.rate = page_url, 0, 0.0
+        self.subtitle = None                            # the key of the subtitles to save besides, "*": all
 
     @property
     def live(self):
@@ -835,6 +871,12 @@ class RemoteStream:
         return list(self.source.languages)
 
     @property
+    def subtitles(self):
+        """[{"key", "label", "forced"}], see subs.py. None of a broadcast."""
+        there = [] if self.live or all(c.only_sound for c in self.source.choices) else self.source.subtitles
+        return [{k: o[k] for k in ("key", "label", "forced")} for o in there]
+
+    @property
     def size(self):
         """An estimate; the lists only give the average data rate, if at all."""
         return self._size(self.choice)
@@ -846,8 +888,10 @@ class RemoteStream:
             return self.exact
         return int((choice.bandwidth or self.rate) * self.duration / 8)
 
-    def choose(self, quality=None, language=None):
-        """Take another quality or language. Asks the site, so not from the window's thread."""
+    def choose(self, quality=None, language=None, subtitle=None):
+        """Take another quality or language, or subtitles ("": none). Asks the site, so not from the window's thread."""
+        if subtitle is not None:
+            self.subtitle = subtitle or None
         choice = next((c for c in self.source.choices if c.label == quality), None) or self.choice
         language = language or self.language
         if self.web.closed:                             # a download has used it and is over
@@ -883,10 +927,16 @@ class RemoteStream:
                 size, time_ = size + length, time_ + s.duration
         return size * 8 / time_ if time_ else 0.0
 
-    def link_for(self, quality=None, language=None):
+    def link_for(self, quality=None, language=None, subtitle=None):
         """This link with the choice noted at its end, for remembering it. look_up() understands it."""
-        facts = {k: v for k, v in (("quality", quality), ("language", language)) if v}
+        facts = {k: v for k, v in (("quality", quality), ("language", language), ("subtitles", subtitle)) if v}
         return self.page_url + ("#" + urllib.parse.urlencode(facts) if facts else "")
+
+
+def facts_of(link):
+    """(address, {"quality", "language", "subtitles"}) of a link that link_for() has made."""
+    page, _, facts = link.partition("#")
+    return page, dict(urllib.parse.parse_qsl(facts)) if re.match(r"(quality|language|subtitles)=", facts) else {}
 
 
 _DULL = re.compile(r"^(index|master|playlist|main|manifest|stream|video|chunklist.*|prog_index|media|hls|dash|vod|play|\d{1,3}|.{0,2})$", re.I)
@@ -920,8 +970,7 @@ def look_up(url, visitor=None, name=None):
             raise UserError("no_connection")
         finally:
             web.rest()
-    page, _, facts = url.partition("#")
-    facts = dict(urllib.parse.parse_qsl(facts)) if re.match(r"(quality|language)=", facts) else {}
+    page, facts = facts_of(url)
     web = _Web(visitor)
     try:
         final, data = web.read(page)
@@ -945,7 +994,7 @@ def look_up(url, visitor=None, name=None):
                     break
         if not remote.plan:
             raise problem
-        remote.chosen = bool(wanted)
+        remote.chosen, remote.subtitle = bool(wanted), facts.get("subtitles")
         only_sound = remote.choice.only_sound
         remote.path = _name(final if _DULL.match(page.rpartition("/")[2]) else page, name) + (".m4a" if only_sound else ".mp4")
         return "", [remote]
@@ -1015,6 +1064,8 @@ class StreamDownload:
         self.advisor = core.Advisor()
         self.cap = core.Limiter(core.limit)        # what this download alone may take per second
         self.plan, self.ready, self.pieces, self.maps = None, False, [], []       # pieces: the segments of each track
+        self.again, self.beside = {}, None              # subtitles: what is there from before (see subs.redo), and those that come
+        self.marks, self.paths, self.unsaved = [], None, ""        # for them: the clocks of the video; all files at the end; what is missing
         self.aims, self.hold = [], None                 # what is played, see play.py; keeps the parts when they are still needed
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -1063,7 +1114,11 @@ class StreamDownload:
         try:
             entry = self.entries[0]
             os.makedirs(os.path.dirname(entry.target), exist_ok=True)
-            self._free_name(entry)
+            self.beside = subs.Beside(self, self.again.get("keep"))
+            if self.again.get("video"):                 # it is there, only its subtitles are not
+                entry.target = self.again["video"]
+            else:
+                self._free_name(entry, self.beside.endings)
             self.work = entry.work
             os.makedirs(self.work, exist_ok=True)
             if core.WINDOWS:
@@ -1074,6 +1129,12 @@ class StreamDownload:
                 self.web.close()
             self.remote.web.close()
             self.remote.web = self.remote.source.web = self.web
+            if self.again.get("video"):
+                self.beside.start()
+                self.beside.wait()
+                self.marks = self.again["marks"]
+                self._done(entry)
+                return
             self._prepare()
             if shutil.disk_usage(self.work).free < 2 * self.remote.size - self.base + 200 * 1024 * 1024:
                 raise UserError("disk_full", size=f"{2 * self.remote.size / 1e9:.1f} GB")
@@ -1082,7 +1143,9 @@ class StreamDownload:
             threads = [self._spawn("pc", i) for i in range(self.limit)]
             for work in (self._grow, self._watch):
                 threading.Thread(target=self._safely, args=(work, threads), daemon=True).start()
+            self.beside.start()
             kind = self._join(entry)
+            self.beside.wait()
             self._finish(entry, kind)
         except _Stopped:
             self.stage = "error" if self.error else "paused"
@@ -1114,10 +1177,12 @@ class StreamDownload:
             self._fatal(UserError("unexpected", detail=f"{type(e).__name__}: {e}"))
 
     @staticmethod
-    def _free_name(entry):
+    def _free_name(entry, endings=()):
+        """`endings`: of the files that will lie next to it."""
         stem, ext = os.path.splitext(entry.target)
         k = 0
-        while os.path.exists(entry.target) and not getattr(entry.remote, "replace", False):
+        while any(os.path.exists(p) for p in (entry.target, *(os.path.splitext(entry.target)[0] + e for e in endings))) \
+                and not getattr(entry.remote, "replace", False):
             k += 1
             entry.target = f"{stem} ({k}){ext}"
 
@@ -1230,7 +1295,7 @@ class StreamDownload:
         """Returns "mp4", or "ts" if there is something inside that mp4 files can't hold."""
         while True:
             try:
-                mp4.join(os.path.join(self.work, "video"), self.plan.periods, self._step, self.plan.mixed)
+                mp4.join(os.path.join(self.work, "video"), self.plan.periods, self._step, self.plan.mixed, self.marks)
                 return "mp4"
             except mp4.Damaged as e:                    # fetch it once more, then go on without it
                 s = e.segment
@@ -1284,7 +1349,9 @@ class StreamDownload:
         path = os.path.join(self.work, "video")
         if kind == "ts":                                # MPEG-TS segments may simply follow each other
             entry.target = os.path.splitext(entry.target)[0] + ".ts"
-            self._free_name(entry)
+            self._free_name(entry, self.beside.endings if self.beside else ())
+            if self.beside and self.beside.languages:
+                self.marks = subs.ts_marks(self.plan)
             with open(path, "wb") as out:
                 for _, _, s in self.plan.segments():
                     source = s.open()
@@ -1296,9 +1363,22 @@ class StreamDownload:
                         source.close()
                     self._step(0)
         _move(path, entry.target, 5)
+        self._done(entry)
+
+    def _done(self, entry):
+        """The video is there. Whatever happens to its subtitles, it stays finished."""
+        if self.beside and self.beside.keys:
+            try:
+                files = self.beside.write(entry.target, self.marks, getattr(self.remote, "replace", False))
+                self.unsaved, self.paths = self.beside.unsaved, [entry.target, *(p for _, p in files)]
+                self.titles = {"keys": [k for k, _ in files], "marks": self.marks if len(self.marks) <= subs.MOST_MARKS else None}
+            except Exception:
+                self.unsaved = "failed"
         with self.lock:
             self.done = self.total = max(self.done, self.base)
             entry.finished, self.stage = True, "finished"
+
+    titles = None
 
     # ---- workers
 
@@ -1525,10 +1605,10 @@ class StreamDownload:
 
     # ---- fetching
 
-    def _address(self, s):
+    def _address(self, s, inherit=False):
         """Some sites expect the ticket of the list at every segment too."""
         query = urllib.parse.urlsplit(self.remote.source.url)
-        if self.inherit and query.query and not urllib.parse.urlsplit(s.url).query \
+        if (inherit or self.inherit) and query.query and not urllib.parse.urlsplit(s.url).query \
                 and urllib.parse.urlsplit(s.url).netloc == query.netloc:
             return s.url + "?" + query.query
         return s.url
@@ -1834,7 +1914,7 @@ def _move(old, new, patience=2):
 
 def _clear(work, keep=(), folder=True):
     """Remove what we put into the work folder, and only that."""
-    ours = re.compile(r"(\d+-\d{5}|m\d+)(\.\w+(-\d+)?)*$|\d+-L[0-9a-f]+$|((state|live)\.json(\.new)?|video|lock)$")
+    ours = re.compile(r"(\d+-\d{5}|m\d+|s-[0-9a-f]{12}-\d{5}|s-new)(\.\w+(-\d+)?)*$|\d+-L[0-9a-f]+$|((state|live)\.json(\.new)?|video|lock)$")
     for attempt in range(20):
         try:
             for f in list(os.scandir(work)):

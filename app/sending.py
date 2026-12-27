@@ -116,7 +116,7 @@ class Sending:
         t, paths = self._list._task(id), self._paths(id)
         if not paths or len(paths) < len(t["paths"]):
             return {"error": {"key": "file_gone", "values": {}}}
-        if len(paths) == 1:
+        if len(t["names"]) == 1:            # also a video with its subtitles
             return self.send_files(device, paths)
         base = os.path.basename(t["folder"])
         inside = [(p, base + "/" + os.path.relpath(p, t["folder"]).replace(os.sep, "/")) for p in paths]

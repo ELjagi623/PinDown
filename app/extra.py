@@ -11,13 +11,13 @@ import time
 
 import webview
 
-from . import after, book, core, grab, kinds, lists, manager, net, orders, peek, trackers
+from . import after, book, core, gone, grab, kinds, lists, manager, net, orders, peek, trackers
 
 NEW = {"again": "number", "allowance": "0", "connections": "0", "server_time": "off", "sound": "off", "scan": "off", "scan_program": "",
        "scan_arguments": "[File]", "proxy_without": "", "browser_dialog": "off", "browser_leave": "",
-       "trackers": "on", "trackers_update": "on", "trackers_own": "", "model_place": ""}       # settings since 1.5
+       "trackers": "on", "trackers_update": "on", "trackers_own": "", "model_place": "", "subtitles": ""}       # settings since 1.5
 GOOD = {"again": r"number|replace", "allowance": r"0|[1-9]\d{0,6}/[1-9]\d{0,2}", "connections": r"0|[1-9]|[12]\d|3[0-2]", "server_time": r"on|off",
-        "scan": r"off|defender|own", "browser_dialog": r"on|off", "trackers": r"on|off", "trackers_update": r"on|off", "model_place": r"|lmstudio|hf", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
+        "scan": r"off|defender|own", "browser_dialog": r"on|off", "trackers": r"on|off", "trackers_update": r"on|off", "model_place": r"|lmstudio|hf", "subtitles": r"|\*|[\w.-]{1,50}", "limit": r"0|\d{1,4}(\.\d{1,2})?"}
 AT_ONCE = 200                   # files of a walk that are looked up in one go
 
 
@@ -252,8 +252,8 @@ class Extra:
         return {} if paths and _copy_files(paths) else {"error": {"key": "file_gone" if not paths else "file_error", "values": {"detail": ""}}}
 
     def open_with(self, id):
-        paths = self._paths(id)
-        if not paths:
+        paths, t = self._paths(id), self._list._task(id)
+        if not paths or gone.headless(t):
             return {"error": {"key": "file_gone", "values": {}}}
         subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", paths[0]])
 

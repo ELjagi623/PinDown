@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, checksum, core, ftp, gone, kinds, net, places, play, queues, stats
+from . import after, checksum, core, ftp, gone, kinds, net, places, play, queues, stats, subs
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -38,8 +38,10 @@ def later(task):
 
 # What a download has besides: its queue; whether it begins without that being started; how often it was tried there; whether it takes
 # the place of a file of the same name; what the site had last; whether it is only a look for something newer; the user's words
-# about it; what the virus scanner said ("scanning", "clean", "threat", "failed"); the place of another program it goes to, see places.py.
-_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False, "place": None, "checksum": "", "check": ""}
+# about it; what the virus scanner said ("scanning", "clean", "threat", "failed"); the place of another program it goes to, see places.py;
+# the subtitles beside a video: {"keys", "marks"} for the paths after the first one, see subs.py; what is missing of them ("partly", "failed").
+_NEW = {"queue": "", "now": False, "tries": 0, "replace": False, "version": None, "look": False, "note": "", "scan": "", "live": False, "place": None, "checksum": "", "check": "",
+        "subs": None, "unsaved": ""}
 
 
 def _set(ids):
@@ -238,12 +240,12 @@ class Manager(gone.Again):
         """How this link is remembered."""
         return self.addresses.get(link) or core.links.hidden(core.links.unwrap(link))
 
-    def choose(self, link, quality=None, language=None):
-        """Take another quality or sound of a video. Asks the site. Returns the link that stands for this choice."""
+    def choose(self, link, quality=None, language=None, subtitle=None):
+        """Take another quality, sound or subtitles of a video. Asks the site. Returns the link that stands for this choice."""
         found, link = self.found[link], self.address(link)
         f = found[1][0]
-        f.choose(quality, language)
-        chosen = f.link_for(quality, language)
+        f.choose(quality, language, subtitle)
+        chosen = f.link_for(quality, language, subtitle)
         with self.lock:
             self.found[chosen] = found
             if link in self.visitors:
@@ -447,7 +449,7 @@ class Manager(gone.Again):
             return
         if t["place"] and t["place"]["kind"] == "hf":       # the library knows them by where they are
             raise core.UserError("place_fixed")
-        if (t["torrent"] or t["place"] or (t.get("redo") or {}).get("paths")) and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
+        if (t["torrent"] or t["place"] or (t.get("redo") or {}).get("paths") or ((t.get("redo") or {}).get("subs") or {}).get("video")) and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
             raise core.UserError("not_movable")
         name = os.path.basename(core.safe_path(name)) if name else None
         before, folder = self._aside(t), os.path.normpath(folder or t["folder"])
@@ -463,12 +465,11 @@ class Manager(gone.Again):
                 if t["status"] == "finished":
                     if not t["paths"] or any(not os.path.exists(after._long(p)) for p in t["paths"]):
                         raise core.UserError("file_gone")
-                    if len(t["paths"]) == 1 and len(t["names"]) == 1:
-                        old = t["paths"][0]
-                        new = os.path.join(folder, name or os.path.basename(old))
-                        new = new if core.same_name(new) == core.same_name(old) else after._free(new, True)
-                        move(old, new)
-                        t["paths"], t["title"], t["renamed"] = [new], os.path.basename(new), os.path.basename(new)
+                    if len(t["names"]) == 1:            # perhaps with subtitles beside it
+                        news = subs.along(t["paths"], os.path.join(folder, name or os.path.basename(t["paths"][0])))
+                        for old, new in zip(list(t["paths"]), news):
+                            move(old, new)
+                        t["paths"], t["title"], t["renamed"] = news, os.path.basename(news[0]), os.path.basename(news[0])
                     else:
                         news = [os.path.join(folder, os.path.relpath(p, t["folder"])) for p in t["paths"]]
                         if any(os.path.exists(after._long(n)) for n in news):
@@ -537,7 +538,14 @@ class Manager(gone.Again):
                     raise core.UserError("link_restarts")       # rather than throw away silently what is there
                 t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
                 t["names"] = [files[0].path]
-            link = self.address(link)
+            found, link = self.found[link], self.address(link)
+            subtitle = subs.wanted(t["link"]) if t["stream"] and hasattr(files[0], "link_for") else None
+            if subtitle and "#" not in link:        # the new address does not say which were wanted
+                with_, visitor = files[0].link_for(subtitle=subtitle), self.visitors.get(link)
+                self.found[with_] = found
+                if visitor:
+                    self.visitors[with_] = visitor
+                link = with_
             visitor = self.visitors.get(link)
             t["link"], t["relinked"], t["signed"] = link, True, bool(visitor and visitor.cookie(link))
             if visitor and visitor.referer:
@@ -861,7 +869,7 @@ class Manager(gone.Again):
                     if q["sync"] != "on" or not t["link"]:
                         continue
                     t["look"] = t["replace"] = True
-                    if len(t["paths"]) == 1 and not t["place"]:     # that file is meant, also when it had to get a number then
+                    if t["paths"] and len(t["names"]) == 1 and not t["place"]:     # that file is meant, also when it had to get a number then
                         t["folder"], t["renamed"] = os.path.split(t["paths"][0])
                 t["status"], t["error"], t["start"], t["now"], t["tries"] = "waiting", None, None, False, 0
             self.on_start(q)
@@ -1020,8 +1028,10 @@ class Manager(gone.Again):
                             now = {**dict(zip(redo["names"], t["paths"])), **redo["paths"]}
                             t["paths"] = [now[n] for n in t["names"] if n in now]
                             t["done"] = t["size"] = redo["size"]
+                        t["check"] = (redo.get("subs") or {}).get("check") or t["check"]
+                        t["subs"], t["unsaved"] = getattr(run.job, "titles", None), getattr(run.job, "unsaved", "")
                         self.totals.count(t)
-                        if len(t["paths"]) == 1:
+                        if len(t["paths"]) == 1 or t["subs"]:
                             t["title"] = os.path.basename(t["paths"][0])
                         if self.settings.get("scan", "off") != "off" and t["paths"]:
                             t["scan"] = "scanning"
@@ -1188,6 +1198,7 @@ class _Running:
             if getattr(f, "stream", False):
                 f.path = t["renamed"] or t["names"][0]
                 self.live = f.live
+                f.subtitle = subs.wanted(t["link"])        # other downloads of this video may have chosen others
                 job = _streams().LiveDownload(files, t["folder"], over=over) if f.live else \
                     _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             elif t["torrent"]:
@@ -1198,6 +1209,8 @@ class _Running:
                 mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or names[0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]
                 files[0].mark = mark
+            if getattr(f, "stream", False):
+                job.again = (t.get("redo") or {}).get("subs") or {}
             for f in files:
                 f.replace = t["replace"]
             if not getattr(f, "stream", False) and not t["torrent"]:
@@ -1217,7 +1230,7 @@ class _Running:
                 if self.halt.is_set():
                     job.stop()
                 job.thread.join()
-                if job.stage == "finished" and not t["place"] and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
+                if job.stage == "finished" and not t["place"] and not getattr(job, "again", None) and (t["torrent"] or len(job.entries) == 1 and t["category"] != "models"):
                     for e in job.entries:       # here, because thousands of files take a while
                         _mark_from_web(e.target)
                         if self.manager.settings.get("server_time") == "on" and getattr(f, "modified", None):

@@ -152,14 +152,14 @@ class Checks:
 
     def checksum_info(self, id):
         t = self._list._task(id)
-        if not t or t["status"] != "finished" or len(t["paths"]) != 1:
+        if not t or t["status"] != "finished" or len(t["names"]) != 1 or not t["paths"]:          # beside a video may be subtitles
             return {"error": {"key": "file_gone", "values": {}}}
         return {"name": os.path.basename(t["paths"][0]), "value": split(t["checksum"])[1], "check": t["check"],
                 "again": bool(t["link"]) and not t["torrent"] and not t["place"]}
 
     def checksum_start(self, id, text):
         t = self._list._task(id)
-        if not t or t["status"] != "finished" or len(t["paths"]) != 1 or not os.path.isfile(t["paths"][0]):
+        if not t or t["status"] != "finished" or len(t["names"]) != 1 or not t["paths"] or not os.path.isfile(t["paths"][0]):
             return {"error": {"key": "file_gone", "values": {}}}
         r = self.checksum_read(text, [os.path.basename(t["paths"][0]), t["names"][0]])
         if "error" in r:
