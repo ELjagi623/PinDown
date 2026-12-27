@@ -41,10 +41,12 @@ SITES = {h: (kind, re.compile(paths)) for h, kind, paths in (
     ("pypi.tuna.tsinghua.edu.cn", "pip", "/(?:simple|packages)/"), ("mirrors.aliyun.com", "pip", "/pypi/(?:simple|packages)/"),
     ("mirrors.ustc.edu.cn", "pip", "/pypi/(?:simple|packages)/"),
     ("download.pytorch.org", "pip", "/whl/"), ("download-r2.pytorch.org", "pip", "/whl/"),
+    ("registry.npmjs.org", "npm", "/"), ("registry.npmmirror.com", "npm", "/"), ("cdn.npmmirror.com", "npm", "/packages/"),
     ("huggingface.co", "hub", _HUB), ("hf-mirror.com", "hub", _HUB))}
 BEYOND = {"hub": (".huggingface.co", ".hf.co", ".hf-mirror.com")}       # where the sources keep their files, besides SITES
 TOKEN = {"huggingface.co"}      # who may see the token that the program sends
-ASKED = re.compile(r"/api/(?:models|datasets|spaces)/[^?]+/paths-info/")        # the only questions with a body
+# The only questions with a body: about some files of a repository, and whether packages have known faults.
+ASKED = re.compile(r"/api/(?:models|datasets|spaces)/[^?]+/paths-info/|/-/npm/v1/security/(?:advisories/bulk|audits)")
 # Of the first answer, when the file itself is somewhere else.
 KEPT = ("X-Repo-Commit", "X-Linked-Size", "X-Linked-ETag", "X-Error-Code", "X-Error-Message")
 # What the program must not get: it belongs to the connection or to the source, would let web pages read the answer, or would lead
@@ -100,6 +102,8 @@ class _File:
     def hand_over(self, conn, answer, way):
         """True if the program got everything. The first part comes with the answer that is there already."""
         first = self._add(answer.length)
+        with self.source.lock:
+            way.due += first.size - FIRST           # what it was thought to be
         threading.Thread(target=self._bring, args=(first, way, conn, answer), name="part", daemon=True).start()
         threading.Thread(target=self._share, name="file", daemon=True).start()
         try:
@@ -369,11 +373,11 @@ class Source(gate.Gate):
             if not size.isdigit() or int(size) > BODY:
                 return self._refuse(near, "411 Length Required", "PinDown: the length of the request is missing or too large.")
             body = inn.read(int(size))
-        ask, way = _Ask(self, method, *found, headers, body), self._mine(FIRST)
+        ask, way = _Ask(self, method, *found, headers, body), None
         self.came, conn, fine, key = time.monotonic(), None, False, object()
         try:
             try:
-                conn, answer, lo, end, total = self._first(ask, way, headers.get("Range"))
+                way, conn, answer, lo, end, total = self._first(ask, headers.get("Range"))
             except (OSError, ValueError, gate.http.client.HTTPException):
                 return self._refuse(near, "502 Bad Gateway", "PinDown: the source cannot be reached.")
             stay = "close" not in (headers.get("Connection") or "").lower()
@@ -405,18 +409,17 @@ class Source(gate.Gate):
                 head["transfer-encoding"] = "chunked"
             self._begin(near, status, reason, head, stay)
             if empty:
-                fine = method == "HEAD" and not answer.will_close
+                fine = (method == "HEAD" or status in (204, 304)) and not answer.will_close
                 return stay
             with self.lock:
                 self.files[key] = {"name": _name(found[1]), "program": _program(headers), "size": length or 0, "sent": 0, "began": time.monotonic(), "got": self.total}
-            if total is not None and answer.length < length:
+            if total is not None:
                 file, taken = _File(self, ask, _Counted(near, self.files[key]), lo, end, total, answer.headers.get("ETag")), (conn, answer, way)
                 conn = way = None                   # they belong to the first part now
                 return file.hand_over(*taken) and stay
             while data := answer.read1(core.limit.room(262144)):
                 self._came(way, ask.there[0], len(data))
                 core.limit.take(len(data), self.halt)
-                self.files[key]["sent"] += len(data)
                 self._say(near, b"%x\r\n%s\r\n" % (len(data), data) if pieces else data)
             if answer.length:
                 return False                        # cut off: the program notices, and asks for the rest
@@ -431,35 +434,49 @@ class Source(gate.Gate):
                 self.files.pop(key, None)
             if way:
                 self._done(way, FIRST)
-            if conn:
-                self._keep(self.ways["pc"], conn, fine)
+                self._keep(way, conn, fine)
 
-    def _first(self, ask, way, span):
-        """(connection, answer, first byte, the one after the last, size of the file) - the last three are None if it is not a file
-        that could be fetched in parts. A file is asked for in such a way that a small one is complete with the first answer."""
-        m = re.fullmatch(r"bytes=(\d+)-(\d*)", span or "bytes=0-")
+    def _first(self, ask, span):
+        """(device, connection, answer, first byte, the one after the last, size of the file) - the last three are None if it is not
+        a file that could be fetched in parts. A file is asked for in such a way that a small one is complete with this answer."""
+        m, path = re.fullmatch(r"bytes=(\d+)-(\d*)", span or "bytes=0-"), ask.asked[2].partition("?")[0]
         lo, last = (int(m[1]), int(m[2]) if m[2] else None) if m else (0, None)
-        page = ask.kind == "pip" and "/simple/" in ask.asked[2] or ask.kind == "pip" and not re.search(r"\.\w+$", ask.asked[2].partition("?")[0])
-        parts = m and ask.method == "GET" and not page and not ask.asked[2].startswith("/api/") and (last is None or last - lo >= FIRST)
-        for attempt in range(3):
+        page = {"pip": "/simple/" in path or not re.search(r"\.\w+$", path), "npm": not path.endswith(".tgz"), "hub": path.startswith("/api/")}[ask.kind]
+        parts = m and ask.method == "GET" and not page and (last is None or last - lo >= FIRST)
+        # Many small files at once are shared too. This computer asks where something has to be found out first.
+        anyone, tries, unwelcome = parts and ask.kind != "hub" and not path.endswith(".metadata"), 0, None
+        while True:
+            way, conn = anyone and self._choose(ask.asked[0], (), FIRST) or self._mine(FIRST), None
             try:
                 conn, answer = ask.go(way, f"bytes={lo}-{lo + FIRST - 1}" if parts else span, "gzip" if page else "identity")
                 if not parts:
-                    return conn, answer, None, None, None
+                    return way, conn, answer, None, None, None
                 found = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", answer.headers.get("Content-Range") or "") if answer.status == 206 else None
                 if found and int(found[1]) == lo and answer.length == int(found[2]) + 1 - lo and "Content-Encoding" not in answer.headers:
                     total = int(found[3])
                     end = total if last is None else min(last + 1, total)
                     if int(found[2]) + 1 == min(lo + FIRST, end):
-                        return conn, answer, lo, end, total
-                if answer.status not in (206, 416):
-                    return conn, answer, None, None, None
-                self._keep(way, conn, False)        # an empty file, or a source that counts in its own way
-                parts = False
-            except (OSError, gate.http.client.HTTPException):
-                if attempt == 2 or self.halt.wait(0.5 * (attempt + 1)):
-                    raise
-        raise OSError("no answer")
+                        if unwelcome:               # so it was not the file
+                            self._fail(unwelcome, ask.asked[0], gate.AWAY, False)
+                        return way, conn, answer, lo, end, total
+                if way.device == "pc" and answer.status not in (206, 416):
+                    return way, conn, answer, None, None, None
+                if way.device != "pc":
+                    unwelcome = way
+                else:
+                    parts = False                   # an empty file, or a source that counts in its own way
+                again = None
+            except (OSError, ValueError, gate.http.client.HTTPException) as e:
+                again = e
+            self._done(way, FIRST)
+            if conn:
+                self._keep(way, conn, False)
+            anyone = False
+            if again:
+                self._fail(way, ask.asked[0], gate.AWAY)
+                tries += way.device == "pc"
+                if tries > 2 or tries and self.halt.wait(0.5 * tries):
+                    raise again
 
     def _page(self, answer, ask):
         """A list of files with addresses that lead here, or None if it is something else."""
