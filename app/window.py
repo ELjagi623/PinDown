@@ -103,7 +103,7 @@ def _load():
     s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
          "ask_browser": "on", "browser_seen": "off", "helpers": "auto", "ball": "on", "ball_place": "", "unpack": "off",
-         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "near": "on", "receive": "on", "phone_see": "on",
+         "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "near": "off", "receive": "on", "phone_see": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
          "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
          "steam": "off", "steam_refused": "", "source": "off", **extra.NEW}

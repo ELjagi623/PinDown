@@ -29,7 +29,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 
 - **Multi-device download**: several computers, Android phones, iPhones and iPads can take part in the same download. They join when a download is expected to take long and stay until it is finished.
 - **Pair once**: paired computers find each other again and help automatically. There is no fixed main device: the computer on which a download is started coordinates it.
-- **Copies from paired computers**: if a paired computer already has the file, PinDown copies it over the local network and verifies that it is the same file, so the limit of the network for each device does not apply. Both computers need version 1.7 or later. Can be turned off in **Settings > Devices**.
+- **Copies from paired computers**: if a paired computer already has the file, PinDown copies it over the local network and verifies that it is the same file, so the limit of the network for each device does not apply. Turn on **Settings > Devices > Offer downloaded files to paired computers** on the computer that has the files (off by default). Both computers need version 1.7 or later.
 - **Runs in the background**: PinDown starts with the computer and waits in the system tray or menu bar.
 - **Cable and Wi-Fi together**: a computer connected in two ways, by network cable and Wi-Fi or with two Wi-Fi adapters, uses both for the same download.
 - **Wi-Fi only**: phones never use mobile data for downloads, and there is no option to allow it.

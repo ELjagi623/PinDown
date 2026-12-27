@@ -648,6 +648,7 @@ class WindowTests(unittest.TestCase):
         api.set("helpers", "nonsense")
         self.assertEqual(api._settings["helpers"], "off")
         self.assertEqual(self.W._load()["helpers"], "off")
+        self.assertEqual(self.W._load()["near"], "off", "files are offered to other computers only when the user wants it")
         p = api.pairing()
         self.assertEqual((p["ways"], p["ios"], [k["own"] for k in p["known"]]), ([], None, [False, False]))
 
