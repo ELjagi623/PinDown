@@ -51,6 +51,13 @@ figure em { position: absolute; z-index: 1; border: 2.5px solid #ff3b30; border-
 #picker-drawn .buttons { display: flex; justify-content: flex-end; gap: 16px; padding: 15px 16px 14px; }
 #picker-drawn .buttons > * { min-width: 78px; height: 26px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 5px; font-weight: 400; line-height: 24px; text-align: center; }
 
+/* the page of the extension in the store, drawn */
+#store-drawn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; border-radius: 14px; background: var(--card); }
+#store-drawn img { width: 56px; height: 56px; }
+#store-drawn span { font-size: 16px; font-weight: 600; }
+#store-drawn b { min-width: 96px; height: 30px; padding: 0 20px; border-radius: 6px; background: var(--blue); color: #fff; font-weight: 600; line-height: 30px; text-align: center; }
+#by-folder { align-self: center; height: auto; margin-top: 10px; padding: 0; font-size: 13px; }
+
 #done { align-items: center; text-align: center; }
 #done .both { position: relative; margin: 64px 0 22px; }
 #done .both img { display: block; width: 96px; height: 96px; }
