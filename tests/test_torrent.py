@@ -267,6 +267,23 @@ class TorrentTests(unittest.TestCase):
             shutil.rmtree(os.path.join(core.HOME, "torrents"))
         self.assertFalse(os.path.exists(os.path.join(core.HOME, "Some_Thing")), "looking must not download")
 
+    def test_a_deleted_file_of_a_finished_torrent_comes_again(self):
+        data = self.make()
+        self.share(data)
+        m = self.manage()
+        link = self.put(data)
+        m.look_up(link)
+        id = m.add(link)["id"]
+        t = self.until(id, "finished")
+        paths, size = list(t["paths"]), t["size"]
+        os.remove(paths[1])
+        self.assertEqual(m.fetch_again(id), id)
+        t = self.until(id, "finished")
+        self.assertEqual((t["paths"], t["size"], len(m.tasks)), (paths, size, 1))
+        for name, path in zip(t["names"], paths):
+            self.same(path, name)
+        self.assertEqual(len(self.got()), len(paths), "no second copy and nothing left over")
+
     def test_one_file_needs_no_folder(self):
         sub, files = core.look_up(self.put(self.make("film.mkv", {"": 100_000})))
         self.assertEqual((sub, [f.path for f in files]), ("", ["film.mkv"]))
