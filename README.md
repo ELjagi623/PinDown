@@ -39,6 +39,8 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Playback during the download**: opens a video or audio file in the player of the computer while it is still downloading. All devices then fetch what the player needs next, also after jumping ahead. Works with ordinary files, files in torrents and streaming videos.
 - **Steam downloads** (Windows, off by default): games that Steam downloads can use all devices as well. See [Steam](#steam).
 - **Send files between devices**: send a finished download, or any file dropped on the window, to a paired Android phone or computer, and share files from Android with the computer. Transfers are encrypted, go directly over the local network or the USB cable, continue after an interruption and never replace an existing file. iPhone and iPad are not supported.
+- **On your phone**: a paired Android phone shows the downloads of the computer. Pause or resume them there, and get notified when they finish. Links are never sent to the phone.
+- **Progress and statistics**: the taskbar icon, or the Dock badge on a Mac, shows the progress. The settings show how much was downloaded and how much time was saved, this month and in total, stored only on this computer.
 - **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
 - **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored.
 - **Speed limit and schedule**: limit the speed of all downloads or of a single one, or set a start time, such as during the night.
@@ -49,7 +51,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Settings for individual sites**: user name and password, number of connections, browser identification and referring page.
 - **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
 - **Data allowance**: downloads pause once a set amount has been reached within a set period.
-- **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Files are checked against their published checksums, as are GitHub release files.
+- **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Models can be saved directly where LM Studio or the Hugging Face library looks for them, ready to use. Files are checked against their published checksums, as are GitHub release files.
 - **FTP and FTPS**: downloads `ftp://` and `ftps://` links in segments where the server allows it, with resume. Only the computer takes part.
 - **Pages of files**: paste a GitHub release page and select its files, or paste the sharing link of a file on Google Drive or Dropbox.
 - **Everyday tools**: clipboard detection, sorting by file type, extraction of ZIP, RAR and 7z archives (split ones too), a floating speed indicator, and sleep or shutdown when all downloads are complete.
@@ -155,7 +157,7 @@ When PinDown is opened for the first time, it offers to connect Microsoft Edge o
 
 Keep Developer mode turned on, otherwise the browser may disable the extension. PinDown keeps the extension in the folder `.pindown/extension` of your user account and updates it there.
 
-The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link. Hold Insert to download it with PinDown regardless of the rules.
+The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual, and the pop-up of the extension can start PinDown. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link. Hold Insert to download it with PinDown regardless of the rules.
 
 The context menu of a page downloads the selected links or all files of the page, or searches the whole site. In **Settings > Browser**, you can have PinDown ask for the name and folder of every download, and list file types that stay with the browser.
 
@@ -172,6 +174,7 @@ python pindown.py LINK -o FOLDER                      # download
 python pindown.py LINK --list                         # list files and sizes
 python pindown.py LINK --include "*Q4_K_M*.gguf"      # download selected files only
 python pindown.py "magnet:?xt=..." -o FOLDER          # magnet links and .torrent files work as well
+python pindown.py LINK --to lmstudio                  # save a model for LM Studio; hf: Hugging Face cache
 ```
 
 Computers that were paired in the PinDown window assist here as well. Run the same command again to resume. The exit code is `0` only when every file is complete.
