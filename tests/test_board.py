@@ -21,6 +21,11 @@ JAVA = os.path.join(os.environ.get("JAVA_HOME", ""), "bin")
 SECRET = "https://example.com/secret/file.zip?key=1"
 
 
+def java(name):
+    """The JDK's program, or None. A Mac without a JDK has a java of its own that opens a window with an offer to install one."""
+    return shutil.which(name, path=JAVA) or (shutil.which(name) if sys.platform != "darwin" else None)
+
+
 def until(what, seconds=8):
     end = time.time() + seconds
     while not what() and time.time() < end:
@@ -85,17 +90,17 @@ class Phone:
 
     @classmethod
     def build(cls):
-        if not shutil.which("javac", path=JAVA) and not shutil.which("javac"):
+        if not java("javac"):
             return False
         cls.classes = tempfile.mkdtemp()
         source = os.path.join(os.path.dirname(HERE), "android", "src", "app", "pindown")
         files = [os.path.join(source, n + ".java") for n in ("Keys", "Link", "Board")] + glob.glob(os.path.join(HERE, "java", "**", "*.java"), recursive=True)
-        subprocess.run([shutil.which("javac", path=JAVA) or "javac", "-nowarn", "-encoding", "UTF-8", "--release", "11", "-d", cls.classes, *files], check=True)
+        subprocess.run([java("javac"), "-nowarn", "-encoding", "UTF-8", "--release", "11", "-d", cls.classes, *files], check=True)
         return True
 
     def __init__(self, code):
         self.said, self.port = [], 0
-        self.p = subprocess.Popen([shutil.which("java", path=JAVA) or "java", "-cp", self.classes, "app.pindown.Talker", code], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen([java("java"), "-cp", self.classes, "app.pindown.Talker", code], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.port = json.loads(self.p.stdout.readline())["port"]
         threading.Thread(target=self._read, daemon=True).start()
