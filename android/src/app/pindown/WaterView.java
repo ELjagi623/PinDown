@@ -57,14 +57,14 @@ final class WaterView extends View {
 
         float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2 * .78f, cx = w / 2, cy = h / 2;
         int a = mix(0xFFA9D3FF, 0xFF6FE58C, green), b = mix(0xFF3D96F5, 0xFF1DB954, green);
-        // Clear glass on white: only its shadow and a fine edge can be seen.
-        paint.setColor(0xFFFFFFFF);
+        // Clear glass: only its shadow and a fine edge can be seen.
+        paint.setColor(Look.GLASS);
         paint.setShadowLayer(r * .15f, 0, r * .07f, mix(0x22204060, 0x3034C759, green));
         c.drawCircle(cx, cy, r, paint);
         paint.clearShadowLayer();
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(r * .012f);
-        paint.setColor(0xFFE5E5EA);
+        paint.setColor(Look.LINE);
         c.drawCircle(cx, cy, r, paint);
         paint.setStyle(Paint.Style.FILL);
         c.save();
@@ -72,7 +72,7 @@ final class WaterView extends View {
         ball.addCircle(cx, cy, r * .93f, Path.Direction.CW);
         c.clipPath(ball);
         float top = cy + r * .93f - 2 * r * .93f * level, height = r * (.03f + .05f * energy);
-        water(c, cx, cy, r, top - r * .03f, height, phase * 1.3f + 2, mix(a, 0xFFFFFFFF, .55f), mix(b, 0xFFFFFFFF, .45f));
+        water(c, cx, cy, r, top - r * .03f, height, phase * 1.3f + 2, mix(a, Look.GLASS, .55f), mix(b, Look.GLASS, .45f));
         water(c, cx, cy, r, top, height, -phase * 1.7f, a, b);
         for (int i = 0; i < 7 && energy > .3f; i++) {               // bubbles
             float f = (phase * (.12f + .03f * i) + i * .37f) % 1, x = cx + r * (float) Math.sin(i * 2.4 + phase * .3) * .6f;
@@ -81,7 +81,7 @@ final class WaterView extends View {
             c.drawCircle(x, y, r * (.018f + .008f * (i % 3)), paint);
         }
         c.restore();
-        paint.setShader(new LinearGradient(0, cy - r, 0, cy, 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        paint.setShader(new LinearGradient(0, cy - r, 0, cy, Look.dark ? 0x22FFFFFF : 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
         c.drawOval(cx - r * .6f, cy - r * .9f, cx + r * .6f, cy - r * .3f, paint);
         paint.setShader(null);
         float seen = Math.min(1, (level - .6f) / .1f);          // only once the water is above them: digits have one colour

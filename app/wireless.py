@@ -385,6 +385,8 @@ class Wireless:
         self.callback, self.taken = None, []
         self.on_files = None                # called with a device that has files for this computer, see moves.py
         self.takes = {}                     # phone id -> can its app receive files? Older ones cannot.
+        self.boards = {}                    # phone id -> how much it wants to know about the downloads, None: an older app; see board.py
+        self.sees = lambda: False           # may phones see the downloads of this computer?
         self.air = None
         self.password_works = True
         self.phones, self.open_ = {}, False             # phone id -> {"name", "code", "apart"}; left a hotspot open?
@@ -524,13 +526,24 @@ class Wireless:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             line = Line(Keys(phone["code"]), sock)
             if self.takes.get(id) is None:
-                self.takes[id] = line.ask({"do": "hello", "name": platform.node(), "radio": self.on}).get("files") is True
+                info = line.ask(self._hello())
+                self.takes[id], self.boards[id] = info.get("files") is True, _look(info)
             if "serial" in there:
                 threading.Thread(target=self._keep_up, args=(line, there["serial"]), daemon=True).start()
             return line
         except BaseException:
             _hang_up(sock)
             raise
+
+    def _hello(self):
+        return {"do": "hello", "name": platform.node(), "radio": self.on, "board": bool(self.sees())}
+
+    def call(self, id):
+        """See whether this phone is where it was last."""
+        with self.lock:
+            phone = self.phones.get(id) or {}
+        if phone.get("address") and not _spot(phone["address"]):
+            self._greet(Keys(phone["code"]), phone["address"])
 
     @staticmethod
     def _rouse(serial):
@@ -991,7 +1004,7 @@ class Wireless:
 
     def _talk(self, keys, line, address):
         """The phone has proven that it knows the code. Who is it, and how is it?"""
-        info = line.ask({"do": "hello", "name": platform.node(), "radio": self.on})
+        info = line.ask(self._hello())
         id = "".join(c for c in str(info["id"]) if c.isalnum())[:16]
         name = _clean(info.get("name"))
         with self.lock:
@@ -1014,7 +1027,7 @@ class Wireless:
                 self.here[id] = {"address": address, "seen": now, "asked": now, "until": now + (14 if self.running else 2.5 * FAR),
                                  "no": str(info.get("no") or "")}
                 self.told.pop(id, None)
-            self.takes[id] = info.get("files") is True
+            self.takes[id], self.boards[id] = info.get("files") is True, _look(info)
             if p != before:
                 self._save()
             old_app = cable if cable and cable["address"] == address and _number(info.get("app")) < update.code() else None
@@ -1054,6 +1067,11 @@ class Wireless:
             self.phones[m.group(1)] = {"name": next((n.strip()[:40] for n in name if n.strip() not in ("", "null")), "Android"), "code": code}
             self.asked_cable.pop(serial, None)
         self._save()
+
+
+def _look(info):
+    n = info.get("board")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
 
 
 def _number(v):

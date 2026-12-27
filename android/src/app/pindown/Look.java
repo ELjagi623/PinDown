@@ -2,19 +2,25 @@ package app.pindown;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.view.Gravity;
 import android.widget.*;
 
-/** Colours, fonts and the few building blocks both screens share. Always light. */
+/** Colours, fonts and the few building blocks both screens share. Dark when the phone is. */
 final class Look {
     final Context c;
-    static final int BG = 0xFFFFFFFF, INK = 0xFF1D1D1F, SOFT = 0xFF6E6E73, FILL = 0xFFF2F2F7, LINE = 0xFFE5E5EA, BLUE = 0xFF0071E3, GREEN = 0xFF34C759;
+    static final int GREEN = 0xFF34C759;
+    static boolean dark;
+    static int BG, INK, SOFT, FILL, LINE, BLUE, GLASS;      // set anew with every screen; Android builds it again when the phone turns dark
     final Typeface text, face, bold;
 
     Look(Context c) {
         this.c = c;
+        dark = (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        BG = dark ? 0xFF1C1C1E : 0xFFFFFFFF; INK = dark ? 0xFFF5F5F7 : 0xFF1D1D1F; SOFT = dark ? 0xFFA1A1A6 : 0xFF6E6E73; FILL = dark ? 0xFF2C2C2E : 0xFFF2F2F7;
+        LINE = dark ? 0xFF3A3A3C : 0xFFE5E5EA; BLUE = dark ? 0xFF0A84FF : 0xFF0071E3; GLASS = dark ? 0xFF2C2C2E : 0xFFFFFFFF;
         text = font(400); face = font(500); bold = font(700);
     }
 

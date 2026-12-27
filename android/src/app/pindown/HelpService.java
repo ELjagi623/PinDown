@@ -29,6 +29,8 @@ public class HelpService extends Service {
     static final int PORT = 47330;
     static final String TAG = "PinDown";
     private static final int LOW = 15;                      // per cent of battery
+    private static final int GONE = 40000;                  // milliseconds without a computer until its bars go away
+    static volatile boolean front;                          // the app is on the screen
     static volatile HelpService self;
     static volatile long passed;                            // bytes handed to the computer since the service started
     static volatile String problem;                         // null or "bluetooth"
@@ -46,16 +48,20 @@ public class HelpService extends Service {
     private volatile long rung, used;                       // when a computer last called, last sent work
     private long since, deaf;                               // calling since; not listening until
     static final Map<String, Long> met = new ConcurrentHashMap<>();         // computer -> when it last spoke to us
-    private final Map<String, SocketAddress> askers = new ConcurrentHashMap<>();    // computer -> where it asks from
+    private static final Map<String, SocketAddress> askers = new ConcurrentHashMap<>();     // computer -> where it asks from
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock fast;
     private WifiManager.MulticastLock hears;
     private long shown, shownAt;
     private String last;
 
-    /** Runs while there is a computer to help or something to send. */
+    /** Is there a computer to help, something to send, or a list of downloads to show? */
+    static boolean needed(Context c) {
+        return Meeting.open || !Store.keys(c).isEmpty() && (front || Store.on(c) || !Store.links(c).isEmpty() || !Files.waiting(null).isEmpty() || Files.moving.get() > 0);
+    }
+
     static void start(Context c) {
-        if (!Meeting.open && (Store.keys(c).isEmpty() || !Store.on(c) && Store.links(c).isEmpty() && Files.waiting(null).isEmpty())) return;
+        if (!needed(c)) return;
         try {
             c.startForegroundService(new Intent(c, HelpService.class));
         } catch (RuntimeException e) {                      // Android may forbid it from the background
@@ -84,9 +90,9 @@ public class HelpService extends Service {
         getSystemService(NotificationManager.class).createNotificationChannel(quiet);
         try {
             // Up to Android 12, Wi-Fi Direct is only open to apps that could also ask for the location.
-            if (Build.VERSION.SDK_INT >= 29) startForeground(1, note(getString(R.string.waiting)), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (Build.VERSION.SDK_INT >= 29) startForeground(1, note(calm()), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                     | (Build.VERSION.SDK_INT < 33 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0));
-            else startForeground(1, note(getString(R.string.waiting)));
+            else startForeground(1, note(calm()));
         } catch (RuntimeException e) {                      // a permission is missing: the app asks for it
             Log.w(TAG, "no foreground: " + e);
             stopSelf();
@@ -104,6 +110,10 @@ public class HelpService extends Service {
         wifi = new Wifi(this);
         direct = new Direct(this);
         post = new Post(this);
+        Shade.clean(this);
+        Board.ear = ear();
+        Board.look = Board.CLOSED;                          // so that `eye` tells the computers
+        eye();
         IntentFilter f = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
         f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
         f.addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION);
@@ -125,6 +135,9 @@ public class HelpService extends Service {
         if (self == this) {
             self = null;
             main.removeCallbacksAndMessages(null);
+            Board.ear = null;
+            Board.hangUp();
+            Shade.clean(this);
             try { unregisterReceiver(events); } catch (RuntimeException e) { /* was not registered */ }
             quiet();
             post.close();
@@ -249,10 +262,10 @@ public class HelpService extends Service {
                     || !Arrays.equals(Arrays.copyOf(Keys.mac(k.key, question), 16), Arrays.copyOfRange(d, 24, 40))) continue;
             String no = Store.on(this) ? refusal() : "off";
             byte[] how = {(byte) Math.max(0, Arrays.asList("", "low", "none", "metered", "off").indexOf(no == null ? "" : no)),
-                    (byte) Math.min(100, Store.links(this, k).size() + Files.waiting(k).size())};
+                    (byte) Math.min(100, Store.links(this, k).size() + Files.waiting(k).size() + (Board.of(Keys.hex(k.id)).longing() ? 1 : 0))};
             byte[] a = Meeting.join(Keys.text("PD:3"), Meeting.join(Arrays.copyOf(Keys.mac(k.key, Keys.text("there"), question, how), 16), how));
             ear.send(new DatagramPacket(a, a.length, from.getSocketAddress()));
-            askers.put(Keys.hex(k.id), from.getSocketAddress());
+            asker(Keys.hex(k.id), from);
             met.put(Keys.hex(k.id), SystemClock.elapsedRealtime());
         }
     }
@@ -274,13 +287,71 @@ public class HelpService extends Service {
             for (Keys k : Store.keys(this)) {
                 SocketAddress there = askers.get(Keys.hex(k.id));
                 if (there == null || nothing(k) || ear == null) continue;
-                byte[] random = new byte[16];
-                new java.security.SecureRandom().nextBytes(random);
-                byte[] a = Meeting.join(Keys.text("PD!3"), Meeting.join(random, Arrays.copyOf(Keys.mac(k.key, Keys.text("knock"), random), 16)));
+                byte[] a = knock(k);
                 try { for (int i = 0; i < 3 && !nothing(k) && Files.moving.get() == 0; i++) { ear.send(new DatagramPacket(a, a.length, there)); SystemClock.sleep(700); } }
                 catch (IOException e) { /* it asks again anyway */ }
             }
         });
+    }
+
+    private static byte[] knock(Keys k) {
+        byte[] random = new byte[16];
+        new java.security.SecureRandom().nextBytes(random);
+        return Meeting.join(Keys.text("PD!3"), Meeting.join(random, Arrays.copyOf(Keys.mac(k.key, Keys.text("knock"), random), 16)));
+    }
+
+    /** Remembered, so that the app can call the computer as soon as it is opened. */
+    private void asker(String computer, DatagramPacket from) {
+        if (from.getSocketAddress().equals(askers.put(computer, from.getSocketAddress()))) return;
+        Store.all(this).edit().putString("asker " + computer, from.getAddress().getHostAddress() + " " + from.getPort()).apply();
+    }
+
+    private SocketAddress asker(String computer) {
+        SocketAddress a = askers.get(computer);
+        String[] s = Store.all(this).getString("asker " + computer, "").split(" ");
+        try { return a != null || s.length != 2 ? a : new InetSocketAddress(InetAddress.getByName(s[0]), Integer.parseInt(s[1])); }
+        catch (IOException | RuntimeException e) { return null; }
+    }
+
+    // ---- the downloads of the computers, see Board
+
+    /** How much does this phone want to know? With the screen off, only what has changed: every message wakes the phone. */
+    void eye() {
+        Board.lang = getString(R.string.lang);
+        for (Keys k : Store.keys(this)) Board.of(Keys.hex(k.id));
+        boolean bars = Shade.progress(this);
+        Board.look(front ? Board.LIST : bars && getSystemService(PowerManager.class).isInteractive() ? Board.NOTE : bars || Shade.ends(this) ? Board.CHANGES : Board.CLOSED);
+    }
+
+    private Board.Ear ear() {
+        return new Board.Ear() {
+            @Override public void changed(Board b, List<Board.End> ends) {
+                if (self != HelpService.this) return;
+                String name = "";
+                List<Keys> known = Store.keys(HelpService.this);
+                for (Keys k : known) if (known.size() > 1 && Keys.hex(k.id).equals(b.computer)) name = k.name;
+                Shade.show(HelpService.this, b, name, ends);
+                if (!b.connected()) main.postDelayed(() -> {
+                    if (b.connected()) return;
+                    for (Board.Job j : b.jobs) if (j.moves()) { Shade.drop(HelpService.this, b.computer); return; }
+                }, GONE);
+            }
+
+            /** Over the network it last asked from. At the cable, the computer looks in every two seconds by itself. */
+            @Override public void knock(Board b) {
+                work(() -> {
+                    for (Keys k : Store.keys(HelpService.this)) {
+                        SocketAddress there = asker(Keys.hex(k.id));
+                        if (!Keys.hex(k.id).equals(b.computer) || there == null) continue;
+                        byte[] a = HelpService.knock(k);
+                        try { for (int i = 0; i < 4 && b.longing(); i++) { if (HelpService.this.ear != null) HelpService.this.ear.send(new DatagramPacket(a, a.length, there)); SystemClock.sleep(1200); } }
+                        catch (IOException e) { /* it asks again anyway */ }
+                    }
+                });
+            }
+
+            @Override public void work(Runnable r) { HelpService.this.work(r); }
+        };
     }
 
     private boolean nothing(Keys k) { return Store.links(this, k).isEmpty() && Files.waiting(k).isEmpty(); }
@@ -301,8 +372,9 @@ public class HelpService extends Service {
             if (a.equals(BluetoothAdapter.ACTION_STATE_CHANGED)) {
                 int now = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, 0);
                 if (now == BluetoothAdapter.STATE_ON || now == BluetoothAdapter.STATE_OFF) { listen(); post.close(); post.update(false); }
-            } else if (a.equals(Intent.ACTION_SCREEN_ON)) { if (scanner == null) listen(); hear(); }
-            else if (a.equals(Intent.ACTION_SCREEN_OFF) || a.equals(Intent.ACTION_POWER_CONNECTED) || a.equals(Intent.ACTION_POWER_DISCONNECTED)) hear();
+            } else if (a.equals(Intent.ACTION_SCREEN_ON)) { if (scanner == null) listen(); hear(); eye(); }
+            else if (a.equals(Intent.ACTION_SCREEN_OFF)) { hear(); eye(); }
+            else if ( a.equals(Intent.ACTION_POWER_CONNECTED) || a.equals(Intent.ACTION_POWER_DISCONNECTED)) hear();
             else if (a.equals(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)) direct.seen();
             else if (a.equals(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)) direct.changed(i);
         }
@@ -334,7 +406,7 @@ public class HelpService extends Service {
                             return;
                         }
                         in.unread(first);
-                        talk(in, s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : wifi.near(s) ? Reach.NETWORK : Reach.FAR, () -> { });
+                        talk(in, s.getOutputStream(), s.getInetAddress().isLoopbackAddress() ? Reach.CABLE : wifi.near(s) ? Reach.NETWORK : Reach.FAR, s, () -> { });
                     } catch (Exception e) { /* the computer simply asks again */
                     } finally {
                         room.release();
@@ -350,18 +422,25 @@ public class HelpService extends Service {
     enum Reach { NETWORK, FAR, CABLE, BLUETOOTH }           // FAR: not in the same local network, as far as this phone can tell
 
     /** Answers one computer until it hangs up. Parts of files are too much for Bluetooth. */
-    void talk(InputStream in, OutputStream out, Reach way, Runnable after) {
+    void talk(InputStream in, OutputStream out, Reach way, Socket line, Runnable after) {
         try {
             Link link = new Link(in, out, Store.keys(this));
             while (true) {
                 JSONObject q = link.request();              // throws when the computer hangs up or cannot prove who it is
                 String what = q.optString("do");
+                if (what.equals("board") && (way == Reach.NETWORK || way == Reach.CABLE)) {     // stays for as long as something is downloaded, without keeping the phone awake
+                    met.put(Keys.hex(link.keys.id), SystemClock.elapsedRealtime());
+                    line.setSoTimeout(150000);
+                    Board.of(Keys.hex(link.keys.id)).hold(link, line, q);
+                    return;
+                }
                 if (way != Reach.CABLE || what.equals("fetch")) {      // on the cable the computer looks in every few seconds; that must not keep the phone awake
                     used = SystemClock.elapsedRealtime();
                     main.post(() -> { wakeUp(); direct.works(); });
                 }
                 if (what.equals("hello") || what.equals("begin")) Store.name(this, link.keys, q.optString("name"));     // elsewhere it is that of a file
                 met.put(Keys.hex(link.keys.id), SystemClock.elapsedRealtime());
+                if (what.equals("hello")) Board.of(Keys.hex(link.keys.id)).told(q);
                 if (q.has("radio") && q.getBoolean("radio") != link.keys.radio) {      // the switch on the computer
                     Store.radio(this, link.keys, q.getBoolean("radio"));
                     main.post(this::listen);
@@ -405,7 +484,7 @@ public class HelpService extends Service {
         String no = Store.on(this) ? refusal() : "off";
         return new JSONObject().put("id", Store.id(this)).put("name", Store.name(this)).put("version", 1).put("app", Update.code(this)).put("sdk", Build.VERSION.SDK_INT)
                 .put("no", no == null ? "" : no).put("links", Store.links(this, k).size())
-                .put("files", true).put("giving", Files.waiting(k).size());
+                .put("files", true).put("board", Board.of(Keys.hex(k.id)).wish()).put("giving", Files.waiting(k).size());
     }
 
     private JSONObject links(Keys k) throws Exception {
@@ -479,11 +558,13 @@ public class HelpService extends Service {
             if (over) { direct.rest(); rest(); speed = 0; getSystemService(NotificationManager.class).cancel(2); }
             shown = passed; shownAt = now;
             if (speed > 0) Store.count(HelpService.this);
-            String s = speed > 20000 ? String.format(Locale.ROOT, "%s  %.1f MB/s", getString(R.string.helping), speed / 1e6) : getString(R.string.waiting);
+            String s = speed > 20000 ? String.format(Locale.ROOT, "%s  %.1f MB/s", getString(R.string.helping), speed / 1e6) : calm();
             if (!s.equals(last)) { last = s; getSystemService(NotificationManager.class).notify(1, note(s)); }
             if (!over) main.postDelayed(this, 1500);
         }
     };
+
+    private String calm() { return getString(Store.on(this) ? R.string.waiting : R.string.off); }
 
     private static long popped = -60000;
 
@@ -499,7 +580,8 @@ public class HelpService extends Service {
         boolean calm = now - popped < 20000;
         if (!calm) { popped = now; m.cancel(2); }
         Notification.Builder b = new Notification.Builder(c, "start").setSmallIcon(R.drawable.note).setColor(Color.rgb(0, 113, 227))
-                .setContentTitle(c.getString(R.string.started)).setContentText(title).setOnlyAlertOnce(calm).setAutoCancel(true).setTimeoutAfter(600000)
+                .setContentTitle(c.getString(R.string.started)).setContentText(title).setOnlyAlertOnce(calm).setAutoCancel(true)
+                .setTimeoutAfter(Shade.progress(c) && Board.told() ? 8000 : 600000)        // then the one with the bar takes its place
                 .setCategory(Notification.CATEGORY_STATUS).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
         if (!computer.isEmpty()) b.setSubText(computer);

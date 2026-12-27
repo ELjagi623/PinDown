@@ -113,7 +113,7 @@ final class Post {
             if (t == null && talks.size() < 4 && data.length > 0) {
                 Talk fresh = t = new Talk();
                 talks.put(d.getAddress(), t);
-                service.work(() -> service.talk(new From(fresh), new To(fresh), HelpService.Reach.BLUETOOTH, () -> fresh.out.add(END)));
+                service.work(() -> service.talk(new From(fresh), new To(fresh), HelpService.Reach.BLUETOOTH, null, () -> fresh.out.add(END)));
             }
             boolean ok = t != null && !part && at == 0 && t.in.size() < 64;
             if (ok) t.in.add(data.clone());

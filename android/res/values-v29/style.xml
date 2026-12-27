@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Always light, also when the phone is dark. -->
+    <!-- Light. The dark ones are in values-night. -->
     <style name="App" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:colorAccent">#0071E3</item>
