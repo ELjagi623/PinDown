@@ -167,10 +167,12 @@ class NearTests(unittest.TestCase):
 
         def over():
             live = mine.state()["live"].get(t["id"])
-            if live and live["near"]:
-                seen.append((live["near"], set(live["devices"]), mine.helpers()[0]))
+            told = mine.helpers()               # nothing until the list has looked at the download for the first time
+            if live and live["near"] and told:
+                seen.append((live["near"], set(live["devices"]), told[0]))
             return t["status"] == "finished"
-        until(over)
+        with self.slowly():
+            until(over)
         self.assertEqual(seen[-1], (["Laptop"], {"pc", "lan:" + b.id}, {"lan:" + b.id}))
         d = t["devices"]["lan:" + b.id]
         self.assertEqual((d["name"], d["kind"], d["bytes"], t["phone"]), ("Laptop", TP.P.KIND, d["near"], d["near"]))
