@@ -242,12 +242,12 @@ class Manager(gone.Again):
 
     def choose(self, link, quality=None, language=None, subtitle=None):
         """Take another quality, sound or subtitles of a video. Asks the site. Returns the link that stands for this choice."""
-        found, link = self.found[link], self.address(link)
-        f = found[1][0]
+        (sub, files), link = self.found[link], self.address(link)
+        f = files[0].twin()
         f.choose(quality, language, subtitle)
         chosen = f.link_for(quality, language, subtitle)
         with self.lock:
-            self.found[chosen] = found
+            self.found[chosen] = sub, [f]
             if link in self.visitors:
                 self.visitors[chosen] = self.visitors[link]
         return chosen

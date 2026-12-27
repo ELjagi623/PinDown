@@ -408,8 +408,10 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual([q["key"] for q in files[0].qualities], ["1080p", "360p", "audio"])
             last = "360p"
             for height, want in ((360, "360p"), (400, "360p"), (800, "1080p"), (0, None)):       # what the extension's button sends
-                self.assertEqual(self.m.choose_height(link, height), link + f"#quality={want}" if want else link)
-                self.assertEqual(files[0].quality, want or "1080p")
+                chosen = self.m.choose_height(link, height)
+                self.assertEqual(chosen, link + f"#quality={want}" if want else link)
+                self.assertEqual(self.m.found[chosen][1][0].quality, want or "1080p")
+            self.assertEqual(files[0].quality, "1080p", "a choice changes nothing for another download of this video")
             chosen = self.m.choose(link, last)
             self.assertIn("quality=", chosen)
             t = self.m.add(chosen)
@@ -420,7 +422,10 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(t["title"], "AC DC_ live.mp4" if name else "watch.mp4")
             self.assertGreater(os.path.getsize(t["paths"][0]), 1000)
         self.m.look_up(S.BASE + "m.m3u8", name="live.ts")
-        t = self.until(self.m.add(self.m.choose_height(S.BASE + "m.m3u8", -1))["id"], "finished")       # only the sound
+        sound, whole = (self.m.add(l)["id"] for l in (self.m.choose_height(S.BASE + "m.m3u8", -1), S.BASE + "m.m3u8"))     # at the same time
+        whole = self.until(whole, "finished")
+        self.assertEqual((whole["category"], whole["missing"], os.path.splitext(whole["title"])[1]), ("video", 0, ".mp4"))
+        t = self.until(sound, "finished")       # only the sound
         self.assertEqual((t["category"], t["missing"], t["title"]), ("music", 0, "live.m4a"))
 
     # ---- archives

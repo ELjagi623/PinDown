@@ -5,6 +5,7 @@ Protected video (DRM) is refused, never opened. Cookies and keys stay in memory.
 """
 import base64
 import binascii
+import copy
 import ctypes
 import errno
 import gzip
@@ -887,6 +888,13 @@ class RemoteStream:
         if choice is self.choice and self.exact:
             return self.exact
         return int((choice.bandwidth or self.rate) * self.duration / 8)
+
+    def twin(self):
+        """The same video, to choose something else of it: a download that has this one keeps its quality and its connections."""
+        new = copy.copy(self)
+        new.source = copy.copy(self.source)
+        new.web = new.source.web = _Web(self.web.visitor)
+        return new
 
     def choose(self, quality=None, language=None, subtitle=None):
         """Take another quality or language, or subtitles ("": none). Asks the site, so not from the window's thread."""
