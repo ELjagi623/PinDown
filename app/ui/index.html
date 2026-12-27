@@ -354,6 +354,16 @@
     <div class="row"><button type="button" class="quiet" data-close data-text="cancel"></button><button data-text="done"></button></div></form>
 </dialog>
 
+<!-- files that were deleted or moved afterwards, see gone.js -->
+<dialog id="gone" tabindex="-1">
+  <h2></h2>
+  <p id="gone-name"></p>
+  <p id="gone-text" role="status"></p>
+  <p id="gone-busy" role="status"><i class="mark" data-state="busy"></i><span></span></p>
+  <div id="gone-also"></div>
+  <div class="row"><button class="quiet" data-close data-text="cancel"></button><button class="quiet" id="gone-second"></button><button id="gone-first"></button></div>
+</dialog>
+
 <dialog id="editor" tabindex="-1" autofocus>
   <div class="head"><h2></h2><button class="text" id="editor-add"></button></div>
   <select id="editor-which"></select>
@@ -428,5 +438,6 @@
 <script src="models.js"></script>
 <script src="walk.js"></script>
 <script src="welcome.js"></script>
+<script src="gone.js"></script>
 </body>
 </html>

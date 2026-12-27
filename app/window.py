@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, core, extra, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
+from . import __version__, after, bridge, core, extra, gone, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -118,7 +118,7 @@ def _load():
     return s
 
 
-class Api(guide.Guide, sending.Sending, extra.Extra):
+class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
@@ -812,9 +812,9 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             if first:
                 self.open_login()
         elif mode == "received":            # never opened from here: it came from elsewhere
-            self.show_file(c["id"])
+            self._open_done(c["id"], "show")
         elif mode == "finished":
-            self.open_file(c["id"]) if first and c["count"] == 1 else self.show_file(c["id"])
+            self._open_done(c["id"], "open" if first and c["count"] == 1 else "show")
         elif mode == "background":
             if not first:
                 self.card_close()
@@ -823,6 +823,14 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         elif mode:
             self._show()
         self.card_close()
+
+    def _open_done(self, id, action):
+        """The buttons of the card for a finished file. If it is gone by now, the main window asks what to do."""
+        if self.gone([id], action):
+            self._show()
+            self._run(f"ifThere({json.dumps([id])}, {json.dumps(action)})")
+        else:
+            (self.open_file if action == "open" else self.show_file)(id)
 
     # ---- called from the main window
 
@@ -1043,12 +1051,12 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         return [p for p in (t["paths"] if t else []) if os.path.exists(after._long(p))]
 
     def open_file(self, id):
-        paths = self._paths(id)
-        if not paths:
+        paths, t = self._paths(id), self._list._task(id)
+        unpacked = t and gone.unpacked(t)           # also when the archive itself was deleted
+        if not paths and not unpacked:
             return {"error": {"key": "file_gone", "values": {}}}
-        unpacked = self._list._task(id).get("unpacked")
         try:
-            _open(unpacked if unpacked and os.path.isdir(unpacked) else paths[0])
+            _open(unpacked or paths[0])
         except OSError:                     # no program for this type: show it instead
             self.show_file(id)
 
@@ -1067,10 +1075,12 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         self._list.player.stop(id)
 
     def show_file(self, id):
-        paths = self._paths(id)
+        paths, t = self._paths(id), self._list._task(id)
         if not paths:
+            if t and gone.unpacked(t):
+                _open(t["unpacked"])
+                return
             return {"error": {"key": "file_gone", "values": {}}}
-        t = self._list._task(id)
         if len(t["names"]) > 1:
             _open(t["folder"])
         elif WINDOWS:

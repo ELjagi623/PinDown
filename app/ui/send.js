@@ -44,7 +44,7 @@ function drawMoves(s) {
 /* With one device, one click does it. */
 function sendItem(x) {
   const one = targets.length === 1 && !(targets[0].note === "send_update") && targets[0];
-  return ["send_device", () => one ? sendNow(one, null, x) : openSend([], x), false, one && t("send_named", { name: one.name.length > 26 ? one.name.slice(0, 24) + "…" : one.name })];
+  return ["send_device", () => ifThere([x.id], "send", () => one ? sendNow(one, null, x) : openSend([], x)), false, one && t("send_named", { name: one.name.length > 26 ? one.name.slice(0, 24) + "…" : one.name })];
 }
 async function sendNow(device, what, task) {
   const r = await (task ? api.send_task(device.id, task.id) : api.send_files(device.id, what.map((f) => f.path)));
