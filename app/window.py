@@ -276,7 +276,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
     def _begin_others(self):
         part = _optional("source")
         if part:
-            self._others = part.Others(lambda: self._settings["source"] == "on" and self._settings["helpers"])
+            self._others = part.Others(lambda: self._settings["source"] == "on" and self._settings["helpers"],
+                                       count=lambda pc, other: self._list.totals.guest(pc, other))
             self._list.guest = self._guest_speeds
             self._others.start()
 

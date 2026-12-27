@@ -606,6 +606,7 @@ class Others(steam.Steam):
                 "count": len(files), "speed": speed, "done": done, "size": size, "left": (size - done) / speed if size and speed > 1e4 else None}
 
     def _shut(self):
+        self._tally()
         gate, self.gate = self.gate, None
         self.began, self.ways, self.speeds, self.counted = 0.0, {}, {}, {}
         self.marks.clear()
