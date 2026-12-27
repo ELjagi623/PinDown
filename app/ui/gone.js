@@ -54,6 +54,7 @@ const asEntries = (items) => items.map((x) => byId(x.id) || x);
 function dropRecords(items) { closeSheet($("#gone")); takeOff(asEntries(items)); }        // with "Undo", like every removal
 
 function askGone(items, action, go) {
+  stopFetch();                  // a check for an earlier question must not write over this one
   const away = items.filter((x) => x.drive), here = items.filter((x) => !x.drive);
   if (!here.length) {             // perhaps nothing was deleted: the drive is just not there
     drawGone({ title: t("gone_away"), name: items.length > 1 ? t("gone_count", { n: items.length }) : items[0].title,

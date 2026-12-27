@@ -643,7 +643,8 @@ class Manager(gone.Again):
             self.alone.pop(id, None)
             self.totals.count(t)
             self.totals.forget(id)
-            files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
+            fetched = (t.get("redo") or {}).get("names") or t["names"]        # only those, if it was fetched again in part
+            files = [core.RemoteFile("", t["renamed"] or n, 0) for n in fetched] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
             unfinished = t["status"] != "finished"
 

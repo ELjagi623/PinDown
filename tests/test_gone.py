@@ -1,8 +1,7 @@
 """Checks finished downloads whose files were deleted or moved: what is said about them, and fetching them again in the same
 entry.  Run: python tests/test_gone.py"""
 import os
-import shutil
-import types
+import time
 import unittest
 from unittest import mock
 
@@ -161,6 +160,13 @@ class GoneTests(M.ManagerTests):
         self.assertTrue(all(os.path.exists(p) for p in paths))
         with open(paths[0], "rb") as f:
             self.assertEqual(f.read(), b"changed by the user")
+        # taken off the list while it runs again: what was there stays
+        os.remove(paths[1])
+        self.settings["at_once"] = "0"          # so that it is taken off before it begins
+        self.m.fetch_again(t["id"])
+        self.m.remove(t["id"])
+        time.sleep(0.5)
+        self.assertEqual([os.path.exists(p) for p in paths], [True, False, True])
         self.assertFalse(os.path.exists(os.path.splitext(paths[0])[0] + " (1).json"))
 
 

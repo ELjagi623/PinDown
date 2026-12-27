@@ -77,7 +77,9 @@ class Again:
             # The browser's sign-in is not saved. The download itself asks the browser for it, or says that it is needed.
             if t["signed"] and t["link"] not in self.visitors and e.key in (*_SIGNED_OUT, "not_found"):
                 return
-            raise net.explain(e, link)
+            why = net.explain(e, link)
+            # Nothing waits here: the sheet says what is the matter and offers to try again.
+            raise core.UserError("no_connection") if why.key == "waiting_network" else why
         except Exception as e:
             raise core.UserError("unexpected", detail=f"{type(e).__name__}: {e}")
 
@@ -111,7 +113,7 @@ class Again:
             self.totals.count(t)
             self.totals.forget(id)                          # what comes now has come once more
             t.update(status="waiting", error=None, ended=None, done=0, pc=0, phone=0, devices={}, took=0, saved=0, missing=0, paths=[],
-                     tries=0, start=None, now=bool(t["queue"]), scan="", look=False, renamed=renamed,
+                     tries=0, start=None, now=bool(t["queue"]), scan="", look=False, live=False, renamed=renamed,      # a broadcast: as it is now
                      replace=self.settings.get("again") == "replace", unpacked=unpacked(t) or None, redo=redo or None)
             self.alone.pop(id, None)
             self.rev += 1
