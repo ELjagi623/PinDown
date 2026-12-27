@@ -167,7 +167,7 @@ const line = (x, ...more) => [...describe(x), ...more].filter(Boolean).map((t, i
 
 function describe(x) {
   const l = live[x.id], total = l?.size || x.size, part = total ? t("of", { a: size(l?.done ?? x.done), b: about(total, x.stream) }) : size(l?.done ?? x.done);
-  if (x.status === "finished") return [differs(x), size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", x.unsaved ? t("subs_" + x.unsaved) : "", scanned(x), x.note];
+  if (x.status === "finished") return [differs(x), size(x.size), when(x.ended), atPlace(x), x.source ? t("from_device", { name: x.source }) : x.unpacked === "" ? t("unpack_failed") : x.missing ? t("parts_missing", { n: x.missing }) : "", x.unsaved ? t(x.unsaved === "partly" ? "subs_partly" : "subs_failed") : "", scanned(x), x.note];
   if (x.status === "error") return [problem(x.error)];
   if (x.status === "paused") return [t("paused"), part];
   if (heldBack(x)) return heldNote(x);
