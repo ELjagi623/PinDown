@@ -254,6 +254,7 @@
   // ---- the button
 
   let off = true, quiet = false;      // switched off everywhere; closed on this site
+  let aside = false;                  // the copy from the store does it instead, see background.js
   let current = null, offered = null, box = null, hideTimer = 0, busy = false;
 
   const make = (tag, className = "", ...inside) => { const e = document.createElement(tag); if (className) e.className = className; e.append(...inside); return e; };
@@ -470,6 +471,7 @@
   let insert = false;
   const held = (e) => { if (e.key === "Insert") insert = e.type === "keydown"; };
   function clicked(e) {
+    if (aside) return;
     if (e.isTrusted && !e.button && insert && alive()) say({ do: "leave", force: true });      // PinDown is to download this one in any case
     if (e.isTrusted && !e.button && e.altKey && alive()) say({ do: "leave" });      // the browser is to download this one
     const link = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
@@ -491,7 +493,7 @@
 
   const apply = async () => {
     const r = await rules(), was = off;
-    off = !r.button; quiet = covers(r.quiet, here);
+    aside = r.aside; off = !r.button || aside; quiet = covers(r.quiet, here);
     if (off || quiet && !busy) hide(true);
     if (was !== off) recount(false, 0);
   };

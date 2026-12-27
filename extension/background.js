@@ -2,6 +2,9 @@
 // the browser simply downloads it as always.
 importScripts("common.js");
 
+// The store adds update_url to the copies it installs.
+const FROM_STORE = "update_url" in chrome.runtime.getManifest();
+
 async function cookiesFor(urls, storeId) {
   const all = new Map();
   for (const url of urls) {
@@ -25,7 +28,48 @@ async function send(url, more, tab) {
   const cookies = await cookiesFor(new Set([url, finalUrl]), await storeOf(tab));
   const answer = await ask("download", { agent: navigator.userAgent, cookies, ...more, url, finalUrl });
   if (answer?.take && cookies.length && !tab?.incognito) await remember([url, finalUrl], finalUrl);
+  if (answer?.take) await chrome.storage.session.remove("waiting");
   return answer;
+}
+
+// ---- asked for while PinDown was closed
+// The pop-up offers it once PinDown runs. Only what was picked by hand: what the browser downloads by itself, it has already.
+
+async function keep(url, more, tab) {
+  if (tab && !tab.incognito && !await findPort()) await chrome.storage.session.set({ waiting: { url, more, tab: tab.id, when: Date.now() } });
+}
+
+async function again() {
+  const { waiting: w } = await chrome.storage.session.get("waiting");
+  return w ? send(w.url, w.more, await chrome.tabs.get(w.tab).catch(() => undefined)) : null;
+}
+
+// ---- two copies
+// The one from Microsoft Edge Add-ons and the one from PinDown's folder may both be installed. Then only the store's works:
+// the other takes no download and shows no menu and no button on videos. PinDown names the store's copy in its answers.
+
+async function aside() {
+  const { store, aside: before } = await chrome.storage.local.get(["store", "aside"]);
+  const now = !!store && store !== chrome.runtime.id && !!await chrome.runtime.sendMessage(store, { do: "here" }).catch(() => false);
+  if (now !== !!before) {
+    await chrome.storage.local.set({ aside: now });
+    await menus(now);
+  }
+  return now;
+}
+
+chrome.runtime.onMessageExternal.addListener((m, sender, reply) => {
+  if (m?.do === "here" && sender.id === FOLDER) reply(true);        // the folder's copy asks the store's
+  else if (m?.do === "look") aside();                               // the store's copy has just arrived
+});
+
+async function menus(none) {
+  await chrome.contextMenus.removeAll();
+  if (none) return;
+  chrome.contextMenus.create({ id: "link", title: chrome.i18n.getMessage("menu"), contexts: ["link", "image", "video", "audio"] });
+  chrome.contextMenus.create({ id: "chosen", title: chrome.i18n.getMessage("menu_chosen"), contexts: ["selection"] });
+  chrome.contextMenus.create({ id: "all", title: chrome.i18n.getMessage("menu_all"), contexts: ["page"] });
+  chrome.contextMenus.create({ id: "grab", title: chrome.i18n.getMessage("menu_grab"), contexts: ["page"] });
 }
 
 // ---- a site wants to see the cookies again
@@ -69,7 +113,7 @@ async function visit() {
 
 async function offer(item) {
   const url = item.finalUrl || item.url;
-  if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId) return false;
+  if (!/^https?:/i.test(url) || item.incognito || item.byExtensionId || await aside()) return false;
   const { leave, force } = await chrome.storage.session.get(["leave", "force"]), wanted = Date.now() - force < 10000;
   if (Date.now() - leave < 10000) {                    // clicked with Alt: this one stays with the browser
     await chrome.storage.session.remove("leave");
@@ -96,12 +140,9 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
-  await chrome.contextMenus.removeAll();
-  chrome.contextMenus.create({ id: "link", title: chrome.i18n.getMessage("menu"), contexts: ["link", "image", "video", "audio"] });
-  chrome.contextMenus.create({ id: "chosen", title: chrome.i18n.getMessage("menu_chosen"), contexts: ["selection"] });
-  chrome.contextMenus.create({ id: "all", title: chrome.i18n.getMessage("menu_all"), contexts: ["page"] });
-  chrome.contextMenus.create({ id: "grab", title: chrome.i18n.getMessage("menu_grab"), contexts: ["page"] });
-  ask("ping", {}, 3);
+  await menus((await chrome.storage.local.get("aside")).aside);
+  ask("ping", {}, 3).then(aside);
+  if (FROM_STORE) chrome.runtime.sendMessage(FOLDER, { do: "look" }).catch(() => {});
   const { skip } = await rules();
   if (skip.length) chrome.storage.local.set({ skip: [...new Set(skip.map(bare))] });
   // Pages that are already open get the button without being loaded again.
@@ -112,15 +153,18 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.runtime.onStartup.addListener(() => { renew(); visit(); });
 
 // PinDown brings a newer extension along when it is updated. The files are in place then and only have to be loaded again.
+// A copy from the store is updated by the store, and by nothing else.
 async function renew() {
+  if (FROM_STORE) return;
   const now = chrome.runtime.getManifest().version, newest = (await ask("ping", {}, 3))?.extension;
+  await aside();
   if (!/^\d+(\.\d+){1,3}$/.test(newest || "") || newest.localeCompare(now, "en", { numeric: true }) <= 0) return;
   const { renewed } = await chrome.storage.local.get("renewed");
   if (renewed === newest) return;                     // tried already: this extension was loaded from another folder
   await chrome.storage.local.set({ renewed: newest });
   chrome.runtime.reload();
 }
-chrome.alarms.create("renew", { delayInMinutes: 1, periodInMinutes: 30 });
+if (!FROM_STORE) chrome.alarms.create("renew", { delayInMinutes: 1, periodInMinutes: 30 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "renew") renew(); if (a.name === "wanted") visit(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -135,7 +179,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     answer = await ask("links", { items: urls.map((u) => ({ url: u })), referrer: page, agent: navigator.userAgent, cookies: await cookiesFor(new Set(urls.slice(0, 50)), await storeOf(tab)) });
   } else {
     if (!/^(https?|magnet|thunder|flashget|qqdl):/i.test(url)) return;
-    answer = await send(unwrap(url), { referrer: info.pageUrl || tab?.url || "", chosen: true }, tab);
+    const more = { referrer: info.pageUrl || tab?.url || "", chosen: true };
+    answer = await send(unwrap(url), more, tab);
+    if (!answer) keep(unwrap(url), more, tab);
   }
   if (answer || !tab) return;
   chrome.action.setBadgeText({ text: "!", tabId: tab.id });           // PinDown is not open
@@ -295,8 +341,13 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     return answer(playlist(m.url));
   } else if (m.do === "media" && tab && /^https?:/i.test(m.url)) {
     const title = m.name || fileName(tab.title || "", tab.url);       // a player in a frame often has no title
-    return answer(send(m.url, { name: title && title + m.ext, height: m.height || 0, referrer: sender.url, media: true, chosen: true }, tab));
+    const more = { name: title && title + m.ext, height: m.height || 0, referrer: sender.url, media: true, chosen: true };
+    return answer(send(m.url, more, tab).then((r) => { if (!r) keep(m.url, more, tab); return r; }));
   } else if (m.do === "batch" && !sender.url?.startsWith("http")) {
     return answer(chrome.tabs.get(m.tab).then((t) => batch(m.items, m.referrer, t)));
+  } else if (m.do === "waiting" && !sender.url?.startsWith("http")) {
+    return answer(again());
+  } else if (m.do === "aside" && !sender.url?.startsWith("http")) {
+    return answer(aside());
   }
 });

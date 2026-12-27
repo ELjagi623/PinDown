@@ -29,9 +29,10 @@ function drawState(p) {
   $("#state").className = open ? "on" : "";
   $("#state").textContent = t(open ? "connected" : "closed");
   $("#closed").hidden = open;
-  $("#closed").textContent = t("closed_note");
   $("#now").hidden = !open;
   drawGet();
+  drawStart();
+  drawWaiting();
   if (!open) return;
 
   const others = (p.devices || []).filter((d) => d.kind !== "pc" && d.state !== "none");
@@ -64,9 +65,50 @@ function drawState(p) {
 async function watch() {
   for (;;) {
     drawState(await ask("ping", {}, 4));
-    await new Promise((f) => setTimeout(f, open ? 1000 : 2500));
+    await new Promise((f) => setTimeout(f, open ? 1000 : starting() ? 500 : 2500));
   }
 }
+
+// ---- starting PinDown, and what waited for it
+
+const PATIENCE = 12000;                         // ms until the start is taken to have failed
+let pressed = 0, resending = false;
+const starting = () => !open && Date.now() - pressed < PATIENCE;
+
+function drawStart() {
+  $("#start").disabled = starting();
+  $("#start").textContent = t(starting() ? "starting" : "start");
+  $("#start-failed").hidden = open || !pressed || starting();
+}
+// The browser asks before it opens a program. The link says nothing: PinDown starts, and no more.
+$("#start").onclick = () => {
+  pressed = Date.now();
+  drawStart();
+  chrome.tabs.update(tab.id, { url: "pindown:" }).catch(() => { pressed -= PATIENCE; drawStart(); });
+};
+
+function nameOf(w) {
+  if (w.more.name) return w.more.name;
+  try {
+    const u = new URL(w.url), last = u.pathname.split("/").pop();
+    return u.searchParams.get("dn") || (u.hostname && decodeURIComponent(last || u.hostname)) || w.url;
+  } catch { return w.url; }
+}
+async function drawWaiting() {
+  if (resending) return;
+  const { waiting: w } = await chrome.storage.session.get("waiting");
+  $("#waiting").hidden = !open || !w || Date.now() - w.when > 6e5;       // ten minutes
+  if (w) $("#waiting-name").textContent = $("#waiting-name").title = nameOf(w);
+}
+$("#waiting-get").onclick = async () => {
+  const b = $("#waiting-get");
+  resending = b.disabled = true;
+  b.textContent = t("sending");
+  const answer = await chrome.runtime.sendMessage({ do: "waiting" }).catch(() => null);
+  b.textContent = t(answer?.take ? "sent" : answer ? "not_taken" : "open_first");
+  b.classList.toggle("done", !!answer?.take);
+  setTimeout(() => { resending = b.disabled = false; b.classList.remove("done"); b.textContent = t("menu"); drawWaiting(); }, 1800);
+};
 
 // ---- switches
 
@@ -203,4 +245,5 @@ $("#get").onclick = async () => {
   $("#count").textContent = host ? "" : t("no_files");
   watch();
   scan();
+  chrome.runtime.sendMessage({ do: "aside" }).then((other) => other && view("other")).catch(() => {});
 })();

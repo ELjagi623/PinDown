@@ -1,5 +1,7 @@
 // Shared by the background, the pop-up and the button on videos. `var`, because it may be put into a page twice.
 var PORTS = [47321, 47322, 47323];
+// The copy that PinDown brings along, loaded from a folder. The one from Microsoft Edge Add-ons has another address.
+var FOLDER = "hcbdglgebpmkckjffjfjdfbififnhjkj";
 
 function post(port, action, data, seconds) {
   return fetch(`http://127.0.0.1:${port}/${action}`, {
@@ -27,7 +29,11 @@ async function ask(action, data = {}, seconds = 28) {
     if (!p) return null;
     try {
       const r = await post(p, action, data, seconds);
-      if (r.ok) return await r.json();
+      if (r.ok) {
+        const answer = await r.json();
+        if (action === "ping" && typeof answer.store === "string") await chrome.storage.local.set({ store: answer.store });
+        return answer;
+      }
       if (r.status === 500) return null;               // it tried and failed: asking again could take the file twice
     } catch (e) {
       if (e.name === "TimeoutError") return null;      // PinDown is there but busy: do not ask twice
@@ -38,7 +44,7 @@ async function ask(action, data = {}, seconds = 28) {
 
 // ---- rules
 
-var RULES = { on: true, mode: "except", skip: [], only: [], small: 0, button: true, quiet: [] };
+var RULES = { on: true, mode: "except", skip: [], only: [], small: 0, button: true, quiet: [], aside: false };      // aside: see background.js
 function rules() { return chrome.storage.local.get(RULES); }
 
 function bare(host) { return host.toLowerCase().replace(/^www\./, ""); }

@@ -23,6 +23,17 @@ def program():
     return max(found, key=lambda p: int(re.search(r"_shell-(\d+)", p)[1]))
 
 
+def whole():
+    """The whole Chromium, for extensions: the shell above cannot load them. Nothing is downloaded."""
+    places = (os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright", "chromium-*", "chrome-win*", "chrome.exe"),
+              os.path.expanduser("~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/*.app/Contents/MacOS/*"),
+              os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    found = [p for place in places for p in glob.glob(place)]
+    if not found:
+        raise unittest.SkipTest("Playwright's Chromium is not installed")
+    return max(found, key=lambda p: int(re.search(r"chromium-(\d+)", p)[1]))
+
+
 def _lock(f):
     if os.name == "nt":
         import msvcrt
@@ -34,10 +45,14 @@ def _lock(f):
 
 
 class Browser:
-    """`port` is the one of its debugging protocol."""
+    """`port` is the one of its debugging protocol, `path` the one of the browser itself there.
+    `extensions`: folders to load, which takes the whole Chromium, headless as well."""
 
-    def __init__(self, url, *more):
-        exe, end = program(), time.time() + 120
+    def __init__(self, url, *more, extensions=()):
+        exe, end = whole() if extensions else program(), time.time() + 120
+        folders = ",".join(extensions)
+        add = ["--headless=new", "--window-position=-12000,0", "--disable-features=DisableLoadExtensionCommandLineSwitch",
+               f"--load-extension={folders}", f"--disable-extensions-except={folders}"] if extensions else ["--disable-extensions"]
         os.makedirs(PROFILE, exist_ok=True)
         self.turn = open(PROFILE + ".lock", "a+b")          # the system lets go of it when this process ends, however it ends
         while True:
@@ -53,13 +68,15 @@ class Browser:
         try:
             if os.path.exists(note):
                 os.remove(note)                             # of the last run
-            self.process = subprocess.Popen([exe, "--mute-audio", "--no-first-run", "--disable-extensions", "--disable-gpu",
+            self.process = subprocess.Popen([exe, "--mute-audio", "--no-first-run", *add, "--disable-gpu",
                                              f"--user-data-dir={PROFILE}", "--remote-debugging-port=0", *more, url],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for _ in range(200):
                 try:
                     with open(note) as f:
-                        self.port = int(f.readline())
+                        self.port, self.path = int(f.readline()), f.readline().strip()
+                    if not self.path:
+                        raise ValueError
                     return
                 except (OSError, ValueError):
                     time.sleep(0.1)
