@@ -462,11 +462,11 @@ async function act(promise) {
   if (r?.error) toast(problem(r.error));
 }
 function mainAction(x) {
-  if (x.status === "finished") act(api.show_file(x.id));
+  if (x.status === "finished") ifThere([x.id], "show");
   else if (stopped(x) || planned(x)) api.resume(x.id);
   else api.pause(x.id);
 }
-function openItem(x) { if (x.status === "finished") act(x.names.length > 1 ? api.show_file(x.id) : api.open_file(x.id)); else details(x); }
+function openItem(x) { if (x.status === "finished") ifThere([x.id], x.names.length > 1 ? "show" : "open"); else details(x); }
 
 $("#list").onclick = (e) => {
   const li = e.target.closest("li"), x = li && byId(li.dataset.id);
@@ -519,12 +519,12 @@ function forSeveral(all) {
 }
 function forOne(x, left, top, alignRight) {
   const finished = x.status === "finished", halted = stopped(x), items = [];
-  if (finished && x.names.length === 1) items.push(["open", () => act(api.open_file(x.id))]);
+  if (finished && x.names.length === 1) items.push(["open", () => ifThere([x.id], "open")]);
   const plays = live[x.id]?.plays || [], play = (n) => act(api.play(x.id, n));
   if (live[x.id]?.play) items.push(["play_stop", () => api.play_stop(x.id)]);
   else if (plays.length === 1) items.push(["play", () => play(plays[0][0])]);
   else if (plays.length) items.push(["play", () => showMenu(plays.map(([n, name]) => ["", () => play(n), { text: name.length > 60 ? "…" + name.slice(-58) : name }]), left, top, alignRight), { more: true }]);
-  if (finished) items.push(["show_folder", () => act(api.show_file(x.id))]);
+  if (finished) items.push(["show_folder", () => ifThere([x.id], "show")]);
   else if (planned(x)) items.push(["start_now", () => api.resume(x.id)], ["pause", () => api.pause(x.id)]);
   else items.push(halted ? ["resume", () => api.resume(x.id)] : [live[x.id]?.recorded != null ? "record_stop" : "pause", () => api.pause(x.id)]);
   if (finished) items.push(sendItem(x));
@@ -876,6 +876,7 @@ function closeSheet(d) {
   if (d.id === "pair") endPairing();
   if (d.id === "welcome") welcomed();
   if (d.id === "new") for (const o of check.all || [check]) giveUp(o);
+  if (d.id === "gone") stopFetch();                     // see gone.js
   d.classList.add("leaving");
   d.leaving = setTimeout(() => { d.close(); d.classList.remove("leaving"); }, calm.matches ? 0 : 250);
 }

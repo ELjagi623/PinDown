@@ -294,6 +294,14 @@ option { background: var(--card); color: var(--ink); }
 #details h2 { overflow-wrap: anywhere; }
 #quit p, #ending p, #network p { color: var(--soft); margin-top: -8px; font-variant-numeric: tabular-nums; }
 
+/* files that were deleted or moved, see gone.js */
+#gone-name { margin-top: -8px; flex: none; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#gone-text { color: var(--soft); margin-top: -8px; font-variant-numeric: tabular-nums; }
+#gone-name + #gone-text:not(.bad) { margin-top: -10px; }
+#gone-text.bad { color: var(--red); margin-top: -6px; overflow-wrap: anywhere; }
+#gone-busy { display: flex; align-items: center; gap: 8px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#gone-also { display: flex; justify-content: center; gap: 22px; margin: -4px 0 -6px; }
+
 /* the small card in the corner of the screen */
 .card-window {
   --glass: radial-gradient(circle at 42% 30%, #fff 30%, #e4ecf6 78%, #cfdbea); --rim: rgb(255 255 255 / .95); --hold: rgb(20 45 90 / .24);

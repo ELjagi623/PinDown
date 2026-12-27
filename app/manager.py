@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from . import after, core, ftp, kinds, net, places, play, queues, stats
+from . import after, core, ftp, gone, kinds, net, places, play, queues, stats
 
 BROWSER_PATIENCE = 90             # seconds for the browser to hand over its cookies again; the extension asks once a minute
 _SIGNED_OUT = ("web_page", "denied", "hf_denied")       # what a site says to somebody who is not signed in
@@ -119,7 +119,7 @@ def _streams():
         return None
 
 
-class Manager:
+class Manager(gone.Again):
     """All methods are safe to call from any thread. Progress is read with `state()`."""
 
     def __init__(self, settings, on_end=None):
@@ -441,7 +441,7 @@ class Manager:
             return
         if t["place"] and t["place"]["kind"] == "hf":       # the library knows them by where they are
             raise core.UserError("place_fixed")
-        if (t["torrent"] or t["place"]) and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
+        if (t["torrent"] or t["place"] or (t.get("redo") or {}).get("paths")) and t["status"] != "finished" or name and len(t["names"]) > 1 or t["id"] in self.unpacking:
             raise core.UserError("not_movable")
         name = os.path.basename(core.safe_path(name)) if name else None
         before, folder = self._aside(t), os.path.normpath(folder or t["folder"])
@@ -519,6 +519,7 @@ class Manager:
             if not t or getattr(files[0], "torrent", "") != t["torrent"] or \
                     [f.path for f in files if f.path in t["names"]] != t["names"] and len(files) != 1:
                 raise core.UserError("other_file")
+            anew = gone.lost(t)                 # finished, but the files are gone: it begins again with this address
             if t["place"] and t["place"]["kind"] == "hf":           # the same repository, also on another site
                 a, b = places.source(t["link"]), places.source(link)
                 if not b or not b["hf"] or (a["type"], a["repo"].lower()) != (b["type"], b["repo"].lower()):
@@ -526,7 +527,7 @@ class Manager:
             if len(files) == 1 and len(t["names"]) == 1:
                 if t["size"] and files[0].size != t["size"] and not t["stream"]:        # those are estimates
                     raise core.UserError("other_file")
-                if t["done"] and not (files[0].ranges or t["stream"] or t["torrent"]):
+                if t["done"] and not (anew or files[0].ranges or t["stream"] or t["torrent"]):
                     raise core.UserError("link_restarts")       # rather than throw away silently what is there
                 t["renamed"] = t["renamed"] or (t["names"][0] if t["names"][0] != files[0].path else None)
                 t["names"] = [files[0].path]
@@ -535,6 +536,8 @@ class Manager:
             t["link"], t["relinked"], t["signed"] = link, True, bool(visitor and visitor.cookie(link))
             if visitor and visitor.referer:
                 t["page"] = visitor.referer
+            if anew:
+                self._anew(id)
         self.expected.pop(id, None)
         self.resume(id)
 
@@ -585,7 +588,7 @@ class Manager:
         with self.lock:
             for id, when in list(self.expected.items()):
                 t = self._task(id)
-                if not t or time.time() - when > 3600 or t["status"] not in ("error", "paused"):
+                if not t or time.time() - when > 3600 or t["status"] not in ("error", "paused") and not gone.lost(t):
                     del self.expected[id]
                 elif len(files) == len(t["names"]) == 1 and not t["stream"] and not t["torrent"] and t["size"] > 0 and files[0].size == t["size"] \
                         and os.path.splitext(files[0].path)[1].lower() == os.path.splitext(t["names"][0])[1].lower():
@@ -640,7 +643,8 @@ class Manager:
             self.alone.pop(id, None)
             self.totals.count(t)
             self.totals.forget(id)
-            files = [core.RemoteFile("", t["renamed"] or n, 0) for n in t["names"]] if t["status"] != "finished" else []
+            fetched = (t.get("redo") or {}).get("names") or t["names"]        # only those, if it was fetched again in part
+            files = [core.RemoteFile("", t["renamed"] or n, 0) for n in fetched] if t["status"] != "finished" else []
             streams = _streams() if t.get("stream") else core._torrents() if t["torrent"] else None
             unfinished = t["status"] != "finished"
 
@@ -1004,14 +1008,19 @@ class Manager:
                         self.alone.pop(id, None)
                         t["ended"], t["paths"] = time.time(), list(getattr(run.job, "paths", None) or [e.target for e in run.job.entries])
                         t["done"] = t["size"] = t["size"] or t["done"]
+                        redo = t.pop("redo", None) or {}            # fetched again, see gone.py
+                        if redo.get("paths"):                       # only what was missing: the others are where they were
+                            now = {**dict(zip(redo["names"], t["paths"])), **redo["paths"]}
+                            t["paths"] = [now[n] for n in t["names"] if n in now]
+                            t["done"] = t["size"] = redo["size"]
                         self.totals.count(t)
                         if len(t["paths"]) == 1:
                             t["title"] = os.path.basename(t["paths"][0])
                         if self.settings.get("scan", "off") != "off" and t["paths"]:
                             t["scan"] = "scanning"
                             self.unpacking.add(id)
-                            threading.Thread(target=self._scan, args=(t,), daemon=True).start()
-                        elif self.settings.get("unpack") == "on":
+                            threading.Thread(target=self._scan, args=(t, not redo.get("unpacked")), daemon=True).start()
+                        elif self.settings.get("unpack") == "on" and not redo.get("unpacked"):
                             self._unpack_finished(t)
                     if t["status"] in ("finished", "error"):
                         ended.append(dict(t))
@@ -1058,7 +1067,7 @@ class Manager:
             t["scan"] = said
             self.rev += 1
 
-    def _scan(self, t):
+    def _scan(self, t, unpack=True):
         """Let the virus scanner look at what has come. What it finds is not unpacked."""
         said = "failed"
         try:
@@ -1068,7 +1077,7 @@ class Manager:
                 t["scan"] = said
                 self.unpacking.discard(t["id"])
                 self.rev += 1
-                if said != "threat" and self.settings.get("unpack") == "on" and not self.over.is_set():
+                if unpack and said != "threat" and self.settings.get("unpack") == "on" and not self.over.is_set():
                     self._unpack_finished(t)
         if said == "threat":
             self.on_end({**t, "status": "threat"})
@@ -1146,10 +1155,11 @@ class _Running:
             by_name = {f.path: f for f in files}
             if len(files) == len(t["names"]) == 1:
                 by_name = {t["names"][0]: files[0]}
-            if any(n not in by_name for n in t["names"]):
+            names = (t.get("redo") or {}).get("names") or t["names"]        # or only those that are missing, see gone.py
+            if any(n not in by_name for n in names):
                 raise core.UserError("changed")
-            files = [by_name[n] for n in t["names"]]
-            f, self.version = files[0], version(files)
+            files = [by_name[n] for n in names]
+            f, self.version = files[0], version([by_name[n] for n in t["names"] if n in by_name])
             if t["look"] and not fresh and t["version"] == self.version and t["paths"] and all(os.path.exists(after._long(p)) for p in t["paths"]):
                 self.same = True
                 return
@@ -1161,11 +1171,11 @@ class _Running:
                 job = _streams().LiveDownload(files, t["folder"], over=over) if f.live else \
                     _streams().StreamDownload(files, t["folder"], self.manager.settings.get("helpers", "auto"))
             elif t["torrent"]:
-                names = [t["renamed"] or t["names"][0]] if len(files) == 1 else t["names"]
+                names = [t["renamed"] or names[0]] if len(files) == 1 else names
                 job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),
                                                        self.manager.fair_share(t["id"]), t["done"])
-            elif t["renamed"] or f.path != t["names"][0]:
-                mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or t["names"][0], f.size, f.sha256, f.git_sha1, f.etag,
+            elif t["renamed"] or f.path != names[0]:
+                mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or names[0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]
                 files[0].mark = mark
             for f in files:
