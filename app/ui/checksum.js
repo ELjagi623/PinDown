@@ -5,8 +5,9 @@ const differs = (x) => x.check === "mismatch" ? t("checksum_differs") : "";
 const checked = (x) => differs(x) || t("checksum_matches", { kind: kindName(x.checksum) });
 
 /* A field that grows with what is pasted into it; Enter alone does not start a new line. */
+const fitSum = (el) => { el.style.height = ""; if (el.value) el.style.height = Math.min(el.scrollHeight, 100) + "px"; };
 function sumField(el, changed, enter) {
-  el.oninput = () => { el.style.height = ""; el.style.height = Math.min(el.scrollHeight, 92) + "px"; changed(); };
+  el.oninput = () => { fitSum(el); changed(); };
   el.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); enter(); } };
 }
 
@@ -60,12 +61,12 @@ async function openVerify(id) {
   verify = { id, again: info.again, ask: 0 };
   const field = $("#verify-sum"), d = $("#verify");
   field.value = info.value;
-  field.style.height = "";
   put($("#verify-name"), info.name);
   $("#verify-name").title = info.name;
   drawVerify({ check: info.check, kind: byId(id)?.checksum });
   if (d.classList.contains("leaving")) { clearTimeout(d.leaving); d.classList.remove("leaving"); }
   if (!d.open) d.showModal();
+  fitSum(field);                                    // it can only be measured once it is there
   field.focus();
 }
 /* The sheet leaves, or another value is there: what runs is of no use any more. */
