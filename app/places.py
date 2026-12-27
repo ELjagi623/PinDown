@@ -323,7 +323,7 @@ class Placed(core.Download):
 
     def _verify(self):
         super()._verify()
-        if self.halt.is_set():
+        if self.halt.is_set() or self.anew:
             return
         (self._into_cache if self.place["kind"] == "hf" else self._into_folder)()
         for e in self.entries:

@@ -226,6 +226,7 @@ class _Contact:
         self.no = str(hello.get("no") or "")[:20]
         self.roads = hello.get("roads") is True         # PinDown before 1.3 does not know about these
         self.files = hello.get("files") is True
+        self.near = hello.get("near") is True
 
 
 class _Part(io.RawIOBase):
@@ -274,7 +275,7 @@ class _Part(io.RawIOBase):
                 if self.over:
                     return 0
                 kind, data = self.line.read()
-                if kind != b"D":                    # the end, or a refusal
+                if kind not in (b"D", b"F"):        # the end, or a refusal
                     self.stop()
                     return 0
                 self.rest = data
@@ -485,6 +486,7 @@ class Peers:
         self.busy, self.brought, self.rates, self.titles = {}, {}, {}, {}       # peer -> parts, bytes, bytes per second, title
         self.ways, self.asking = {}, threading.Lock()                           # peer -> connections for its torrents
         self.on_files = None                    # on_files(line, device): the other one sends files, see moves.py
+        self.more = {}                          # what near.py answers: word of the protocol -> function(line, peer, request)
         self.id, self.peers, self.keys, usual = secrets.token_hex(8), {}, {}, 0
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -552,6 +554,15 @@ class Peers:
     def open(self, device, url, lo, hi, headers=None):
         headers = {k: v for k, v in (headers or {}).items() if k.lower() in ("user-agent", "referer")}
         return Fetch(_Part(self, self.contact(device[4:]), {"do": "fetch", "url": url, "lo": lo, "hi": hi, "headers": headers}))
+
+    def near(self):
+        """The computers that are here and can say whether they have a file, see near.py."""
+        with self.lock:
+            return {c.peer: c for c in self.contacts if c.helps and c.near and c.peer in self.keys}
+
+    def part(self, peer, request):
+        """Something else that a paired computer sends over a connection of its own."""
+        return _Part(self, self.contact(peer), request)
 
     def road(self, device):
         """For torrents, see roads.py."""
@@ -732,7 +743,7 @@ class Peers:
     def _hello(self, line):
         return {"do": "hello", "id": self.id, "name": self.name, "kind": KIND, "run": self.run, "helps": not self.guest,
                 "no": self.refusal(line), "at": self.addresses(), "app": update.code(), "roads": not self.guest,
-                "files": bool(self.on_files) and seal.possible()}
+                "files": bool(self.on_files) and seal.possible(), "near": bool(self.more)}
 
     def addresses(self):
         return [f"{a}:{self.port}" for a in self.caller.places()][:4] if self.port else []
@@ -776,7 +787,7 @@ class Peers:
                 elif do == "begin":
                     self.titles[peer] = _clean(what.get("title"))
                     self.changed("begin", self.names.get(peer, ""))
-                elif do in ("fetch", "connect", "files") and line.dialed:        # it cannot reach this computer, so bring it there
+                elif (do in ("fetch", "connect", "files") or do in self.more) and line.dialed:        # it cannot reach this computer, so bring it there
                     threading.Thread(target=self._bring, args=(c, what), daemon=True).start()
                 elif do == "bye":
                     self._drop(peer)
@@ -792,7 +803,7 @@ class Peers:
         try:
             line = _dial(c.who, self.keys[c.peer])
             line.say({"do": "data", "n": request.get("n")})
-            {"connect": self._way, "files": self._files}.get(request["do"], self._work)(line, c.peer, request)
+            {"connect": self._way, "files": self._files, **self.more}.get(request["do"], self._work)(line, c.peer, request)
         except (OSError, ValueError, KeyError, TypeError):
             pass
         finally:
@@ -918,6 +929,8 @@ class Peers:
                 self._way(line, peer, what)
             elif do == "files":
                 self._files(line, peer, what)
+            elif do in self.more:
+                self.more[do](line, peer, what)
             elif do == "data":
                 owner, part = self.expected.pop(what.get("n"), (None, None))
                 given = owner == peer and part.take(line)
