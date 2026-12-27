@@ -132,7 +132,7 @@ class ManagerTotalsTests(unittest.TestCase):
         return self.m.totals.view()["all"]["bytes"]
 
     def test_pause_restart_and_resume(self):
-        T.Site.delay = M.SLOW
+        T.Site.slow = M.SLOW
         id = self.add()
         self.moving(id)
         self.m.pause(id)
@@ -142,7 +142,7 @@ class ManagerTotalsTests(unittest.TestCase):
         self.m.close()
         self.m = self.open()
         self.assertEqual(self.counted(), half)
-        T.Site.delay = 0
+        T.Site.slow = 0
         self.m.resume(id)
         self.until(id, "finished")
         self.assertEqual(self.counted(), len(T.DATA))
@@ -161,7 +161,7 @@ class ManagerTotalsTests(unittest.TestCase):
         self.assertEqual(self.counted(), 2 * len(T.DATA))
 
     def test_removed_while_it_runs(self):
-        T.Site.delay = M.SLOW
+        T.Site.slow = M.SLOW
         id = self.add()
         self.moving(id)
         self.m.remove(id)
