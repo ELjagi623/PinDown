@@ -43,7 +43,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **On your phone**: a paired Android phone shows the downloads of the computer. Pause or resume them there, and get notified when they finish. Links are never sent to the phone.
 - **Progress and statistics**: the taskbar icon, or the Dock badge on a Mac, shows the progress. The settings show how much was downloaded and how much time was saved, this month and in total, stored only on this computer.
 - **Time saved**: finished downloads show how much time the other devices have saved, compared with the measured speed of this computer alone.
-- **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored.
+- **Download list**: change the order by dragging, and select several downloads to resume, pause or remove them together. Removed downloads can be restored. If a downloaded file has been deleted or moved, PinDown offers to download it again or remove the record.
 - **Speed limit and schedule**: limit the speed of all downloads or of a single one, or set a start time, such as during the night.
 - **Queues**: several queues, each with its own order, schedule, number of simultaneous downloads and retries. A queue can keep files up to date and end with an action, such as shutting down the computer.
 - **Site grabber**: searches a website for files, with filters for types, addresses and sizes, or saves its pages for offline reading. Searches can be kept as projects.
