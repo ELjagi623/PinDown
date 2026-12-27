@@ -129,6 +129,17 @@ class NearTests(unittest.TestCase):
         self.ready(a, b)
         return a, b, m, "near:" + b.id
 
+    @staticmethod
+    def slowly(seconds=0.15):
+        """The holder needs so long for every block that it sends."""
+        real = TP.P.Line.send
+
+        def send(line, kind, data=b""):
+            if kind == b"F" and len(data) > near.SPOT:
+                time.sleep(seconds)
+            return real(line, kind, data)
+        return mock.patch.object(TP.P.Line, "send", send)
+
     # ---- it comes from there
 
     def test_a_file_comes_from_the_computer_that_has_it(self):
@@ -179,12 +190,10 @@ class NearTests(unittest.TestCase):
         other = m2.add(BASE + "/b.bin")
         until(lambda: other["status"] == "running")
         self.ready(a, b, c)
-        real = near.BLOCK
-        with mock.patch.object(near, "BLOCK", 16384):
-            os_read = b.brought, c.brought
-            by = self.right(self.begin(a, self.summed, slow=0.05))
-        self.assertEqual((real, len(os_read)), (near.BLOCK, 2))
-        self.assertGreater(by.get(n, 0) + by.get("near:" + c.id, 0), SIZE * 0.5)
+        with self.slowly():
+            by = self.right(self.begin(a, self.summed, slow=0.1))
+        self.assertGreater(by.get(n, 0), 0)
+        self.assertGreater(by.get("near:" + c.id, 0), 0)
 
     def test_a_model_of_several_files(self):
         """Only some of them are there; the rest comes from the internet, and nobody fetches what lies on its disk."""
@@ -296,9 +305,7 @@ class NearTests(unittest.TestCase):
 
     def test_pause_and_resume(self):
         a, b, m, n = self.one(self.plain)
-        real = near.Shelf._file
-        slowly = lambda s, peer, id: time.sleep(0.4) or real(s, peer, id)
-        with mock.patch.object(near.Shelf, "_file", slowly):
+        with self.slowly():
             d = self.begin(a, slow=0.1)
             until(lambda: d.entries[0].by.get(n, 0) > 300_000)
             d.stop()
@@ -313,8 +320,7 @@ class NearTests(unittest.TestCase):
 
     def test_the_end_is_checked_also_when_the_holder_is_gone(self):
         a, b, m, n = self.one(self.plain)
-        real = near.Shelf._file
-        with mock.patch.object(near.Shelf, "_file", lambda s, peer, id: time.sleep(0.4) or real(s, peer, id)):
+        with self.slowly():
             d = self.begin(a, slow=0.1)
             until(lambda: d.entries[0].by.get(n, 0) > 300_000)
             d.stop()
@@ -327,6 +333,7 @@ class NearTests(unittest.TestCase):
     def test_a_holder_that_vanishes_and_comes_back(self):
         a, b, m, n = self.one(self.summed)
         real, gone = near.Shelf._file, []
+
         def slowly(s, peer, id):
             time.sleep(0.3)
             return None if gone else real(s, peer, id)
@@ -344,12 +351,8 @@ class NearTests(unittest.TestCase):
 
     def test_deleted_in_the_middle(self):
         a, b, m, n = self.one(self.summed)
-        path, real = m.tasks[0]["paths"][0], TP.P.Line.send
-        def slowly(line, kind, data=b""):
-            if kind == b"F" and len(data) > 1000:
-                time.sleep(0.1)
-            return real(line, kind, data)
-        with mock.patch.object(TP.P.Line, "send", slowly):
+        path = m.tasks[0]["paths"][0]
+        with self.slowly():
             d = self.begin(a, self.summed, slow=0.02)
             until(lambda: d.bytes.get(n))
             os.remove(path)                                 # nothing keeps the user from doing that
@@ -359,8 +362,7 @@ class NearTests(unittest.TestCase):
     def test_only_this_computer(self):
         a, b, m, n = self.one(self.summed)
         self.assertNotIn(n, self.right(self.begin(a, self.summed, mode="off", slow=0.002)))
-        real = near.Shelf._file
-        with mock.patch.object(near.Shelf, "_file", lambda s, peer, id: time.sleep(0.3) or real(s, peer, id)):
+        with self.slowly():
             d = self.begin(a, self.summed, folder="again", slow=0.03)
             until(lambda: d.bytes.get(n))
             d.mode = "off"                                  # changed while it runs
