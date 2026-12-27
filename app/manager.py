@@ -173,6 +173,7 @@ class Manager:
             t.setdefault("page", "")
             t.setdefault("signed", False)
             t.setdefault("relinked", False)
+            t.setdefault("private", False)
             t.setdefault("limit", "0")
             t.setdefault("saved", 0)
             for key, usual in _NEW.items():     # since 1.5
@@ -321,7 +322,7 @@ class Manager:
                     "missing": 0, "limit": "0", "saved": 0, "start": start, "media": media, "torrent": torrent, "source": "",
                     # For the case that the site wants to see the browser's cookies again. Those themselves are never saved.
                     "page": visitor.referer if visitor else "", "signed": bool(visitor and visitor.cookie(link)), "relinked": False,
-                    "stream": any(getattr(f, "stream", False) for f in files)}
+                    "private": bool(visitor and visitor.private), "stream": any(getattr(f, "stream", False) for f in files)}
             task.update(_NEW, queue=queue if self.queues.get(queue) else "", replace=self.settings.get("again") == "replace" if replace is None else replace)
             self.tasks.insert(0, task)
             self.rev += 1
@@ -334,7 +335,7 @@ class Manager:
                 "category": category_of([core.RemoteFile("", names[0], size)], "") if len(names) == 1 else "other", "status": "finished", "size": size,
                 "done": size, "added": time.time(), "ended": time.time(), "took": 0, "pc": 0, "phone": 0, "devices": {}, "error": None,
                 "paths": paths, "unpacked": None, "missing": 0, "limit": "0", "saved": 0, "start": None, "media": False, "torrent": "", "source": source, "stream": False,
-                "page": "", "signed": False, "relinked": False, **_NEW}
+                "page": "", "signed": False, "relinked": False, "private": False, **_NEW}
         with self.lock:
             self.tasks.insert(0, task)
             self.rev += 1
@@ -1140,6 +1141,7 @@ class _Running:
             if hasattr(job, "cap"):
                 job.cap.set(self.manager.own_limit(t["id"]))
             if not self.halt.is_set():
+                job.nameless = t["private"]
                 self.job = job
                 job.start()
                 if self.halt.is_set():

@@ -9,7 +9,7 @@ phones that know their pairing code. It stands while something is downloaded, or
 `look` is how much the phone wants to know: 2 the list is on its screen, 1 a notification can be seen, 0 only what has changed
 (its screen is off, so nothing else may wake it), -1 nothing. In the answer to "hello" it is called "board"; a phone without that
 has an older app. A phone that wants something while no connection stands knocks, as for a link that was shared (wireless.py).
-Only names, sizes and states go to the phone: no links, no folders, no cookies. Nothing can be removed from there. Board.java is
+Only names, sizes and states go to the phone: no links, no folders, no cookies, and nothing of what came from a private window. Nothing can be removed from there. Board.java is
 the other half."""
 import re
 import secrets
@@ -59,7 +59,7 @@ class Boards:
     def ended(self, task):
         """A download is finished or has failed. Many small ones that follow each other are told as one."""
         good = task["status"] == "finished"
-        if task.get("source"):
+        if task.get("source") or task.get("private"):
             return
         with self.lock:
             if good and self.list.moving() and task["took"] < QUICK:
@@ -173,7 +173,7 @@ class Boards:
         with self.list.lock:
             for t in self.list.tasks:
                 run = self.list.jobs.get(t["id"])
-                if t["source"]:                 # a file from another device is no download
+                if t["source"] or t.get("private"):     # a file from another device is no download
                     continue
                 kind = "run" if run else {"waiting": "wait", "running": "wait", "paused": "pause", "error": "error"}.get(t["status"], "done")
                 if kind == "done" and (not whole or len(found["done"]) >= DONE):

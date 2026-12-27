@@ -319,7 +319,7 @@ class Extra:
 
         def read(f):
             visitor = core.Visitor(referer=f["page"], agent=g.visitor.agent)
-            visitor.cookies, visitor.login, visitor.knock = g.visitor.cookies, g.visitor.login, g.visitor.knock
+            visitor.cookies, visitor.login, visitor.knock, visitor.private = g.visitor.cookies, g.visitor.login, g.visitor.knock, g.visitor.private
             try:
                 return f, net.patiently(lambda: self._list.look_up(f["url"], visitor), f["url"], self._over.is_set)
             except core.UserError as e:
@@ -349,7 +349,9 @@ class Extra:
             page = g.save(self._place_of(project), lambda f, path: large.append((f, path)))
             for f, path in large:
                 try:
-                    found = self._list.look_up(f["url"], core.Visitor(referer=f["page"], agent=g.visitor.agent), os.path.basename(path))
+                    visitor = core.Visitor(referer=f["page"], agent=g.visitor.agent)
+                    visitor.private = g.visitor.private
+                    found = self._list.look_up(f["url"], visitor, os.path.basename(path))
                     self._list.add(f["url"], folder=os.path.dirname(path), found=found, queue=queue, replace=True)
                 except core.UserError:
                     g.failed += 1

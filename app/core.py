@@ -117,6 +117,7 @@ class Visitor:
     def __init__(self, cookies=(), referer="", agent=""):
         clean = lambda v: v if isinstance(v, str) and len(v) < 8000 and not re.search(r"[\x00-\x1f\x7f]", v) else ""
         self.login = None                       # (scheme, host and port, what to send, "name:password")
+        self.private = False                    # from a private window of the browser: other devices do not hear its name
         self.knock = False                      # the site wants the password in another way than Basic: Digest or Kerberos
         try:
             self.referer = clean(links.split(str(referer))[0])
@@ -485,7 +486,7 @@ def signed(url, login, visitor):
     """(url, visitor), where the visitor knows this (name, password) if there is one."""
     if login:
         old, visitor = visitor, Visitor(referer=visitor.referer, agent=visitor.agent) if visitor else Visitor()
-        visitor.cookies = old.cookies if old else []
+        visitor.cookies, visitor.private = (old.cookies, old.private) if old else ([], False)
         visitor.sign_in(url, login)
     return url, visitor
 
@@ -1456,7 +1457,11 @@ class Download:
         for f in files:
             f.close()
 
+    nameless = False                        # from a private window of the browser: the devices that help are not told its name
+
     def _title(self):
+        if self.nameless:
+            return "PinDown"
         names = [os.path.basename(e.remote.path) for e in self.entries]
         return names[0] + (f" (+{len(names) - 1})" if len(names) > 1 else "")
 

@@ -1746,7 +1746,7 @@ class StreamDownload:
             for d in usable:
                 if d not in crew:
                     core.wake(d)
-                    core.tell(d, os.path.basename(self.remote.path))
+                    core.tell(d, "PinDown" if getattr(self, "nameless", False) else os.path.basename(self.remote.path))
                 crew[d] = [t for t in crew.get(d, []) if t.is_alive()]
                 while len(crew[d]) < HELPER_WORKERS and not self.halt.is_set():
                     crew[d].append(self._spawn(d))

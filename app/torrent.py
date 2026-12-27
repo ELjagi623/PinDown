@@ -941,7 +941,7 @@ class TorrentDownload:
                         self.advisor.helping = core.together = True
                     for d in ways:
                         if d not in woken:
-                            core.tell(d, self._title())
+                            core.tell(d, "PinDown" if getattr(self, "nameless", False) else self._title())
                         if d not in woken or now - woken[d] > 60 and not self.offline and self.teams[d].tunnels and now - self.teams[d].worked > 30:
                             core.wake(d, d in woken)
                             woken[d] = time.time()

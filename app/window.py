@@ -90,6 +90,13 @@ def _next(clock):
     return at[0] if at[0] > time.time() else at[1]
 
 
+def _visitor(data, page=None):
+    """The browser, as the extension describes it. `page`: instead of the one it came from."""
+    v = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or "") if page is None else page, str(data.get("agent") or ""))
+    v.private = data.get("private") is True
+    return v
+
+
 def _load():
     s = {"language": guide.language(), "folder": core.downloads_folder(), "sort": "on", "at_once": "3", "limit": "0",
          "clipboard": "on", "popups": "on", "background": "on", "told": "off",
@@ -564,7 +571,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if action == "wanted":                  # which downloads miss the browser's cookies, and may others miss them later?
             return {"app": "PinDown", "wanted": self._list.wanted(), "signed": self._list.signed()}
         if action == "visit":
-            visitor = core.Visitor(data.get("cookies") or (), "", str(data.get("agent") or ""))
+            visitor = _visitor(data, "")
             return {"app": "PinDown", "taken": bool(id) and self._list.visit(id, visitor)}
         if action == "batch":
             return {"taken": self._take_batch(data)}
@@ -572,13 +579,13 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
             links = [core.links.unwrap(str(i.get("url"))) for i in data.get("items") or () if isinstance(i, dict) and
                      core.re.match(r"(https?|ftps?)://[^/\s]+|magnet:\?|ed2k://|(thunder|flashget|qqdl)://", str(i.get("url") or ""), core.re.I)][:core.LINKS]
             for link in links:
-                self._list.visitors[self._list.address(link)] = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+                self._list.visitors[self._list.address(link)] = _visitor(data)
             if links:
                 self._open_new("\n".join(links))
             return {"app": "PinDown", "take": bool(links)}
         if action == "grab":                    # the user wants to see what is on this website
             start = str(data.get("url") or "")
-            self._list.visitors[self._list.address(start)] = core.Visitor(data.get("cookies") or (), "", str(data.get("agent") or ""))
+            self._list.visitors[self._list.address(start)] = _visitor(data, "")
             threading.Thread(target=self._reveal_grab, args=(start,), daemon=True).start()
             return {"app": "PinDown", "take": True}
         if action != "download":
@@ -589,11 +596,13 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         if link.lower().startswith("ed2k:"):    # another program may know what to do with it
             return {"take": False}
         if link.lower().startswith("magnet:"):
+            if data.get("private") is True:
+                self._list.visitors[self._list.address(link)] = _visitor(data)
             self._open_new(link)
             return {"take": True}
         name = os.path.basename(str(data.get("name") or "").replace("\\", "/"))
         size = data["size"] if isinstance(data.get("size"), int) and data["size"] > 0 else 0
-        visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+        visitor = _visitor(data)
         if not data.get("chosen") and name.rpartition(".")[2].lower() in core.re.findall(r"[^\s,;.*]+", self._settings["browser_leave"].lower()):
             return {"take": False}
         chosen = bool(data.get("chosen")) or media      # picked by hand: no need to ask
@@ -658,7 +667,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra):
         """Many files chosen on a page. They were chosen by hand, so nothing is asked."""
         items = [i for i in data.get("items") or () if isinstance(i, dict) and
                  core.re.match(r"https?://[^/\s]+", str(i.get("url") or ""), core.re.I)][:500]
-        visitor = core.Visitor(data.get("cookies") or (), str(data.get("referrer") or ""), str(data.get("agent") or ""))
+        visitor = _visitor(data)
 
         def read(item):
             name = os.path.basename(str(item.get("name") or "").replace("\\", "/")) or None

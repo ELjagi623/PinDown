@@ -295,6 +295,33 @@ class Boards(unittest.TestCase):
             m.set_limit("0")
             m.close()
 
+    def test_private_window(self):
+        """What comes from a private window of the browser reaches no phone, neither in the list nor when it ends."""
+        from app import core, manager, window
+        v = window._visitor({"private": True, "agent": "A", "referrer": "https://example.com/"})
+        assert v.private and core.signed(SECRET, ("a", "b"), v)[1].private and not window._visitor({"private": "yes"}).private
+        core.HOME = os.path.join(self.folder, "home")
+        m = manager.Manager({"folder": self.folder, "sort": "off", "at_once": "0", "limit": "0"}, lambda t: None)
+        try:
+            for link, seen in ((SECRET, v), (SECRET + "2", None)):
+                m.found[link] = "", [core.RemoteFile(link, link[-3:] + ".zip", 9)]
+                if seen:
+                    m.visitors[m.address(link)] = seen
+                m.add(link)
+            assert [t["private"] for t in m.tasks] == [False, True], m.tasks
+            job = core.Download([core.RemoteFile(SECRET, "secret.zip", 9)], self.folder)
+            assert job._title() == "secret.zip"
+            job.nameless = True
+            assert job._title() == "PinDown"
+        finally:
+            m.close()
+        self.list.add("p", private=True)
+        self.list.add("q")
+        assert [j["id"] for j in self.b._jobs(True, "en")[0]] == ["q"]
+        n = self.b.number
+        self.list.end(self.b, "p")
+        assert self.b.number == n
+
     def test_old_ones(self):
         """An old program does not say "board"; an old app does not answer with it."""
         p = self.phone
