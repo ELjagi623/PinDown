@@ -325,6 +325,42 @@ class Quiet(http.server.ThreadingHTTPServer):
         pass
 
 
+class WhereThePageIs(unittest.TestCase):
+    """What the inspector reports, said by hand: no browser is needed."""
+    VIEW = "com.apple.SafariViewService"            # over the Camera and the code scanner
+
+    def setUp(self):
+        here, self.there = socket.socketpair()
+        self.addCleanup(self.there.close)
+        self.inspector = ios.Inspector(here, mark=MARK)
+        self.addCleanup(self.inspector.close)
+
+    def app(self, app, bundle, active, *pages):
+        """`pages`: (number, end of the address)."""
+        for what, more in (("_rpc_applicationUpdated:", {"WIRApplicationBundleIdentifierKey": bundle, "WIRIsApplicationActiveKey": active}),
+                           ("_rpc_applicationSentListing:", {"WIRListingKey": {str(n): {"WIRPageIdentifierKey": n, "WIRTypeKey": "WIRTypeWebPage",
+                                                             "WIRURLKey": "https://example.com/" + end} for n, end in pages}})):
+            self.inspector._message({"__selector": what, "__argument": {"WIRApplicationIdentifierKey": app, **more}})
+
+    def test_not_in_safari(self):
+        self.app("PID:7", self.VIEW, 2, (1, "#" + MARK))
+        self.assertEqual(self.inspector.find(1), ("PID:7", 1))
+
+    def test_which_of_several(self):
+        self.app("PID:1", ios.SAFARI, 0, (3, "#" + MARK), (5, "#" + MARK))
+        self.assertEqual(self.inspector.find(1), ("PID:1", 5))           # the one opened last
+        self.assertFalse(self.inspector.moved("PID:1", 5))
+        self.app("PID:7", self.VIEW, 2, (1, "#" + MARK))                 # the code is scanned again
+        self.assertTrue(self.inspector.moved("PID:1", 5))
+        self.assertEqual(self.inspector.find(1), ("PID:7", 1))
+        self.assertFalse(self.inspector.moved("PID:7", 1))
+        self.app("PID:7", self.VIEW, 0, (1, "#" + MARK))                 # the phone is locked
+        self.assertFalse(self.inspector.moved("PID:7", 1))
+        self.app("PID:1", ios.SAFARI, 2, (6, ""))                        # typed in: the page with the code comes first
+        self.app("PID:7", self.VIEW, 0, (1, "#" + MARK))
+        self.assertEqual(self.inspector.find(1), ("PID:7", 1))
+
+
 class Cable(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

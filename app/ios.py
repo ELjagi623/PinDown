@@ -36,6 +36,8 @@ from . import core
 
 MUX = ("127.0.0.1", 27015)
 SAFARI = "com.apple.mobilesafari"
+# Where the page can be: in Safari, or in the small browser that comes up over the Camera or the code scanner.
+BROWSERS = (SAFARI, "com.apple.SafariViewService")
 HOME = "example.com"            # the page the user opens for PinDown: short to type, and it has no rules of its own
 STEP = 256 << 10                # bytes per block inside the page
 BITE = 1 << 20                  # bytes per answer over the cable
@@ -416,6 +418,7 @@ class Inspector:
         without any ending. Never one with another ending: it belongs to another computer."""
         self.sock, self.home, self.mark, self.me = sock, home or HOME, mark, str(uuid.uuid4()).upper()
         self.apps, self.lists, self.pages = {}, {}, {}
+        self.coded, self.asked = set(), 0.0         # apps that show the page with our code; when they were last asked
         self.turn = threading.Condition()
         self.queue, self.over, self.heard = collections.deque(), False, False
         self.half = b""
@@ -532,14 +535,15 @@ class Inspector:
                         mine.append(p.get("WIRPageIdentifierKey"))
                     elif not u.fragment and u.path in ("", "/"):
                         typed.append(p.get("WIRPageIdentifierKey"))
-        self.lists[app] = mine + typed
+        self.lists[app] = sorted(mine, reverse=True) + typed         # the page that was opened last comes first
+        (self.coded.add if mine and self.mark else self.coded.discard)(app)
 
     def safari(self, seconds=4):
-        """The names under which Safari takes part; raises if the inspector says nothing."""
+        """The names under which the BROWSERS take part; raises if the inspector says nothing."""
         end = time.time() + seconds
         with self.turn:
             while time.time() < end and not self.over:
-                found = [k for k, v in self.apps.items() if v["bundle"] == SAFARI]
+                found = [k for k, v in self.apps.items() if v["bundle"] in BROWSERS]
                 if found:
                     return found + [k for k, v in self.apps.items() if v["host"] in found and k not in found]
                 self.turn.wait(0.3)
@@ -551,14 +555,35 @@ class Inspector:
         """(app, page number) of the page that was opened for PinDown."""
         end = time.time() + seconds
         while time.time() < end:
-            for app in self.safari(max(1, end - time.time())):
+            apps = self.safari(max(1, end - time.time()))
+            for app in apps:
                 self.tell("_rpc_forwardGetListing:", WIRApplicationIdentifierKey=app)
             with self.turn:
-                self.turn.wait_for(lambda: any(self.lists.values()) or self.over, 1)
-                for app, mine in self.lists.items():
-                    if mine:
-                        return app, mine[0]
+                self.turn.wait_for(lambda: all(a in self.lists for a in apps) or self.over, 1)
+                best = self._best()
+                if best:
+                    return best
         raise Trouble("no_page")
+
+    def _best(self):
+        """Of several such pages: one with our code, then one in the app that is in front."""
+        held = [a for a, pages in self.lists.items() if pages]
+        if not held:
+            return None
+        app = max(held, key=lambda a: (a in self.coded, bool(self.apps.get(a, {}).get("active"))))
+        return app, self.lists[app][0]
+
+    def moved(self, app, number):
+        """While the page is not in front: has it been opened again, somewhere else? Asks every other second."""
+        if time.time() - self.asked > 2:
+            self.asked = time.time()
+            with self.turn:
+                apps = [k for k, v in self.apps.items() if v["bundle"] in BROWSERS or v["host"] in self.lists]
+            for a in apps:
+                self.tell("_rpc_forwardGetListing:", WIRApplicationIdentifierKey=a)
+        with self.turn:
+            best = self._best()             # only to one in front: with the phone locked nothing is
+            return best not in (None, (app, number)) and bool(self.apps.get(best[0], {}).get("active"))
 
     def close(self):
         self.over = True
@@ -1260,6 +1285,8 @@ class Cable:
             while not page.gone and self._go_on:
                 if self.away:
                     fresh = False
+                    if inspector.moved(page.app, page.number):
+                        return              # the next visit takes the new one
                     time.sleep(0.1)
                     continue
                 try:
