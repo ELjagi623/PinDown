@@ -13,7 +13,7 @@ import time
 
 import webview
 
-from . import __version__, after, bridge, checksum, core, extra, gone, guide, kinds, manager, net, orders, pages, places, scheme, sending, startup, taskbar, torrent, update
+from . import __version__, after, bridge, checksum, core, extra, gone, guide, kinds, manager, net, orders, others, pages, places, scheme, sending, startup, taskbar, torrent, update
 
 if sys.platform == "darwin":
     from . import mac
@@ -24,6 +24,7 @@ SETTINGS = os.path.join(core.HOME, "settings.json")
 WINDOWS, MAC = core.WINDOWS, sys.platform == "darwin"
 EXTENSION = os.path.join(HERE, "extension") if hasattr(sys, "_MEIPASS") else os.path.join(os.path.dirname(HERE), "extension")
 CARD = (372, 136)
+CARD_MORE = (372, 172)                       # with a row for other download programs
 ASK, REPLY = 12, 14                         # seconds: browsers wait 15 and then download by themselves
 PROGRESS, FINISHED, OFFER, FAILED, OFFER_UPDATE = 4, 4, 8, 10, 15     # seconds a card stays
 GRACE = 60                                  # seconds to change one's mind before the computer sleeps or shuts down
@@ -106,7 +107,7 @@ def _load():
          "updates": "on", "update_told": "", "version_seen": "", "startup": "on", "share": "on", "near": "off", "receive": "on", "phone_see": "on",
          "guide": "off", "browsers": "", "proxy": "system", "proxy_address": "",
          "look": "system", "zoom": "1", "place": "", "startup_told": "off", "browser_folder": "",
-         "steam": "off", "steam_refused": "", "source": "off", **extra.NEW}
+         "steam": "off", "steam_refused": "", "source": "off", "other_program": "", **extra.NEW}
     usual = dict(s)
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -342,7 +343,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         if link.lower().startswith("magnet:"):      # asking what is in it means talking to strangers: only when wanted
             named = core.urllib.parse.parse_qs(link.partition("?")[2]).get("dn")
             self._offer = {"link": link, "state": "ok", "title": named[0] if named else self._t("magnet"), "count": 1, "size": 0,
-                           "variants": True, "note": self._t("magnet") if named else ""}
+                           "variants": True, "note": self._t("magnet") if named else "", "address": link, "others": self._offers(link)}
             self._pop("offer", OFFER, **self._offer)
             return
         mine = self._offer = {"link": link, "state": "busy"}
@@ -359,6 +360,11 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             return
         self._offer = {"link": link, "state": "ok", "title": r["title"], "count": len(r["files"]),
                        "size": sum(max(f["size"], 0) for f in r["files"]), "variants": r["variants"]}
+        address = link if r["torrent"] else ""
+        if not address and len(r["files"]) == 1 and not (r["variants"] or r["stream"] or r["live"]):
+            address = getattr(self._list.found.get(link, ("", [None]))[1][0], "page_url", link)
+        if address:
+            self._offer.update(address=address, others=self._offers(address, r["title"]))
         self._pop("offer", OFFER, **self._offer)
 
     def _ended(self, task):
@@ -587,7 +593,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         if action == "ping":
             self._looking = time.time()
             running = [{k: r[k] for k in ("id", "title", "fraction", "speed", "left")} for r in self._list.running()]
-            return {"app": "PinDown", "extension": self._extension, "helpers": self._settings["helpers"], "note": self._why(), "running": running,
+            return {"app": "PinDown", "extension": self._extension, "language": self._settings["language"], "helpers": self._settings["helpers"], "note": self._why(), "running": running,
                     "devices": [{"name": d["name"] or self._t("computer" if d["kind"] == "pc" else "phone"), "kind": d["kind"],
                                  "state": d["state"]} for d in self._devices()],
                     "speed": sum(r["speed"] for r in running), "take": False}
@@ -653,8 +659,14 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             ready.set()
         threading.Thread(target=check, daemon=True).start()
         title = name or core.urllib.parse.urlsplit(link).path.rsplit("/", 1)[-1] or link
-        if not chosen and self._settings["ask_browser"] == "on" and not self._ask(title, size, began):
-            return {"take": False}
+        if not chosen and self._settings["ask_browser"] == "on":
+            answer = self._ask(title, size, began, link, name)
+            if answer == "copy":            # for a program of the user's choice: the browser stops if the link is there
+                return {"take": self._copy_link(link)}
+            if isinstance(answer, str):
+                return {"take": self._give(answer, link, name, title)}
+            if not answer:
+                return {"take": False}
         in_time = ready.wait(max(0.5, REPLY - (time.time() - began))) or chosen and ready.wait(12)
         if not in_time or "link" not in found:
             error = found.get("error")
@@ -729,15 +741,17 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             threading.Thread(target=work, daemon=True).start()
         return len(items)
 
-    def _ask(self, title, size, began):
-        """Show the question. Several downloads started together get one answer."""
+    def _ask(self, title, size, began, link, name):
+        """Show the question. Several downloads started together get one answer. Returns whether PinDown takes it, or the id
+        of the other program that gets it, or "copy"."""
         with self._asking:
             q = self._question
             if q and not q["done"].is_set():
                 q["count"], q["size"] = q["count"] + 1, q["size"] + size
             else:
                 q = self._question = {"done": threading.Event(), "take": False, "count": 1, "size": size}
-            self._pop("browser", ASK, title=title, count=q["count"], size=q["size"])
+            self._pop("browser", ASK, title=title, count=q["count"], size=q["size"],
+                      others=self._offers(link, name), copy=q["count"] == 1 and bool(others.kinds(link)))
         if not q["done"].wait(max(0, ASK + 1 - (time.time() - began))):
             q["done"].set()
             if self._card.get("mode") == "browser":
@@ -745,9 +759,81 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         return q["take"]
 
     def _answer(self, take):
-        if self._question:
+        if self._question and not self._question["done"].is_set():
             self._question["take"] = take
             self._question["done"].set()
+
+    # ---- other download programs, see others.py
+
+    def _offers(self, address, name=""):
+        return others.offers(address, self._settings["other_program"], self._t("thunder"), name)
+
+    def _give(self, program, address, name="", title=""):
+        """Hand a new download to another program. If that does not start, say so; the browser then keeps the file."""
+        if others.give(program, address, self._settings["other_program"], name):
+            return True
+        self._pop("failed", FAILED, title=title, error={"key": "other_failed", "values": {}})
+        return False
+
+    def _copy_link(self, link):
+        self._own = link                    # do not offer it again
+        return extra._copy_text(link)
+
+    def _address_for(self, id):
+        """(task, the address that another program can take, or "")."""
+        t = self._list._task(str(id))
+        if not t or t["status"] == "finished":
+            return t, ""
+
+        def look_up(link):
+            known = places.link(link, t["place"])
+            return self._list.found.get(known) or self._list.look_up(known, self._list.visitors.get(link))
+        kept = os.path.join(core.HOME, "torrents", core.re.sub(r"\W", "", t["torrent"]) + ".torrent") if t["torrent"] else ""
+        try:
+            return t, others.address_of(t, look_up, kept)
+        except Exception:                   # nothing more is known about it
+            return t, ""
+
+    def others_for(self, id):
+        """For the menu of a download: {"can": may it go elsewhere, "tools": [{"id", "name"}], "own": has one been chosen}."""
+        t = self._list._task(str(id))
+        can = bool(t) and t["status"] != "finished" and bool(t["torrent"] or others.kinds(t["link"]) and not t["stream"] and len(t["names"]) == 1)
+        what = t["link"] if can and others.kinds(t["link"]) else "magnet:?" if can else ""
+        return {"can": can, "tools": self._offers(what, t["names"][0]) if can else [], "own": others.usable(self._settings["other_program"])}
+
+    def hand_over(self, id, program):
+        """Give a download on the list to another program. PinDown pauses it and keeps what it has."""
+        t, address = self._address_for(id)
+        if not address or not others.give(program, address, self._settings["other_program"], t["names"][0]):
+            return {"error": {"key": "other_failed", "values": {}}}
+        self.pause([t["id"]])
+        name = next((o["name"] for o in self._offers(address, t["names"][0]) if o["id"] == program), "")
+        return {"name": name, "signed": bool(t["signed"])}
+
+    def other_tools(self):
+        """For the settings: what was found, and the program that the user has chosen."""
+        own = self._settings["other_program"]
+        return {"found": [others.title(k, v, self._t("thunder")) for k, v in others.found(own).items() if k != "own"],
+                "own": others.name_of(own) if others.usable(own) else ""}
+
+    def pick_program(self):
+        """Let the user choose a download program of their own. Returns as other_tools, or None if nothing was chosen."""
+        start = "/Applications" if MAC else os.environ.get("ProgramFiles", "")
+        picked = self._main.create_file_dialog(webview.FileDialog.OPEN, directory=start,
+                                               file_types=("Applications (*.app)" if MAC else "Programs (*.exe)",))
+        if not picked:
+            return None
+        program = os.path.normpath(picked[0] if isinstance(picked, (list, tuple)) else picked)
+        if not others.usable(program):
+            return None
+        self._settings["other_program"] = program
+        self._save()
+        return self.other_tools()
+
+    def forget_program(self):
+        self._settings["other_program"] = ""
+        self._save()
+        return self.other_tools()
 
     # ---- the card
 
@@ -767,6 +853,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         self._card = {"mode": mode, "serial": mine, "seconds": seconds, **more}
 
         def show():
+            self._size_card(bool(more.get("others") or more.get("copy")))
             new = self._corner in self._pages.gone or not self._corner.events.loaded.is_set()
             self._pages.wake(self._corner)
             if new:
@@ -779,6 +866,22 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
                 (self._desktop.card_in if self._desktop and not MAC else _place_in_corner)(self._corner)
         threading.Thread(target=show, daemon=True).start()
         return True
+
+    def _size_card(self, more):
+        """The card is higher while it has the row of other programs. Its lower right corner stays; on a Mac the upper one."""
+        width, height = CARD_MORE if more else CARD
+        try:
+            if MAC:
+                self._corner.resize(width, height)
+            elif WINDOWS:
+                u, h = ctypes.windll.user32, _handle(self._corner)
+                r, scale = (ctypes.c_long * 4)(), u.GetDpiForWindow(h) / 96
+                u.GetWindowRect(h, ctypes.byref(r))
+                w, high = int(width * scale), int(height * scale)
+                if (w, high) != (r[2] - r[0], r[3] - r[1]):     # without showing it or taking the keyboard
+                    u.SetWindowPos(h, None, r[2] - w, r[3] - high, w, high, 0x14)
+        except Exception:                   # the window is closing
+            pass
 
     def card(self):
         c = dict(self._card)
@@ -807,10 +910,19 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
     def card_press(self, button):
         c, first = self._card, button == "first"
         mode = c.get("mode")
-        if mode == "browser":
+        other = button[6:] if button.startswith("other:") else ""
+        if mode == "browser" and (other or button == "copy"):
+            self._answer(other or "copy")
+        elif mode == "offer" and other:
+            self._offer = None
+            self.card_close()
+            self._give(other, c["address"], c["title"], c["title"])
+            return
+        elif mode == "browser":
             self._answer(first)
-            self._card = {**c, "mode": "wait"} if first else c
+            self._card = {**c, "mode": "wait", "others": [], "copy": False} if first else c
             if first:                       # the next card follows as soon as the file was checked
+                self._size_card(False)
                 return
         elif mode == "offer":
             if first and not c["variants"]:
@@ -894,7 +1006,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         return s
 
     def set(self, key, value):
-        if key in self._settings and isinstance(value, str):
+        if key in self._settings and key != "other_program" and isinstance(value, str):      # see pick_program
             if not extra.good(key, value) or key not in extra.GOOD and value not in CHOICES.get(key, (value,)):
                 return
             self._settings[key] = value

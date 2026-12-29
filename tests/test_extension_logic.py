@@ -31,7 +31,7 @@ STORE = "a" * 32
 @unittest.skipUnless(shutil.which("node"), "Node is not installed")
 class ExtensionLogicTests(unittest.TestCase):
     def setUp(self):
-        self.asked, self.servers, self.ports = [], [], free()
+        self.asked, self.servers, self.ports, self.language = [], [], free(), "en"
         self.addCleanup(setattr, bridge, "STORE", bridge.STORE)
         bridge.STORE = ""
 
@@ -44,7 +44,7 @@ class ExtensionLogicTests(unittest.TestCase):
         def answer(action, data):
             if action != "ping":
                 self.asked.append((action, data))
-            return {"app": "PinDown", "extension": "9.9.9", "helpers": "auto", "note": "", "running": [], "devices": [], "take": True}
+            return {"app": "PinDown", "extension": "9.9.9", "language": self.language, "helpers": "auto", "note": "", "running": [], "devices": [], "take": True}
         server = bridge.start(answer, ports=self.ports)
         self.assertIsNotNone(server, "the ports of the test are in use")
         self.servers.append(server)
@@ -71,6 +71,10 @@ class ExtensionLogicTests(unittest.TestCase):
 
     def test_the_popup_starts_pindown_and_connects_by_itself(self):
         self.assertLess(self.case("start", start=self.pindown)["seconds"], 8)
+
+    def test_the_words_follow_pindown_unless_another_language_is_chosen(self):
+        self.language = "zh"
+        self.case("language", start=self.pindown)
 
     def test_a_start_that_is_not_possible_is_said(self):
         self.case("failed")

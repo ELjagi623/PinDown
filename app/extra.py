@@ -409,9 +409,17 @@ def _copy_files(paths):
     if sys.platform == "darwin":
         script = "set the clipboard to {" + ", ".join("POSIX file " + json.dumps(p, ensure_ascii=False) for p in paths[:1]) + "}"
         return subprocess.run(["osascript", "-e", script if len(paths) > 1 else script.replace("{", "").replace("}", "")], capture_output=True).returncode == 0
-    if not core.WINDOWS:
-        return False
-    data = _drop_list(paths)
+    return core.WINDOWS and _put(15, _drop_list(paths))     # CF_HDROP
+
+
+def _copy_text(text):
+    """Put a text on the clipboard. Returns whether that worked."""
+    if sys.platform == "darwin":
+        return subprocess.run(["pbcopy"], input=text.encode("utf-8"), env={**os.environ, "LC_CTYPE": "UTF-8"}).returncode == 0
+    return core.WINDOWS and _put(13, (text + "\0").encode("utf-16-le"))      # CF_UNICODETEXT
+
+
+def _put(kind, data):
     u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     k.GlobalAlloc.restype = k.GlobalLock.restype = ctypes.c_void_p
     k.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -430,7 +438,7 @@ def _copy_files(paths):
         return False
     try:
         u.EmptyClipboard()
-        if u.SetClipboardData(15, place):       # CF_HDROP; from now on it belongs to Windows
+        if u.SetClipboardData(kind, place):     # from now on it belongs to Windows
             return True
         k.GlobalFree(place)
         return False

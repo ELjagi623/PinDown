@@ -66,14 +66,32 @@ chrome.runtime.onMessageExternal.addListener((m, sender, reply) => {
   else if (m?.do === "look") aside();                               // the store's copy has just arrived
 });
 
-async function menus(none) {
-  await chrome.contextMenus.removeAll();
-  if (none) return;
-  chrome.contextMenus.create({ id: "link", title: chrome.i18n.getMessage("menu"), contexts: ["link", "image", "video", "audio"] });
-  chrome.contextMenus.create({ id: "chosen", title: chrome.i18n.getMessage("menu_chosen"), contexts: ["selection"] });
-  chrome.contextMenus.create({ id: "all", title: chrome.i18n.getMessage("menu_all"), contexts: ["page"] });
-  chrome.contextMenus.create({ id: "grab", title: chrome.i18n.getMessage("menu_grab"), contexts: ["page"] });
+let building = Promise.resolve();               // one after the other: two at once would both make the same entries
+function menus(none) {
+  return building = building.then(async () => {
+    await readWords();
+    await chrome.contextMenus.removeAll();
+    if (none) return;
+    chrome.contextMenus.create({ id: "link", title: word("menu"), contexts: ["link", "image", "video", "audio"] });
+    chrome.contextMenus.create({ id: "chosen", title: word("menu_chosen"), contexts: ["selection"] });
+    chrome.contextMenus.create({ id: "all", title: word("menu_all"), contexts: ["page"] });
+    chrome.contextMenus.create({ id: "grab", title: word("menu_grab"), contexts: ["page"] });
+  }).catch(() => {});
 }
+
+// ---- language: what was chosen in the pop-up, else PinDown's, else the browser's
+
+async function speak() {
+  const { language, appLanguage } = await chrome.storage.local.get(["language", "appLanguage"]);
+  const lang = language || appLanguage || (chrome.i18n.getUILanguage().startsWith("zh") ? "zh" : "en");
+  const r = await fetch(chrome.runtime.getURL(`_locales/${lang === "zh" ? "zh_CN" : "en"}/messages.json`));
+  await chrome.storage.local.set({ lang, words: await r.json() });
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes.language || changes.appLanguage) speak().catch(() => {});
+  if (changes.words) chrome.storage.local.get("aside").then((s) => menus(s.aside));
+});
 
 // ---- a site wants to see the cookies again
 // PinDown never saves them, so after a restart it lacks those for what is not finished. They are given only for addresses that
@@ -143,6 +161,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
+  await speak().catch(() => {});                // also after an update, which may bring new words
   await menus((await chrome.storage.local.get("aside")).aside);
   ask("ping", {}, 3).then(aside);
   if (FROM_STORE) chrome.runtime.sendMessage(FOLDER, { do: "look" }).catch(() => {});

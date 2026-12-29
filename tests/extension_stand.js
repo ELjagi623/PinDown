@@ -24,7 +24,7 @@ async function until(what, seconds = 20) {
 const installed = new Map();                    // ID: the copy
 
 function event() { const all = []; return { all, addListener: (f) => all.push(f) }; }
-function area() {
+function area(changed = () => {}) {
   let data = {};
   const copy = (v) => JSON.parse(JSON.stringify(v));
   return {
@@ -33,7 +33,14 @@ function area() {
       const asked = typeof k === "string" ? [[k]] : Array.isArray(k) ? k.map((x) => [x]) : Object.entries(k);
       return copy(Object.fromEntries(asked.flatMap(([key, usual]) => key in data ? [[key, data[key]]] : usual === undefined ? [] : [[key, usual]])));
     },
-    async set(v) { Object.assign(data, copy(v)); },
+    async set(v) {                              // like the browser: only what differs is told
+      const changes = {};
+      for (const [key, value] of Object.entries(copy(v))) {
+        if (JSON.stringify(data[key]) !== JSON.stringify(value)) changes[key] = { newValue: value };
+        data[key] = value;
+      }
+      if (Object.keys(changes).length) queueMicrotask(() => changed(changes));
+    },
     async remove(k) { for (const x of [k].flat()) delete data[x]; },
   };
 }
@@ -43,6 +50,8 @@ function globals(id, chrome) {
     chrome, console, URL, TextEncoder, TextDecoder, atob, btoa, crypto, AbortSignal, setTimeout, clearTimeout,
     navigator: { userAgent: "Mozilla/5.0 Edg/150.0", platform: "Win32" },
     fetch(url, init) {
+      const own = String(url).startsWith(`chrome-extension://${id}/`);      // a file of the extension itself
+      if (own) return Promise.resolve({ ok: true, json: async () => JSON.parse(read(new URL(url).pathname.slice(1))) });
       const u = new URL(url);                   // never anything but the ports of this test: a real PinDown may be running
       assert(u.hostname === "127.0.0.1" && PORTS.includes(+u.port), "the test must not ask " + url);
       return fetch(url, { ...init, headers: { ...init.headers, Origin: `chrome-extension://${id}`, "User-Agent": "Mozilla/5.0 Edg/150.0" } });
@@ -61,11 +70,11 @@ function script(context, name) {
 
 /** A copy of the extension with its background running. */
 function install(id, store = false) {
-  const it = { id, menus: [], alarms: new Map(), reloads: 0, cancelled: [], events: {} };
+  const it = { id, menus: [], titles: [], alarms: new Map(), reloads: 0, cancelled: [], events: {} };
   const on = (name) => it.events[name] = event();
   it.chrome = {
     runtime: {
-      id, getManifest: () => ({ version: "1.6.0", ...(store && { update_url: "https://edge.example/crx" }) }),
+      id, getURL: (file) => `chrome-extension://${id}/${file}`, getManifest: () => ({ version: "1.6.0", ...(store && { update_url: "https://edge.example/crx" }) }),
       onInstalled: on("installed"), onStartup: on("startup"), onMessage: on("message"), onMessageExternal: on("external"),
       reload: () => it.reloads++,
       sendMessage(to, message) {
@@ -77,15 +86,15 @@ function install(id, store = false) {
         });
       },
     },
-    storage: { local: area(), session: area() },
-    contextMenus: { removeAll: async () => { it.menus = []; }, create: (m) => it.menus.push(m.id), onClicked: on("menu") },
+    storage: { onChanged: on("stored"), local: area((c) => { for (const f of it.events.stored.all) f(c, "local"); }), session: area() },
+    contextMenus: { removeAll: async () => { it.menus = []; it.titles = []; }, create: (m) => { it.menus.push(m.id); it.titles.push(m.title); }, onClicked: on("menu") },
     downloads: { onDeterminingFilename: on("download"), cancel: async (n) => it.cancelled.push(n), erase: async () => {} },
     alarms: { create: async (n, how) => it.alarms.set(n, how), get: async (n) => it.alarms.get(n), clear: async (n) => it.alarms.delete(n), onAlarm: on("alarm") },
     cookies: { getAll: async () => [], getAllCookieStores: async () => [] },
     webRequest: { onResponseStarted: on("response") },
     tabs: { onRemoved: on("removed"), query: async () => [], sendMessage: async () => {}, get: async (n) => ({ id: n, incognito: false }) },
     action: { setBadgeText() {}, setBadgeTextColor() {}, setBadgeBackgroundColor() {} },
-    i18n: { getMessage: (k) => k }, scripting: { executeScript: async () => [] },
+    i18n: { getMessage: (k) => k, getUILanguage: () => "en-US" }, scripting: { executeScript: async () => [] },
   };
   it.context = vm.createContext(globals(id, it.chrome));
   it.context.importScripts = (name) => script(it.context, name);
@@ -191,6 +200,24 @@ const CASES = {
       await sleep(300);
     }
     assert(!(await it.chrome.storage.local.get("waiting")).waiting);
+  },
+  async language() {                            // PinDown's, unless another is chosen in the pop-up
+    const it = install(FOLDER);
+    await Promise.all(it.events.installed.all.map((f) => f({ reason: "install" })));
+    await until(() => it.titles[0] === "Download with PinDown");       // the browser's, while PinDown has not been met
+    await tell("start");                        // a PinDown that is set to Chinese
+    await it.run("ask('ping', {}, 10)");
+    await until(() => it.titles[0] === "使用 PinDown 下载");
+    const p = popup(it);
+    await until(() => p.$("#state").textContent === "已连接");
+    await it.chrome.storage.local.set({ language: "en" });             // what a press on "English" does
+    await until(() => it.titles[0] === "Download with PinDown" && p.$("#state").textContent === "Connected");
+    await it.run("ask('ping', {}, 10)");        // PinDown's language does not take it back
+    await sleep(300);
+    assert.strictEqual(it.titles[0], "Download with PinDown");
+    await it.chrome.storage.local.set({ language: "" });               // follow PinDown again
+    await until(() => it.titles[0] === "使用 PinDown 下载" && p.$("#state").textContent === "已连接");
+    assert.strictEqual(it.menus.length, 4);
   },
   async copies() {
     const folder = install(FOLDER), store = install(STORE, true);

@@ -4,7 +4,9 @@
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
   if (globalThis.pindown?.alive() || chrome.extension.inIncognitoContext || YOUTUBE.test(location.hostname)) return;
 
-  const t = chrome.i18n.getMessage;
+  const t = word;
+  readWords().catch(() => {});
+  chrome.storage.onChanged.addListener((changes) => { if (changes.words && alive()) readWords(); });
   const top = location.ancestorOrigins?.length ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : location.origin;
   const here = site(top);
   if (YOUTUBE.test(here)) return;

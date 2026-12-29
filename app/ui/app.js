@@ -535,6 +535,7 @@ function forOne(x, left, top, alignRight) {
   if (finished && x.names.length === 1) items.push(["verify_file", () => verifyItem(x)]);
   items.push(["details", () => details(x)]);
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
+  if (!finished && x.link) items.push(["other_download", () => otherMenu(x, left, top, alignRight), { more: true }]);
   if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
   if (halted && x.page) items.push(["open_page", () => api.open_page(x.id)]);
   if (halted) items.push(["new_link", () => openNew("", x)]);
@@ -542,6 +543,18 @@ function forOne(x, left, top, alignRight) {
   items.push(null, [finished ? "remove" : "remove_unfinished", () => takeOff([x])]);
   if (finished && settings.windows) items.push(["trash", () => act(api.trash(x.id)), { danger: true }]);
   return items;
+}
+/* Give a download to another program, see others.py. */
+async function otherMenu(x, left, top, alignRight) {
+  const r = await api.others_for(x.id);
+  if (!r.can) return toast(t("other_not"));
+  const items = r.tools.map((o) => ["", () => handOver(x, o.id), { text: o.name }]);
+  if (!r.own) items.push(...(items.length ? [null] : []), ["other_add", async () => { if ((await api.pick_program())?.own) handOver(x, "own"); }]);
+  showMenu(items, left, top, alignRight);
+}
+async function handOver(x, program) {
+  const r = await api.hand_over(x.id, program);
+  toast(r.error ? problem(r.error) : t(r.signed ? "other_signed" : "other_handed", { name: r.name }));
 }
 function showMenu(items, left, top, alignRight) {
   const menu = $("#menu");
@@ -916,10 +929,20 @@ function translate() {
   $("#helpers-note").textContent = t(`helpers_${settings.helpers}`);
   drawProxy();
   drawBrowsers();
+  drawOtherTools();
   drawList(); drawSpeed(); drawOffer();
 }
+/* Other download programs: what was found, and the one the user has chosen. */
+let otherTools = { found: [], own: "" };
+function drawOtherTools() {
+  const names = [...otherTools.found, ...(otherTools.own ? [otherTools.own] : [])];
+  $("#other-note").textContent = names.length ? t("other_found", { names: names.join(lang === "zh" ? "、" : ", ") }) : t("other_none");
+  $("#other-pick").textContent = t(otherTools.own ? "other_forget" : "other_add");
+}
+$("#other-pick").onclick = async () => { otherTools = (await (otherTools.own ? api.forget_program() : api.pick_program())) || otherTools; drawOtherTools(); };
 $("#open-settings").onclick = async () => {
   Object.assign(settings, (await api.boot()).settings);
+  otherTools = await api.other_tools();
   for (const c of $$("[data-setting]")) c.checked = settings[c.dataset.setting] === "on";
   $("#proxy-address").value = settings.proxy_address;
   $("#zoom").value = now.zoom || settings.zoom;

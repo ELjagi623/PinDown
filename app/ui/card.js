@@ -60,6 +60,28 @@ function draw() {
   $("#second").hidden = !look.second;
   if (look.second) put($("#second"), t(look.second));
   $("#first").disabled = card.mode === "wait";
+  drawOthers();
+}
+
+/* Other download programs, and the link for any of them: [what to press, its words]. Built anew only when they differ, so
+   that a button does not change under the pointer. */
+function drawOthers() {
+  const all = card.mode === "browser" || card.mode === "offer" ? [...(card.others || []).map((o) => ["other:" + o.id, o.name]),
+    ...(card.copy ? [["copy", t("copy_link")]] : [])] : [];
+  const row = $("#others"), key = JSON.stringify([lang, all]);
+  row.hidden = !all.length;
+  if (row.dataset.key === key) return;
+  row.dataset.key = key;
+  row.classList.toggle("many", all.length > 3);
+  put(row.firstElementChild, t("other_use"));
+  while (row.children.length > 1) row.lastChild.remove();
+  row.append(...all.map(([what, words]) => {
+    const b = document.createElement("button");
+    b.className = what === "other:own" ? "quiet own" : "quiet";
+    b.textContent = b.title = words;
+    b.onclick = () => api.card_press(what).then(tick);
+    return b;
+  }));
 }
 
 /* What comes in is new: its parts follow each other in. */

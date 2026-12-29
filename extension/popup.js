@@ -1,7 +1,4 @@
-const $ = (s) => document.querySelector(s), t = chrome.i18n.getMessage;
-const zh = chrome.i18n.getUILanguage().startsWith("zh");
-document.documentElement.lang = chrome.i18n.getUILanguage();
-for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
+const $ = (s) => document.querySelector(s), t = word;
 
 const make = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
 const amount = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : n >= 1e7 ? Math.round(n / 1e6) + " MB" : n >= 1e5 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
@@ -12,10 +9,8 @@ function view(id) {
   for (const m of document.querySelectorAll("main")) m.hidden = m.id !== id;
   document.body.className = id === "files" ? "wide" : "";
 }
-for (const b of document.querySelectorAll(".back")) { b.onclick = () => view("home"); b.title = b.ariaLabel = t("back"); }
+for (const b of document.querySelectorAll(".back")) b.onclick = () => view("home");
 $("#to-rules").onclick = () => { drawRules(); view("rules"); };
-$("#bypass").textContent = t("bypass", /Mac/.test(navigator.platform) ? "Option" : "Alt");
-$("#to-rules").title = $("#to-rules").ariaLabel = t("rules");
 $("#to-files").onclick = () => { drawKinds(); view("files"); };
 $("#devices").onclick = () => ask("show").then(() => close());
 
@@ -159,14 +154,47 @@ $("#add").onsubmit = (e) => {
   if (!h) return $("#new").select();
   if (!r[listed()].includes(h)) change({ [listed()]: [...r[listed()], h] });
 };
-$("#add button").title = $("#add button").ariaLabel = t("add");
-for (const n of [0, 1, 10, 100]) {
-  const b = make("button", { value: n, textContent: n ? `< ${n} MB` : t("never"), role: "radio" });
+const sizes = [0, 1, 10, 100].map((n) => {
+  const b = make("button", { value: n, textContent: n ? `< ${n} MB` : "", role: "radio" });
   b.onclick = () => change({ small: n });
   $("#small").append(b);
-}
+  return b;
+});
 $("#videos").onchange = (e) => change({ button: e.target.checked });
 $("#video-site").onchange = (e) => change({ quiet: e.target.checked ? without(r.quiet) : [...r.quiet, host] });
+
+// ---- language: "" follows PinDown
+
+const languages = [["", ""], ["zh", "中文"], ["en", "English"]].map(([value, name]) => {
+  const b = make("button", { value, textContent: name, role: "radio" });
+  b.onclick = () => chrome.storage.local.set({ language: value });
+  $("#language").append(b);
+  return b;
+});
+
+/** Everything that is written once. What changes is written anew by itself. */
+async function translate() {
+  await readWords();
+  const { lang, language = "" } = await chrome.storage.local.get(["lang", "language"]);
+  document.documentElement.lang = lang || chrome.i18n.getUILanguage();
+  for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.dataset.t);
+  for (const b of document.querySelectorAll(".back")) b.title = b.ariaLabel = t("back");
+  $("#bypass").textContent = t("bypass", /Mac/.test(navigator.platform) ? "Option" : "Alt");
+  $("#to-rules").title = $("#to-rules").ariaLabel = t("rules");
+  $("#add button").title = $("#add button").ariaLabel = t("add");
+  sizes[0].textContent = t("never");
+  languages[0].textContent = t("language_app");
+  for (const b of languages) b.ariaChecked = String(b.value === language);
+}
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== "local" || !changes.words && !changes.language) return;
+  await translate();
+  if (!r) return;
+  drawHome();
+  drawRules();
+  if (items.length) drawKinds();
+  $("#count").textContent = items.length || t("no_files");
+});
 
 // ---- files on this page
 
@@ -238,6 +266,7 @@ $("#get").onclick = async () => {
 };
 
 (async () => {
+  await translate();
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   try { if (/^https?:/.test(tab.url)) host = site(tab.url); } catch { /* no address */ }
   r = await rules();

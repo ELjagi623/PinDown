@@ -32,6 +32,7 @@ async function ask(action, data = {}, seconds = 28) {
       if (r.ok) {
         const answer = await r.json();
         if (action === "ping" && typeof answer.store === "string") await chrome.storage.local.set({ store: answer.store });
+        if (action === "ping") await heard(answer);
         return answer;
       }
       if (r.status === 500) return null;               // it tried and failed: asking again could take the file twice
@@ -40,6 +41,23 @@ async function ask(action, data = {}, seconds = 28) {
     }
   }
   return null;
+}
+
+// ---- words
+// chrome.i18n only knows the browser's language. Another one is chosen in the pop-up or follows PinDown's, see speak() in
+// background.js; its words are kept in storage, where every part of the extension finds them.
+
+var WORDS = globalThis.WORDS || {};
+function word(key, value) {
+  const found = WORDS[key]?.message;
+  return found === undefined ? chrome.i18n.getMessage(key, value) : found.replace("$1", () => value ?? "");
+}
+async function readWords() { WORDS = (await chrome.storage.local.get("words")).words || {}; }
+/** PinDown says its language with each ping. */
+async function heard({ language }) {
+  if (language !== "zh" && language !== "en") return;
+  const { appLanguage } = await chrome.storage.local.get("appLanguage");
+  if (appLanguage !== language) await chrome.storage.local.set({ appLanguage: language });
 }
 
 // ---- rules

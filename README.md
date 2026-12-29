@@ -50,6 +50,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Site grabber**: searches a website for files, with filters for types, addresses and sizes, or saves its pages for offline reading. Searches can be kept as projects.
 - **Several links at once**: paste a list of links, or an address with a counter such as `file[001-100].zip`; PinDown checks each one and adds them together. Lists can be imported and exported as text or `.ef2` files.
 - **Links of other download managers**: opens `thunder://`, `flashget://` and `qqdl://` links, whether they contain a web, FTP or magnet link. The browser extension takes over clicks on them, as on magnet links.
+- **Other download tools**: hand a download to Thunder, IDM, qBittorrent or a program of your choice, from the pop-up when it starts or from the menu of an unfinished task, or copy its link. Only the address is passed on, so files that require sign-in may fail there. Thunder takes web links, magnet links and torrents, IDM web links, qBittorrent magnet links and torrents.
 - **Settings for individual sites**: user name and password, number of connections, browser identification and referring page.
 - **More control over files**: own file types with their folders, the contents of a ZIP archive before the download, a virus check afterwards, renaming, moving and notes.
 - **Data allowance**: downloads pause once a set amount has been reached within a set period.
@@ -160,7 +161,7 @@ When PinDown is opened for the first time, it offers to connect Microsoft Edge o
 
 Keep Developer mode turned on, otherwise the browser may disable the extension. PinDown keeps the extension in the folder `.pindown/extension` of your user account and updates it there.
 
-The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual, and the pop-up of the extension can start PinDown. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link. Hold Insert to download it with PinDown regardless of the rules.
+The extension hands downloads to PinDown, including files that require you to be signed in. If PinDown is not running, the browser downloads as usual, and the pop-up of the extension can start PinDown. Rules determine which sites and file sizes are taken over. To download a file with the browser instead, hold Alt (Option on a Mac) while clicking the link. Hold Insert to download it with PinDown regardless of the rules. The extension uses the language of PinDown; its settings also offer Chinese and English.
 
 The context menu of a page downloads the selected links or all files of the page, or searches the whole site. In **Settings > Browser**, you can have PinDown ask for the name and folder of every download, and list file types that stay with the browser.
 
