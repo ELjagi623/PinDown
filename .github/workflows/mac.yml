@@ -17,6 +17,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - run: pip install -q -r requirements.txt pillow
+      # The small program that a phone on the cable runs for torrents. It is not in the repository;
+      # android\build.ps1 -RelayOnly makes it the same way on Windows.
+      - name: Phone helper
+        run: |
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          platform="$ANDROID_HOME/platforms/$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)/android.jar"
+          mkdir -p android/out/relay app/native
+          "$JAVA_HOME/bin/javac" -nowarn -encoding UTF-8 --release 11 -cp "$platform" -d android/out/relay android/relay/Relay.java
+          "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$platform" --output android/out/relay android/out/relay/*.class
+          cp android/out/relay/classes.dex app/native/relay.dex
       - name: Tests
         run: python -u tests/all.py
       - name: Window
@@ -25,6 +35,9 @@ jobs:
           python tests/look_mac.py pictures && python tests/look_mac.py pictures --background
       - name: Build
         run: ./build_mac.sh
+      - name: The phone helper and the extension are inside
+        run: |
+          find dist/PinDown.app -name relay.dex | grep . && grep -h '"version"' "$(find dist/PinDown.app -name manifest.json -path '*extension*' | head -1)"
       - name: The built app starts, with and without a window
         run: |
           mkdir -p pictures "$RUNNER_TEMP/home"; export HOME="$RUNNER_TEMP/home"
