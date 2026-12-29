@@ -2,6 +2,10 @@
 name: Mac
 on:
   workflow_dispatch:                 # only by hand
+    inputs:
+      tests:
+        description: 'Tests to run, such as "test_play test_queues". Empty: all of them.'
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -28,7 +32,9 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$platform" --output android/out/relay android/out/relay/*.class
           cp android/out/relay/classes.dex app/native/relay.dex
       - name: Tests
-        run: python -u tests/all.py
+        env:
+          ONLY: ${{ inputs.tests }}
+        run: python -u tests/all.py $ONLY
       - name: Window
         if: always()
         run: |

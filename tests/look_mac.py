@@ -120,6 +120,13 @@ def drive(api, hidden):
     shot("6-card")
     api.card_close()
     check("the card leaves", until(lambda: not api._corner.native.isVisible()))
+    api._pop("browser", 30, title="PinDown test.zip", count=1, size=1000, others=[], copy=True)
+    high = lambda: api._corner.native.frame().size.height
+    check("the card with other programs is higher", until(lambda: api._corner.native.isVisible() and high() == W.CARD_MORE[1]))
+    check("and has its row", until(lambda: api._corner.evaluate_js("!document.querySelector('#others').hidden")))
+    shot("7-card-others")
+    api.card_close()
+    check("that card leaves", until(lambda: not api._corner.native.isVisible()))
     api._show()
     check("the window comes back", until(seen))
     b.close()
@@ -155,6 +162,7 @@ def body():
     except Exception:
         traceback.print_exc()
         bad.append("error")
+    time.sleep(2)                           # what still asks a page something must be done before the pages go
     print("OK" if not bad else f"FAILED {bad}", flush=True)
     api.quit()
 
