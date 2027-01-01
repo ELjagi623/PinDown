@@ -18,7 +18,7 @@ def category_of(files, sub):
     """`sub` is the folder name of a whole repository, empty for a single file."""
     if any(getattr(f, "stream", False) for f in files):
         return "music" if getattr(files[0], "path", "").lower().endswith(".m4a") else "video"
-    if sub and not any(getattr(f, "torrent", "") or getattr(f, "release", False) for f in files):
+    if sub and not any(getattr(f, "torrent", "") or getattr(f, "release", False) or getattr(f, "netdisk", "") for f in files):
         return "models"
     name = max(files, key=lambda f: f.size).path.lower()
     if after.volume(name) and after.volume(name)[0][2] in ("split", "part", "old"):      # .7z.001 or .r00 as well
@@ -210,7 +210,7 @@ class Manager(gone.Again):
         if visitor:
             self.visitors[self.address(link)] = visitor
         visitor = core.introduced(link, visitor or self.visitors.get(self.address(link)))
-        if streams and not ftp.is_ftp(link) and streams.is_stream(link):
+        if streams and not ftp.is_ftp(link) and not link.lower().startswith("netdisk://") and streams.is_stream(link):
             try:
                 link, visitor = core.signed(*core.links.split(link), visitor)
             except ValueError:
@@ -328,7 +328,8 @@ class Manager(gone.Again):
                 wanted = os.path.basename(core.safe_path(name)) if name else names[0]
                 renamed = self._free_name(folder, wanted)
                 renamed = None if renamed == names[0] else renamed
-            title = renamed or (names[0] if len(files) == 1 else sub if torrent or release else sub.replace("_", "/", 1))
+            as_named = torrent or release or getattr(files[0], "netdisk", "")        # else a repository: "owner_name"
+            title = renamed or (names[0] if len(files) == 1 else sub if as_named else sub.replace("_", "/", 1))
             task = {"id": f"{time.time_ns():x}", "link": link, "title": title.replace(os.sep, "/"), "names": names,
                     "renamed": renamed, "folder": folder, "category": category, "status": "waiting",
                     "size": sum(max(f.size, 0) for f in files), "done": 0, "added": time.time(), "ended": None,
@@ -923,6 +924,8 @@ class Manager(gone.Again):
         q = self.queues.get(t["queue"])
         if not q or not self.queues.active(q["id"]) or t["tries"] >= int(q["tries"]):
             return False
+        if (t["error"] or {}).get("key") == "pan_bad_checksum":      # each attempt would keep another copy
+            return False
         t["tries"], t["status"], t["error"], t["start"] = t["tries"] + 1, "waiting", None, time.time() + self.PAUSE
         self.tasks.remove(t)
         self.tasks.insert(0, t)
@@ -1209,6 +1212,8 @@ class _Running:
                 names = [t["renamed"] or names[0]] if len(files) == 1 else names
                 job = core._torrents().TorrentDownload(core._torrents().renamed(files, names), t["folder"], self.manager.settings.get("helpers", "auto"),
                                                        self.manager.fair_share(t["id"]), t["done"])
+            elif (t["renamed"] or f.path != names[0]) and getattr(f, "netdisk", ""):
+                files = [f.named(t["renamed"] or names[0])]
             elif t["renamed"] or f.path != names[0]:
                 mark, files = f.mark, [core.RemoteFile(f.page_url, t["renamed"] or names[0], f.size, f.sha256, f.git_sha1, f.etag,
                                                        f.ranges, f.visitor, f.private)]

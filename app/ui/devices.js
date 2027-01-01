@@ -46,10 +46,10 @@ $("#network-yes").onclick = async () => {
   if ($("#settings").open) drawKnown(await api.pairing());
 };
 
-/* What PinDown is special for is said in the main window as long as nobody has been added. */
+/* What PinDown is special for is said in the main window as long as nobody has been added. "Add a device" at the foot of
+   the side bar is always there. */
 function drawAlone() {
   const alone = settings.helpers !== "off" && now.devices.length === 1 && !(now.absent || []).length;
-  $("#add-other").hidden = !alone;
   $("#special").hidden = !alone || tasks.length > 0;
 }
 

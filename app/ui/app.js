@@ -183,6 +183,9 @@ function describe(x) {
   if (l.recorded != null) return [t("recording", { t: time(l.recorded, true) }), size(l.done), rate(l.pc)];
   return [l.play ? t("play_preparing") : "", part, rate(l.pc + l.phone), x.limit !== "0" ? t("limited", { v: x.limit }) : "", l.peers != null ? t("torrent_peers", { n: l.peers }) : "", l.left && l.took > 5 ? t("left", { t: time(l.left) }) : ""];
 }
+/* A download from a netdisk that has stopped for want of the user: the words of the button that helps, see pan.js. */
+const panFix = (x) => x.status === "error" && x.link?.startsWith("netdisk://") ? { pan_login: "sign_in", pan_verify: "pan_verify_do" }[x.error?.key] : undefined;
+const panMend = (x) => panSignIn(x.link.slice("netdisk://".length).split("/")[0], x.error.key === "pan_verify");
 const rows = new Map();
 function makeRow(x) {
   const li = document.createElement("li");
@@ -190,7 +193,7 @@ function makeRow(x) {
   li.dataset.id = x.id;
   li.innerHTML = `<span class="tile" title="${t("select")}">${typeIcon(x.category)}<i></i></span><div class="grow"><p class="title"></p>
     <div class="bar"><i></i></div><p class="meta"></p></div><b class="percent"></b>
-    <button class="icon main"></button><button class="icon more">${icon("more")}</button>`;
+    <button class="text fix" hidden></button><button class="icon main"></button><button class="icon more">${icon("more")}</button>`;
   return li;
 }
 function updateRow(x) {
@@ -204,6 +207,9 @@ function updateRow(x) {
   put($(".meta", li), line(x, saved(x)));
   $(".bar i", li).style.transform = `translateX(${(f - 1) * 100}%)`;
   put($(".percent", li), x.status === "finished" || !total ? "" : Math.floor(f * 100) + "%");
+  const fix = $(".fix", li), words = panFix(x);
+  fix.hidden = !words;
+  if (words) put(fix, t(words));
   const button = $(".main", li);
   if (button.dataset.action !== action) {
     button.dataset.action = action;
@@ -233,7 +239,7 @@ function drawList() {
   $("#empty").hidden = show.length > 0;
   $("#empty").classList.toggle("first", !tasks.length);
   put($("#empty p"), t(tasks.length ? "nothing_here" : "empty"));
-  for (const b of $$("nav button")) {
+  for (const b of $$("nav button[data-view]")) {
     const n = tasks.filter((x) => matches(x, b.dataset.view)).length;
     put($("small", b), n ? String(n) : "");
     b.setAttribute("aria-current", b.dataset.view === view);
@@ -389,7 +395,7 @@ function letGo(here) {
 let resting = false;
 window.seen = () => { if (resting) { resting = false; poll(); } };
 document.addEventListener("visibilitychange", () => { if (!document.hidden) seen(); });
-window.mayRest = () => !$("#new").open;                 // PinDown wants to let this page go: what was typed must stay
+window.mayRest = () => !$("#new").open && !$("#pan").open;      // PinDown wants to let this page go: what was typed must stay
 async function poll() {
   const s = await api.state(rev);
   if (s.tasks) { tasks = inOrder(s.tasks); rev = s.rev; }
@@ -478,7 +484,8 @@ $("#list").onclick = (e) => {
   const button = e.target.closest("button"), more = e.target.closest(".more");
   if (button) {
     if (!(several() && picked.has(x.id))) choose(x.id);
-    if (!more) mainAction(x);
+    if (button.classList.contains("fix")) panMend(x);
+    else if (!more) mainAction(x);
     else { const r = more.getBoundingClientRect(); openMenu(pickedTasks(), r.right, r.bottom + 4, true); }
   } else if (e.shiftKey) pickTo(x.id);
   else if (e.ctrlKey || e.metaKey) toggle(x.id);
@@ -537,6 +544,7 @@ function forOne(x, left, top, alignRight) {
   if (x.link) items.push(["copy_link", () => copyLink(x.link)]);
   if (!finished && x.link) items.push(["other_download", () => otherMenu(x, left, top, alignRight), { more: true }]);
   if (live[x.id]?.retry?.key === "network_login") items.unshift(["open_login", () => api.open_login()], null);
+  if (panFix(x)) items.unshift([panFix(x), () => panMend(x)], null);
   if (halted && x.page) items.push(["open_page", () => api.open_page(x.id)]);
   if (halted) items.push(["new_link", () => openNew("", x)]);
   if (finished && x.link) items.push(["again", () => openNew(x.link, null, { place: x.place?.kind })]);
@@ -638,20 +646,26 @@ function drawOffer() {
   box.classList.toggle("on", !!offer);
   box.inert = !offer;
   if (!offer) return;
-  $(".mark", box).dataset.state = offer.state;
-  put($("span", box), offer.state === "ok" ? offer.title : offer.state === "busy" && !offer.error ? t("check_link") : problem(offer.error));
+  const share = offer.state === "netdisk";               // a link to a netdisk: its files are read when the user wants them
+  if (share && panLang !== lang) panAccounts().then(drawOffer);
+  $(".mark", box).dataset.state = share ? "ok" : offer.state;
+  put($("span", box), share ? t("pan_found", { name: panName(offer.key) }) : offer.state === "ok" ? offer.title : offer.state === "busy" && !offer.error ? t("check_link") : problem(offer.error));
   put($("small", box), offer.state === "ok" ? contents(offer) : offer.state === "bad" ? offer.link : "");
-  $("#offer-take").hidden = $("#offer-options").hidden = offer.state !== "ok";
+  put($("#offer-take"), t(share ? "pan_parse" : "download"));
+  $("#offer-take").hidden = !share && offer.state !== "ok";
+  $("#offer-options").hidden = offer.state !== "ok";
 }
 $("#offer-close").onclick = () => api.dismiss_offer();
 $("#offer-options").onclick = () => { openNew(offer.link); api.dismiss_offer(); };
 $("#offer-take").onclick = async () => {
+  if (offer.state === "netdisk") { openPan({ key: offer.key, url: offer.link, code: offer.code }); api.dismiss_offer(); return; }
   if (offer.variants) { $("#offer-options").click(); return; }
   added(await api.add(offer.link, null, null, null, null));
   api.dismiss_offer();
 };
 function added(r) {
   if (r.error) { toast(problem(r.error)); return; }
+  if (r.failed) toast(problem(r.failed));
   if (!["all", "active"].includes(view)) view = "all";
   $("#search").value = "";
   coming = r.id;
@@ -660,7 +674,7 @@ function added(r) {
 
 /* ---------- new download ---------- */
 let check = { link: "" }, typing = 0, folder = null, relink = null, given = null;       // given: a name and a folder that came with the link
-const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|flashget|qqdl|magnet|ed2k|ftps?):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
+const checkable = (v) => /^https?:\/\/[^/\s]+\/\S+$/i.test(v) || /^([\w-]+\.)+[\p{L}]{2,24}(:\d+)?\/\S+$/iu.test(v) || /^(\d{1,3}(\.\d{1,3}){3}|localhost(?=:))(:\d+)?\/\S+$/i.test(v) || /^(thunder|flashget|qqdl|magnet|ed2k|ftps?|netdisk):/i.test(v) || /^(file:|[a-z]:[\\/]|\\\\|\/).*\.torrent$/i.test(v);
 function openNew(link = "", replace = null, more = null) {
   relink = replace; given = more;
   resetSum();
@@ -722,8 +736,9 @@ function inspectAll(links) {
       const one = mine.all[next++];
       const r = await lookUp(one.link, () => check === mine && $("#new").open, (why) => { mine.wait = one.error = why; drawAll(); });
       mine.wait = null;
-      Object.assign(one, r, { state: r.error || r.variants ? "bad" : "ok", on: !r.error && !r.variants });
+      Object.assign(one, r, { state: r.error || r.variants || r.pan ? "bad" : "ok", on: !r.error && !r.variants && !r.pan });
       if (r.variants) one.error = { key: "many_versions" };
+      if (r.pan) one.error = { key: "pan_alone" };
       if (check === mine) drawAll();
     }
   };
@@ -764,10 +779,18 @@ function inspect(value) {
   const mine = check = { link: value, state: "busy" };
   drawCheck();
   mine.promise = lookUp(value, () => check === mine && $("#new").open, (why) => { mine.wait = why; drawCheck(); }).then((r) => {
+    if (r.pan && check === mine && $("#new").open) { toPan(r.pan); return; }
     Object.assign(mine, r, { state: r.error ? "bad" : "ok" });
     if (check === mine) drawCheck();
   });
   return mine.promise;
+}
+/* A link to a netdisk has a sheet of its own, see pan.js. */
+function toPan(share) {
+  forget();
+  $("#new").close();
+  if (offer?.state === "netdisk" && offer.link === share.url) api.dismiss_offer();      // it has been taken up
+  openPan(share);
 }
 function drawCheck() {
   const box = $("#verdict"), ok = check.state === "ok";
@@ -843,6 +866,10 @@ $("#link").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isCom
 $("#link").onpaste = async (e) => {                      // only the links of a longer text, each in its own line
   e.preventDefault();
   const plain = e.clipboardData.getData("text/plain"), found = some(await api.links(plain)), box = $("#link");
+  if (!relink && found.length === 1) {                  // a share of a netdisk: its code is in the words around the link
+    const share = await api.pan_open(plain);
+    if (share && !share.error) { toPan(share); return; }
+  }
   const from = relink ? 0 : box.selectionStart, to = relink ? box.value.length : box.selectionEnd;
   let words = found.join("\n") || plain.trim();
   if (found.length && /\S$/.test(box.value.slice(0, from))) words = "\n" + words;         // a second link goes below the first
@@ -948,6 +975,7 @@ $("#open-settings").onclick = async () => {
   $("#zoom").value = now.zoom || settings.zoom;
   translate();
   await drawAdvanced();
+  drawPanAccounts();
   drawKnown(await api.pairing());
   $("#settings").showModal();
 };
@@ -965,7 +993,7 @@ function turnTo(d, page) {
   if (d.open && old !== d.offsetHeight && !calm.matches)
     d.animate([{ height: old + "px" }, { height: d.offsetHeight + "px" }], { duration: 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
 }
-for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawKnown(await api.pairing()); };
+for (const r of $$("[name=language]")) r.onchange = async () => { lang = r.value; api.set("language", lang); translate(); drawPanAccounts(); drawKnown(await api.pairing()); };
 for (const r of $$("[name=look]")) r.onchange = () => { settings.look = r.value; api.set("look", r.value); };
 $("#zoom").onchange = (e) => zoomTo(e.target.value);
 function zoomTo(v) {
@@ -1028,7 +1056,7 @@ window.reveal = (id) => { if (!byId(id)) return; view = "all"; $("#search").valu
 window.askToQuit = () => { $("#quit-steam").hidden = !steamNeeds; $("#quit-source").hidden = !now.source?.needed; if (!$("#quit").open) $("#quit").showModal(); };
 $("#quit-now").onclick = () => api.quit();
 
-$("nav").onclick = (e) => { const b = e.target.closest("button"); if (b) { view = b.dataset.view; picking = false; if (picked.size > 1) choose(chosen); $(".list").scrollTop = 0; drawList(); } };
+$("nav").onclick = (e) => { const b = e.target.closest("button"); if (b?.id === "open-pan") openPan(); else if (b) { view = b.dataset.view; picking = false; if (picked.size > 1) choose(chosen); $(".list").scrollTop = 0; drawList(); } };
 $("#search").oninput = drawList;
 $("#clear").onclick = () => takeOff(tasks.filter((x) => x.status === "finished"));
 $("#all-toggle").onclick = (e) => e.target.dataset.action === "pause" ? api.pause(null) : api.resume(null);

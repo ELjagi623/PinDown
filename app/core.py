@@ -56,6 +56,7 @@ UA = "PinDown/1.0"
 HF_HOSTS = ("huggingface.co", "www.huggingface.co", "hf.co")
 HF_MIRRORS = ("hf-mirror.com", "www.hf-mirror.com")          # the same pages and answers; never gets the token
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)          # no console at all: CREATE_NO_WINDOW makes a hidden one each
 
 
 HOME = os.path.join(os.path.expanduser("~"), ".pindown")       # settings and Google's phone tools
@@ -281,6 +282,9 @@ def safe_path(name):
 
 
 class RemoteFile:
+    netdisk, mine, connections = "", False, 0     # see netdisk/engine.py: which netdisk; always its cookies; the most per device
+    pan_hash = None                             # ("sha1" or "md5", hex) of the content, where a netdisk tells it
+
     def __init__(self, page_url, path, size, sha256=None, git_sha1=None, etag=None, ranges=True,
                  visitor=None, private=False):
         self.visitor, self.private = visitor, private       # private: only works with the browser's cookies
@@ -289,6 +293,9 @@ class RemoteFile:
         self.release, self.mark = False, None               # one of many files to choose from; what it is known by
         self.live, self.replace, self.modified = False, False, None           # takes the place of a file of the same name; when the site changed it last
         self._link, self._when, self._lock = None, 0.0, threading.Lock()
+
+    def prime(self):
+        """Find out before the connections begin what only a link tells: how many there may be, and who may take part."""
 
     @property
     def identity(self):
@@ -466,6 +473,9 @@ def locate(link, visitor=None):
     """(address, sub-folder name, [RemoteFile, ...]) for a link as people paste it. The address is what to remember: complete, in a
     form that can be sent, and without name and password. Those are kept in the `visitor` of the files."""
     link = links.unwrap(link.strip().strip('"<>'))
+    if link.lower().startswith("netdisk://"):       # a file or folder of a netdisk, see netdisk/__init__.py
+        from .netdisk import engine
+        return link, *engine.look_up(link)
     if re.match(r"^ed2k:", link, re.I):
         raise UserError("not_web")
     if not re.match(r"^https?:", link, re.I) and not ftp.is_ftp(link) and _torrents().is_torrent(link):
@@ -817,6 +827,10 @@ def _fits(device, link, remote):
     """Can this device fetch this link? A web page only can where the site allows it."""
     if ftp.is_ftp(link) and device != "pc":
         return False
+    if device != "pc" and getattr(remote, "netdisk", ""):
+        # A netdisk wants to see the name it gave, which a page in a browser (web, iPhone at the cable) cannot send.
+        if not remote.shareable(link) or device.startswith(("web:", "ios:")):
+            return False
     if device not in _owner:
         return True
     try:
@@ -919,15 +933,19 @@ limit = Limiter()
 
 # ---------------------------------------------------------------- the download
 
-def open_range(device, remote, link, lo, hi):
-    """Start curl for a part of a file. Its output is the reply with headers."""
+def open_range(device, remote, link, lo, hi, patient=False):
+    """Start curl for a part of a file. Its output is the reply with headers.
+    `patient`: one of hundreds of connections to a netdisk. Each is then slow and none may be given up for that, and on
+    Windows none gets a hidden console of its own."""
     if near.is_near(device):
         return near.open_range(device, remote, lo, hi)
     if ftp.is_ftp(link):
         if device != "pc":
             raise UserError("no_connection")
         return ftp.open_range(remote, link, lo, hi)
-    extra = remote.visitor.headers(link, cookies=device == "pc" and remote.private) if remote.visitor else None
+    if device != "pc" and getattr(remote, "netdisk", "") and not remote.shareable(link):       # it may hold a token of the account
+        raise UserError("no_connection")
+    extra = remote.visitor.headers(link, cookies=device == "pc" and (remote.private or getattr(remote, "mine", False))) if remote.visitor else None
     if device in _owner:
         try:
             return _owner[device].open(device, link, lo, hi, extra or {"User-Agent": UA})
@@ -935,15 +953,20 @@ def open_range(device, remote, link, lo, hi):
             raise UserError("no_connection")
     command = range_command(device, link, lo, hi, extra) if extra else range_command(device, link, lo, hi)
     way, secret = net.curl(link) if device == "pc" else ([], [])
-    for name in ("Cookie", "Authorization"):
-        if extra and extra.get(name):
-            secret.append(f'header = "{name}: {_quoted(extra[name])}"')
+    for name, value in (extra or {}).items():
+        if value and name not in ("User-Agent", "Referer"):     # Cookie, Authorization and what a netdisk wants besides
+            secret.append(f'header = "{name}: {_quoted(value)}"')
     if device == "pc" and remote.visitor and remote.visitor.knocks(link):
         way, secret = [*way, "--anyauth"], [*secret, f'user = "{_quoted(remote.visitor.knocks(link))}"']
     if way or secret:
         command = [command[0], *way, *(["-K", "-"] if secret else []), *command[1:]]
+    if patient and device == "pc":
+        for option, value in (("--speed-limit", "1"), ("--speed-time", "15"), ("--connect-timeout", "15")):
+            if option in command:
+                command[command.index(option) + 1] = value
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.PIPE if secret else subprocess.DEVNULL, creationflags=NO_WINDOW)
+                         stdin=subprocess.PIPE if secret else subprocess.DEVNULL,
+                         creationflags=DETACHED if patient and device == "pc" else NO_WINDOW)
     if secret:
         try:
             p.stdin.write("\n".join([*secret, ""]).encode("utf-8"))
@@ -968,7 +991,11 @@ class _Entry:
         self.doubt, self.was = False, ""  # there is progress, but from an address or version that may be another file
         self.have = {}                    # unfinished piece -> bytes already on disk from its start
         self.near, self.far, self.good = near.Spans(), False, False       # what came from a computer that has the file; none is asked any more; checked
-        self._cut(min(max(-(-remote.size // 256 // GRAIN) * GRAIN, PIECE_MIN), PIECE_MAX))
+        usual = min(max(-(-remote.size // 256 // GRAIN) * GRAIN, PIECE_MIN), PIECE_MAX)
+        if remote.netdisk and remote.connections > WORKERS:         # enough pieces for all of its connections
+            from .netdisk import strategy
+            usual = strategy.piece(remote.size, remote.connections, usual)
+        self._cut(usual)
 
     def _cut(self, piece):
         self.piece, self.count = piece, max(1, (self.remote.size + piece - 1) // piece)
@@ -1054,7 +1081,7 @@ class _Job:
 
     def __init__(self, id, entry, n, last, device="pc"):
         self.id, self.entry, self.n, self.last, self.device = id, entry, n, last, device
-        self.got, self.over = 0, False
+        self.got, self.over, self.began = 0, False, time.time()
         self.leave = self.brief = False                 # it is needed elsewhere; it only takes what a player needs next: see Download.steer
         self.moved, self.file = time.time(), None       # when data last came; the open file
         self.marks = deque([(time.time(), 0)], 4)       # (time, bytes) now and then, for the recent speed
@@ -1119,6 +1146,10 @@ class Advisor:
         return (last - first[1]) / (now - first[0]) if first and first[0] >= self.since else None
 
 
+# What only the user can put right, at a netdisk (see netdisk/base.py)
+_ASK_THE_USER = ("pan_login", "pan_code", "pan_gone", "pan_verify", "pan_space", "pan_member")
+
+
 class Download:
     """Runs in its own threads. Read `snapshot()` for progress; call `stop()` to pause.
     `mode` says when other devices help: "auto", "always" or "off". It may be changed at any time."""
@@ -1144,7 +1175,11 @@ class Download:
         self.looking = mode == "always"     # is this download looking for devices?
         self.settled = False                # the number of connections of the computer is found
         self.fixed = 0                      # connections the user has set, 0: none
+        self.most = 0                       # connections per device that the site puts up with, 0: any number
         self.starting = 0                   # connections that begin together and share the work out evenly
+        self.strategy = None                # for a netdisk, see netdisk/strategy.py
+        self.busy = set()                   # the computer's jobs that a netdisk counts
+        self.nothing, self.memo = 0.0, {}   # when a netdisk's connection last found no work; sums kept for a moment
         self.pace = {}                      # device -> bytes per second of one connection, when it ended last
         self.delay = {}                     # device -> seconds until a new connection brings something
         self.moved = 0.0                    # when any connection last brought something
@@ -1266,10 +1301,30 @@ class Download:
             return
         self.stage = "downloading"
         self.arrived.clear()
+        first = next(e for e, free in self.free.items() if free).remote
+        if first.netdisk:
+            try:
+                self._unless_halted(first.prime)
+            except Exception:               # the connections run into it as well, and deal with it
+                pass
+            if self.halt.is_set():
+                return
+        self.most = min((e.remote.connections for e in self.entries if e.remote.connections), default=0)
         self.fixed = min((n for e in self.entries if (n := connections(e.remote.page_url))), default=0)
-        self.starting = count = min(self.fixed or 99, ftp.CONNECTIONS) if self.ftp else self.fixed or WORKERS
-        threads = [self._spawn("pc") for _ in range(count)]
-        grower = threading.Thread(target=self._grow, args=(threads,), daemon=True)
+        self.fixed = min(self.fixed, self.most or self.fixed)
+        count = min(self.fixed or 99, ftp.CONNECTIONS) if self.ftp else self.fixed or min(WORKERS, self.most or WORKERS)
+        if first.netdisk and not self.ftp and (self.fixed or self.most):        # its own number, as GeZi does it
+            from .netdisk import strategy
+            wanted = self.fixed or self.most
+            if not self.strategy:
+                full = strategy.useful(strategy.room(wanted), [(e.remote.size, e.remote.size - e.bytes_done())
+                                       for e, free in self.free.items() if free], min(WORKERS, wanted))
+                self.strategy = strategy.Strategy(full, time.monotonic())
+            count = self.strategy.full
+        self.starting = count
+        threads = [self._spawn("pc", index=i) for i in range(count)]
+        grower = threading.Thread(target=self._tend) if self.strategy else threading.Thread(target=self._grow, args=(threads,))
+        grower.daemon = True
         grower.start()
         watcher = threading.Thread(target=self._watch, daemon=True)
         watcher.start()
@@ -1285,6 +1340,25 @@ class Download:
         watcher.join()
         grower.join()
         keeper.join()
+
+    def _unless_halted(self, work):
+        """work(), which a pause does not wait for: a netdisk may take minutes for a link."""
+        found = []
+
+        def run():
+            try:
+                found.append((work(), None))
+            except Exception as e:
+                found.append((None, e))
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        while t.is_alive() and not self.halt.is_set():
+            t.join(0.1)
+        if not found:
+            raise UserError("no_connection")
+        if found[0][1]:
+            raise found[0][1]
+        return found[0][0]
 
     def _same(self, entry):
         """Does the site still have what we have? Compares some of it. Another address, or a mark that a site gives anew
@@ -1385,12 +1459,13 @@ class Download:
         while self.cap.holding() and not self.halt.is_set() and not self.arrived.wait(1):
             pass
         speed = rate()
-        while speed and not self.refused and not self.cap.holding() and len(threads) < WORKERS_MAX:
+        most = min(WORKERS_MAX, self.most or WORKERS_MAX)
+        while speed and not self.refused and not self.cap.holding() and len(threads) < most:
             s = self.snapshot()
             if s["total"] - s["done"] < sum(s["bytes"].values()) / max(self.bytes["pc"], 1) * speed * (ENDING + 2 * self.delay.get("pc", 0)):
                 break
             enough = threading.Event()
-            threads.extend(self._spawn("pc", enough) for _ in range(WORKERS))
+            threads.extend(self._spawn("pc", enough) for _ in range(min(WORKERS, most - len(threads))))
             self.arrived.wait(1.5)
             now = rate()
             if now < speed * 1.2:
@@ -1399,10 +1474,54 @@ class Download:
             speed = now
         self.settled = True
 
-    def _spawn(self, device, extra=None):
-        t = threading.Thread(target=self._worker, args=(device, extra), daemon=True)
+    def _spawn(self, device, extra=None, index=0):
+        t = threading.Thread(target=self._worker, args=(device, extra, index), daemon=True)
         t.start()
         return t
+
+    def _tend(self):
+        """In place of `_grow` for a netdisk: let the connections begin step by step, halve and restore their number, and
+        replace those that are far slower than the others."""
+        s, began = self.strategy, time.monotonic()
+        with self.lock:
+            if sum(map(len, self.free.values())) <= s.SMALL:
+                s.gate = s.full
+        while not self.halt.is_set() and not self.arrived.wait(0.05):
+            now, slow = time.monotonic(), []
+            with self.lock:
+                s.open(now)
+                self.settled = s.gate >= s.full and now - began > 3
+                if self.cap.holding():          # the speed says nothing, and neither does a slow connection
+                    s.ticked = None
+                    continue
+                s.tick(now, self.bytes["pc"], len(self.busy))
+                if now - s.looked >= 2:
+                    old = [j for i in self.procs if (j := self.jobs[i]).device == "pc" and j.got and time.time() - j.began > 4]
+                    slow = [self.procs[i] for i in s.slow(now, [(j.id, 1 / j.seconds_for(1), (j.last - j.n) * j.entry.piece
+                                                                  + self._rest(j), (j.entry, j.last)) for j in old])]
+            for p in slow:
+                _kill(p)
+
+    def _allowed(self):
+        """How many connections of the computer a netdisk download may have at this moment."""
+        most = self.strategy.cap
+        rates = [r for r in (self.cap.rate, limit.rate) if r]
+        if rates:                               # hundreds of connections would each get next to nothing
+            most = min(most, max(WORKERS, min(rates) // self.strategy.PER_LIMITED))
+        return min(most, WORKERS_MAX) if self.aims else most        # a player wants short stretches, one after the other
+
+    def _receiving(self):
+        """Connections of the computer that bring something: so many the site does serve."""
+        return sum(1 for i in self.procs if (j := self.jobs[i]).got and j.device == "pc")
+
+    def _memo(self, key, work):
+        """With hundreds of connections, adding up for each of them every time would keep the computer busy for nothing."""
+        if not self.strategy or len(self.busy) <= self.strategy.MANY:
+            return work()
+        kept = self.memo.get(key)
+        if not kept or time.monotonic() - kept[0] > 0.1:
+            kept = self.memo[key] = time.monotonic(), work()
+        return kept[1]
 
     def _kill_all(self):
         with self.lock:
@@ -1420,9 +1539,9 @@ class Download:
         crew, woken = {}, {}
         asked, looked, forgave = 0.0, 0.0, time.time()
         lonely = None                       # since when we call and nobody comes
-        private = any(e.remote.private for e in self.entries)
         while not self.halt.is_set() and not self._finished_all():
             now = time.time()
+            private = any(e.remote.private for e in self.entries)       # a netdisk says so only with its first link
             if self.mode == "auto" and not private and not self.ftp and now - asked >= min(1, Advisor.ALONE / 5):
                 asked, s = now, self.snapshot()
                 self.advisor.helping = self.advisor.helping or together
@@ -1459,7 +1578,7 @@ class Download:
                         wake(s, s in woken)
                         woken[s] = time.time()
                     crew[s] = [t for t in crew.get(s, []) if t.is_alive()]
-                    while len(crew[s]) < min(_room.get(s, WORKERS), self.fixed or 99) and not self._finished_all() and not self.halt.is_set():
+                    while len(crew[s]) < min(_room.get(s, WORKERS), self.fixed or 99, self.most or 99) and not self._finished_all() and not self.halt.is_set():
                         crew[s].append(self._spawn(s))
             self.near.step(crew)
             self._drop_stuck()
@@ -1514,7 +1633,16 @@ class Download:
     def _gaps(self, device):
         """Runs of free pieces: (entry, first, last). A run ends where the connection that is heading there will stop."""
         stops = {(j.entry, j.last) for a in self.active.values() for i in a if (j := self.jobs[i])}
-        for e, free in self.free.items():
+        files = self.free.items()
+        if self.strategy and len(self.free) > self.strategy.FILES:      # a few files of a folder at a time
+            few = dict.fromkeys(e for e, _ in self.active)
+            for e, free in files:
+                if len(few) >= self.strategy.FILES:
+                    break
+                if free and (device, e) not in self.unfit:
+                    few[e] = None
+            files = [(e, self.free[e]) for e in few]
+        for e, free in files:
             if (device, e) in self.unfit:
                 continue
             run = None
@@ -1533,6 +1661,9 @@ class Download:
         """The next stretch of work, or a slow piece someone else is still working on, or None.
         `first`: this connection is one of several that begin at the same time."""
         with self.lock:
+            s = self.strategy if device == "pc" else None
+            if s and (len(self.busy) >= self._allowed() or time.monotonic() - self.nothing < 0.1):
+                return None
             share, self.starting = (self.starting, self.starting - 1) if first and self.starting else (1, self.starting)
             ahead = self._ahead(device) if self.aims else None
             found = ahead or self._gap(device, share)
@@ -1547,6 +1678,8 @@ class Download:
                     else:                               # too little to share: both fetch it, and the faster one wins
                         found = e, n, n
             if not found:
+                if s:
+                    self.nothing = time.monotonic()
                 return None
             self.idle_since = None
             e, n, last = found
@@ -1557,6 +1690,8 @@ class Download:
             self.active.setdefault((e, n), {})[self.next_id] = start
             job = self.jobs[self.next_id] = _Job(self.next_id, e, n, last, device)
             job.brief = bool(ahead)
+            if s:
+                self.busy.add(job.id)
             return job
 
     def _gap(self, device, share=1):
@@ -1694,7 +1829,8 @@ class Download:
 
     def _pace(self, device):
         """Bytes per second of one connection of this device, as far as known, else 0."""
-        now = sorted(1 / j.seconds_for(1) for a in self.active.values() for i in a if (j := self.jobs[i]).device == device and j.got)
+        now = self._memo(device, lambda: sorted(1 / j.seconds_for(1) for a in self.active.values() for i in a
+                                                if (j := self.jobs[i]).device == device and j.got))
         return now[len(now) // 2] if now else self.pace.get(device, 0)
 
     def _seconds(self, job, size):
@@ -1726,9 +1862,11 @@ class Download:
             return False
         if needs > size * 1e6 or self.idle_since and time.time() - self.idle_since > max(1, delay / 2):
             return True                                     # one that has stopped gets no faster
-        jobs = [self.jobs[i] for a in self.active.values() for i in a]
-        speed = sum(1 / j.seconds_for(1) for j in jobs if j.got)
-        left = sum(map(self._rest, jobs)) + sum(len(f) * e.piece for e, f in self.free.items())
+        def sums():
+            jobs = [self.jobs[i] for a in self.active.values() for i in a]
+            return (sum(1 / j.seconds_for(1) for j in jobs if j.got),
+                    sum(map(self._rest, jobs)) + sum(len(f) * e.piece for e, f in self.free.items()))
+        speed, left = self._memo("sums", sums)
         if speed and left / speed > ENDING + 2 * delay:
             return True
         self.idle_since = self.idle_since or time.time()
@@ -1789,8 +1927,6 @@ class Download:
                 if i in self.procs:
                     _kill(self.procs[i])
             self.active.pop((e, n), None)
-            if job.device == "pc" or not self.offline:      # others may have a network of their own
-                self.fail_since, self.last_fail, self.offline = None, None, None
         elif not tries:
             self.active.pop((e, n), None)
         if n + 1 > job.last or n + 1 not in self.free[e] or n + 1 in e.have or self.halt.is_set():
@@ -1807,6 +1943,8 @@ class Download:
         with self.lock:
             job.received(count)
             self.moved = job.moved
+            if device == "pc" or not self.offline:          # what comes in means the site has not failed
+                self.fail_since, self.last_fail, self.offline = None, None, None
             self.bytes[device] = self.bytes.get(device, 0) + count
             while count:                    # the pieces may have been cut smaller in the meantime
                 tries = self.active.get((e, job.n))
@@ -1838,8 +1976,19 @@ class Download:
                 self.active.pop((e, n), None)
             return n in e.done
 
-    def _worker(self, device, extra=None):
+    def _let_in(self, index):
+        """A netdisk's connections begin a few at a time, and the first ones not in the same instant."""
+        s = self.strategy
+        while index >= s.gate:
+            if self.halt.wait(0.03) or self._finished_all():
+                return False
+        return not self.halt.wait(min(index, s.STAGGERED - 1) * s.STAGGER)
+
+    def _worker(self, device, extra=None, index=0):
         bad, first = None, device == "pc" and not extra
+        s, idle, counted = self.strategy if device == "pc" else None, 0.1, False
+        if s and not self._let_in(index):
+            return
         while not self.halt.is_set():
             if device != "pc" and device not in self.phones or extra and extra.is_set():
                 return
@@ -1847,15 +1996,28 @@ class Download:
             if not job:
                 if self._finished_all():
                     return
-                self.halt.wait(0.1)
+                self.halt.wait(idle)
+                if s:                       # hundreds that have nothing to do look less and less often
+                    idle = min(idle * 2, 0.4)
                 continue
+            idle = 0.1
+            if s and not counted:
+                counted = True
+                with self.lock:
+                    s.started += 1
             link, why = None, None
             try:
-                link = "" if near.is_near(device) else job.entry.remote.link(bad)
+                if near.is_near(device):
+                    link = ""
+                elif job.entry.remote.netdisk:
+                    link = self._unless_halted(lambda: job.entry.remote.link(bad))
+                else:
+                    link = job.entry.remote.link(bad)
                 if not _fits(device, link, job.entry.remote):
                     with self.lock:
                         self.unfit.add((device, job.entry))
                     self._give_back(job)
+                    self.busy.discard(job.id)
                     continue
                 why = self._fetch(device, job, link)
             except UserError as e:
@@ -1868,8 +2030,15 @@ class Download:
                 why = UserError("unexpected", detail=type(e).__name__)
             if not job.over and self._give_back(job):
                 why = None                  # another device finished this piece first
+            self.busy.discard(job.id)
             if why and not self.halt.is_set():
+                if why.key in _ASK_THE_USER:        # trying again changes nothing
+                    self._fatal(why)
+                    return
                 bad = link if not job.got else None
+                # Asking a netdisk for a new address may write into it: only when this one has ended.
+                if job.entry.remote.netdisk and why.key not in ("denied", "not_found", "changed") and why.values.get("code") != 412:
+                    bad = None
                 if job.got:                 # it worked for a while, so just connect again
                     self._rest_a_moment(0.5)
                     continue
@@ -1884,6 +2053,13 @@ class Download:
                         bad = None          # there is nothing wrong with the link
                         self._wait_for_network(why)
                         continue
+                if s and link:              # a netdisk: fewer connections when the site refuses, see netdisk/strategy.py
+                    code = why.values.get("code", 0)
+                    with self.lock:
+                        if why.key == "too_many" or why.key == "site_error" and (code == 408 or code >= 500):
+                            s.refused(time.monotonic(), self._receiving())
+                        elif why.key in net.LOST:
+                            s.failed(time.monotonic(), self._receiving())
                 if self.ftp and why.key in ("too_many", "no_connection") and time.time() - self.moved < 10:
                     self._rest_a_moment(10)     # the server allows fewer connections; the others go on
                     continue
@@ -1913,8 +2089,8 @@ class Download:
                 bad = None
 
     def _rest_a_moment(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end and not self.halt.wait(0.1) and not self._finished_all():
+        end, step = time.time() + seconds, 0.5 if self.strategy else 0.1       # hundreds may be resting
+        while time.time() < end and not self.halt.wait(step) and not self._finished_all():
             pass
 
     def _fatal(self, error):
@@ -1934,7 +2110,7 @@ class Download:
                 end += 1
             job.last = end                  # a part of the work may be somebody else's by now
             lo, hi = entry.bounds(job.n)[0] + tries[job.id], entry.bounds(end)[1]
-        p = open_range(device, entry.remote, link, lo, hi)
+        p = open_range(device, entry.remote, link, lo, hi, patient=bool(self.strategy))
         p.device = device
         with self.lock:
             self.procs[job.id] = p
@@ -2038,12 +2214,15 @@ class Download:
     def _whole_once(self, entry):
         got, entry.by, good = 0, {}, False
         try:
-            url = entry.remote.page_url
+            url = self._unless_halted(entry.remote.link) if entry.remote.netdisk else entry.remote.page_url
             final, r = (url, ftp.Whole(entry.remote)) if ftp.is_ftp(url) else follow(url, visitor=entry.remote.visitor)
+            if entry.remote.netdisk and r.status in (401, 403, 412):        # it has ended
+                r.close()
+                final, r = follow(self._unless_halted(lambda: entry.remote.link(url)), visitor=entry.remote.visitor)
             with r:                     # what comes is looked at before a byte of it is written
                 if r.status != 200:
                     raise status_error(r.status, is_hf(entry.remote.page_url))
-                if _is_page(r) and not entry.remote.git_sha1 and not entry.remote.sha256:
+                if _is_page(r) and not entry.remote.git_sha1 and not entry.remote.sha256 and not entry.remote.netdisk:
                     raise UserError("network_login" if net.login_page(entry.remote.page_url, final) else "web_page")
                 if entry.remote.size >= 0 and int(r.headers.get("Content-Length") or entry.remote.size) != entry.remote.size:
                     raise UserError("changed")
@@ -2080,15 +2259,21 @@ class Download:
             path = e.target if e.finished else e.part
             if e.asking:
                 e.asking.join(3)            # it had the whole download to answer
-            sha256 = e.remote.sha256 or e.digest
-            if sha256 or e.remote.git_sha1 or own:
+            sha256, pan = e.remote.sha256 or e.digest, e.remote.pan_hash
+            if sha256 or e.remote.git_sha1 or own or pan:
                 official = sha256 or e.remote.git_sha1
                 h = (hashlib.sha256() if sha256 else hashlib.sha1(b"blob %d\0" % e.remote.size)) if official else None
                 kind, value = checksum.split(own)
                 mine = hashlib.new(kind) if kind else None
+                theirs = hashlib.new(pan[0]) if pan else None
                 size = max(os.path.getsize(path), 1)
-                if not checksum.feed(path, [h, mine], self.halt.is_set, lambda done: setattr(self, "hashed", done / size)):
+                if not checksum.feed(path, [h, mine, theirs], self.halt.is_set, lambda done: setattr(self, "hashed", done / size)):
                     return
+                if theirs and theirs.hexdigest() != pan[1]:        # what the netdisk says of the content
+                    if self.near.undo(e):
+                        self.anew, self.hashed = True, None
+                        continue
+                    self._keep_aside(e)
                 if h and h.hexdigest() != official:
                     if e.finished:
                         raise UserError("existing_differs", name=e.remote.path)
@@ -2097,10 +2282,10 @@ class Download:
                         continue
                     _remove(e.state)
                     raise UserError("bad_checksum", name=e.remote.path)
-                self.checked += bool(h)
+                self.checked += bool(h or theirs)
                 if mine:
                     self.match = mine.hexdigest() == value      # a mismatch may be a typing error: the file is kept
-            if e.near and not (sha256 or e.remote.git_sha1) and not (self.match if own else self.near.agrees(e)):
+            if e.near and not (sha256 or e.remote.git_sha1 or pan) and not (self.match if own else self.near.agrees(e)):
                 if self.halt.is_set():
                     return
                 self.near.undo(e)           # is it the value, or what another computer had? The site's own file will tell
@@ -2109,6 +2294,19 @@ class Download:
             e.good = True
             if not e.finished:
                 self._settle(e)
+
+    def _keep_aside(self, entry):
+        """A file is not what the netdisk says it should be. It is not thrown away: it stays, under a name that says so,
+        and a new attempt begins at the start."""
+        stem, ext = os.path.splitext(entry.target)
+        kept, k = f"{stem} (unverified){ext}", 1
+        while os.path.exists(kept):
+            k += 1
+            kept = f"{stem} (unverified {k}){ext}"
+        _sparse(entry.part, False)
+        os.replace(entry.part, kept)
+        _remove(entry.state)
+        raise UserError("pan_bad_checksum", name=os.path.basename(entry.remote.path), kept=os.path.basename(kept))
 
     def _settle(self, entry):
         """A file is complete and checked: give it its name."""
@@ -2128,7 +2326,8 @@ class SpeedTest:
     CALL = 20                       # seconds for devices without a cable to answer
 
     def __init__(self, remote=None):
-        self.remote = remote if remote and remote.ranges and remote.size > 50e6 and not ftp.is_ftp(remote.page_url) else None
+        self.remote = remote if remote and remote.ranges and remote.size > 50e6 and not ftp.is_ftp(remote.page_url) \
+            and not getattr(remote, "netdisk", "") else None
         self.lock, self.halt = threading.Lock(), threading.Event()
         self.bytes, self.procs, self.phones = {"pc": 0}, set(), []
         self.stage, self.step, self.error, self.result = "testing", "alone", None, None

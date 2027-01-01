@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="more.css">
 <link rel="stylesheet" href="stats.css">
 <link rel="stylesheet" href="checksum.css">
+<link rel="stylesheet" href="pan.css">
 </head>
 <body>
 
@@ -38,6 +39,7 @@
   <symbol id="i-computer" viewBox="0 0 24 24"><rect x="4.3" y="5" width="15.4" height="10.6" rx="2"/><path d="M2.4 18.8h19.200"/></symbol>
   <symbol id="i-network" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.9"/><path d="M3.1 12h17.8M12 3.100c4.600 4.900 4.600 12.900 0 17.8M12 3.100c-4.600 4.900-4.600 12.900 0 17.8"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.900" width="10" height="18.2" rx="2.6"/><path d="M10.7 18.300h2.600"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.100 18.600h10.100a4.100 4.100 0 0 0 .6-8.150 5.900 5.900 0 0 0-11.500-1.250 4.750 4.750 0 0 0 .8 9.400z"/></symbol>
   <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.3 5.7l6.3 6.3-6.3 6.3"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.7 5.7L8.4 12l6.3 6.3"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M6.2 12.6l3.9 4 7.7-9.2"/></symbol>
@@ -157,6 +159,7 @@
     <label><input type="radio" name="page" value="downloads"><span data-text="downloads"></span></label>
     <label><input type="radio" name="page" value="devices"><span data-text="devices"></span></label>
     <label><input type="radio" name="page" value="browser"><span data-text="browser"></span></label>
+    <label><input type="radio" name="page" value="pan"><span data-text="pan_tab"></span></label>
     <label><input type="radio" name="page" value="advanced"><span data-text="advanced"></span></label>
   </div>
   <div class="pages">
@@ -239,6 +242,12 @@
       <label class="line"><div class="grow"><span data-text="browser_leave"></span><small data-text="browser_leave_note"></small></div><input type="text" class="field" id="browser-leave" placeholder="pdf txt" autocomplete="off" spellcheck="false"></label>
       <div class="line"><div class="grow"><span data-text="other_tools"></span><small id="other-note"></small></div>
         <button class="text" id="other-pick"></button></div>
+    </section>
+    <section data-page="pan">
+      <div class="pan-page">
+        <p class="hint" data-text="pan_local"></p>
+        <ul id="pan-accounts"></ul>
+      </div>
     </section>
     <section data-page="advanced">
       <div class="line"><div class="grow"><span data-text="types"></span><small data-text="types_note"></small></div><button class="text" id="edit-types" data-text="change"></button></div>
@@ -443,6 +452,30 @@
   <div class="row"><button class="quiet" data-close data-text="done"></button><button id="grab-take"></button></div>
 </dialog>
 
+<!-- the files in a netdisk and behind its share links, see pan.js -->
+<dialog id="pan" tabindex="-1" autofocus>
+  <div class="head"><button type="button" class="icon" id="pan-back" data-label="pan_all" hidden><svg><use href="#i-next"/></svg></button><h2 id="pan-title"></h2></div>
+  <form class="address" id="pan-form">
+    <input type="text" id="pan-link" autocomplete="off" spellcheck="false" data-hint="pan_link">
+    <button type="button" class="icon" id="pan-clear" data-label="pan_mine"><svg><use href="#i-close"/></svg></button>
+    <input type="text" id="pan-pwd" autocomplete="off" spellcheck="false" maxlength="8" data-hint="pan_code_hint">
+    <button type="button" id="pan-paste" data-text="paste"></button>
+    <button id="pan-go" data-text="pan_parse"></button>
+  </form>
+  <div id="pan-body">
+    <ul id="pan-choose" hidden></ul>
+    <div id="pan-files" class="picker" hidden>
+      <div class="pan-head"><input type="checkbox" id="pan-all" data-label="select_all"><div id="pan-path"></div><small id="pan-count"></small></div>
+      <div id="pan-scroll"><ul></ul></div>
+      <p id="pan-none" data-text="pan_empty" hidden></p>
+      <small id="pan-copy" data-text="pan_copy" hidden></small>
+      <div class="line"><div class="grow"><span data-text="save_to"></span><small id="pan-folder"></small></div><button type="button" class="text" id="pan-change" data-text="change"></button></div>
+    </div>
+    <div id="pan-state" role="status"><i class="mark" data-state="busy"></i><p></p><button type="button"></button></div>
+  </div>
+  <div class="row"><button class="quiet" data-close data-text="cancel"></button><button id="pan-take" data-text="download"></button></div>
+</dialog>
+
 <dialog id="ending">
   <h2></h2>
   <p></p>
@@ -478,5 +511,6 @@
 <script src="welcome.js"></script>
 <script src="gone.js"></script>
 <script src="checksum.js"></script>
+<script src="pan.js"></script>
 </body>
 </html>

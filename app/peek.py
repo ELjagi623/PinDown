@@ -46,7 +46,7 @@ class _Remote(io.RawIOBase):
 
 def possible(remote):
     return remote.path.lower().endswith(".zip") and remote.ranges and remote.size > 0 and not getattr(remote, "torrent", "") \
-        and not getattr(remote, "stream", False)
+        and not getattr(remote, "stream", False) and not getattr(remote, "netdisk", "")       # its link may write into the netdisk
 
 
 def contents(remote):

@@ -1,0 +1,62 @@
+/* The sheet of the netdisks and their page in the settings, see pan.js. */
+#pan { max-width: 560px; }
+#pan .head { justify-content: flex-start; gap: 6px; }
+#pan-back { margin: -4px 0 -4px -8px; }
+#pan-back svg { transform: rotate(180deg); }
+#pan-choose { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; }
+#pan-choose li { min-width: 0; }
+#pan-choose button { display: flex; flex-direction: column; justify-content: center; width: 100%; height: 52px; padding: 0 14px; border-radius: 12px; text-align: left; }
+#pan-choose button:active { transform: scale(.98); }
+#pan-choose :is(span, small) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pan-choose small { font-size: 12px; font-weight: 400; line-height: 1.3; }
+
+#pan-form #pan-link { text-overflow: ellipsis; }
+#pan-form #pan-pwd { flex: none; width: 92px; height: 22px; margin-right: 4px; border-left: 1px solid var(--track); border-radius: 0; padding: 0 10px; }
+#pan-form button { flex: none; }
+#pan-form #pan-clear { width: 28px; height: 28px; padding: 6px; border-radius: 50%; margin-right: 4px; background: none; box-shadow: none; color: var(--soft); }
+#pan-form #pan-clear:hover { background: var(--fill); color: var(--ink); }
+#pan-clear svg { width: 16px; height: 16px; }
+
+/* one height, whatever is in it, so that the sheet stays where it is */
+#pan-body { display: flex; flex-direction: column; height: clamp(220px, calc(100vh - 256px), 460px); }
+#pan-files, #pan-state { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pan-head { display: flex; align-items: center; gap: 11px; min-height: 36px; border-bottom: 1px solid var(--line); }
+#pan-path { flex: 1; display: flex; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13px; }
+#pan-path :is(b, button) { min-width: 20px; overflow: hidden; text-overflow: ellipsis; }
+#pan-path button { flex: 0 1 auto; height: 28px; padding: 0 2px; font-size: 13px; font-weight: 500; }
+#pan-path b { flex: 0 1 auto; padding: 0 2px; font-weight: 600; }
+#pan-path i { flex: none; display: flex; color: var(--soft); }
+#pan-path svg { width: 13px; height: 13px; }
+#pan-count { flex: none; }
+#pan-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -8px; }
+#pan-scroll ul { position: relative; }
+#pan-scroll li { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 11px; height: 44px; padding: 0 8px; border-radius: 10px; }
+#pan-scroll li:hover { background: var(--hover); }
+#pan-scroll li button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 100%; padding: 0; border-radius: 8px; background: none; color: var(--ink); font-weight: 400; text-align: left; }
+#pan-scroll li button:hover { filter: none; }
+#pan-scroll li button:active { transform: none; }
+#pan-scroll li button:focus-visible { outline-offset: -3px; }
+#pan-scroll li button svg { flex: none; width: 20px; height: 20px; color: var(--soft); }
+#pan-scroll li.dir button svg:first-child { color: var(--blue); }
+#pan-scroll li button span + small + svg { width: 14px; height: 14px; margin-left: -4px; }
+#pan-scroll li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pan-scroll li small { flex: none; }
+#pan-all:indeterminate { border: 0; background: var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M6.5 11h9' fill='none' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); }
+#pan-none { flex: 1; display: grid; place-items: center; color: var(--soft); font-weight: 500; }
+#pan-copy { flex: none; padding: 6px 0; line-height: 1.4; text-wrap: pretty; }
+#pan-files > .line { flex: none; padding-top: 8px; border-top: 1px solid var(--line); }
+#pan-folder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#pan-state { align-items: center; justify-content: center; gap: 14px; text-align: center; }
+#pan-state p { max-width: 360px; color: var(--soft); font-weight: 500; text-wrap: balance; overflow-wrap: anywhere; }
+#pan-state p:empty { display: none; }
+#pan-state button { min-width: 140px; }
+
+/* The page in the settings takes the height of the others and moves inside it. */
+#settings [data-page="pan"] { position: relative; min-height: 320px; }
+.pan-page { position: absolute; inset: 0; display: flex; flex-direction: column; }
+#pan-accounts { flex: 1; min-height: 0; overflow-y: auto; margin-right: -8px; padding-right: 8px; }
+#pan-accounts .line { gap: 12px; }
+#pan-accounts span, #pan-accounts small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pan-page .hint { flex: none; margin-top: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+#settings .segment.wide span { min-width: 0; padding: 4px 3px; }      /* six pages in one row */

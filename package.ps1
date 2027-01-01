@@ -33,6 +33,8 @@ if (-not $iscc) { throw "Inno Setup not found." }
 Set-Location $PSScriptRoot
 & .\build.ps1 -Dist build\package -Work build\work; if ($LASTEXITCODE) { throw "build" }
 Copy-Item LICENSE build\package\PinDown\LICENSE.txt -Force
+Copy-Item app\netdisk\LICENSE build\package\PinDown\LICENSE-AGPL.txt -Force
+Copy-Item THIRD_PARTY_NOTICES.md build\package\PinDown\THIRD_PARTY_NOTICES.txt -Force
 Copy-Item app\native\PinDown.apk "$folder\PinDown-$version-android.apk" -Force
 & $iscc /Qp "/DVersion=$version" "/DSource=$PSScriptRoot\build\package\PinDown" "/DOut=$folder" installer.iss; if ($LASTEXITCODE) { throw "installer" }
 Remove-Item "$folder\PinDown-$version-portable.zip" -ErrorAction SilentlyContinue

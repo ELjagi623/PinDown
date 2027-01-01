@@ -397,6 +397,9 @@ class Extra:
             return
         while "wait" in (r := self.look_up(link)) and not self._over.wait(5):
             pass                            # the order stands until the network is back
+        if "pan" in r:                      # a netdisk share: the user chooses the files
+            self._open_pan(r["pan"])
+            return
         if "error" in r or "wait" in r:
             self._pop("failed", 10, title=link.rsplit("/", 1)[-1] or link, error=r.get("error") or r["wait"])
             return

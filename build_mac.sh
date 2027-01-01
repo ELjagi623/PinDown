@@ -17,7 +17,7 @@ relay=""
 [ -f app/native/relay.dex ] && relay="--add-data app/native/relay.dex:app/native" || echo "app/native/relay.dex is missing."
 .venv/bin/python -m PyInstaller --noconfirm --clean --windowed --log-level ERROR --name PinDown --icon build/icon.icns \
   --osx-bundle-identifier app.pindown.mac --add-data "app/ui:app/ui" --add-data "app/strings.json:app" --add-data "app/libtorrent-license.txt:app" --add-data "extension:app/extension" \
-  $relay --exclude-module PIL --exclude-module tkinter pindown.py
+  $relay --collect-submodules app.netdisk --exclude-module PIL --exclude-module tkinter pindown.py
 app=dist/PinDown.app
 dmg="dist/PinDown-$version-mac-apple-silicon.dmg"
 plist="$app/Contents/Info.plist"
@@ -36,6 +36,8 @@ put CFBundleURLTypes:0:CFBundleURLSchemes:0 string pindown
 for l in en zh-Hans; do mkdir -p "$app/Contents/Resources/$l.lproj"; done
 echo 'NSLocalNetworkUsageDescription = "PinDown 需要连接已配对的设备，以便协同下载文件。";' > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+cp app/netdisk/LICENSE "$app/Contents/Resources/LICENSE-AGPL.txt"
+cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 # Signed for this computer only: Apple's own signature needs a paid developer account.
 codesign --force --deep --sign - "$app"
 rm -rf build/dmg "$dmg"

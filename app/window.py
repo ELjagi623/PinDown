@@ -14,6 +14,7 @@ import time
 import webview
 
 from . import __version__, after, bridge, checksum, core, extra, gone, guide, kinds, manager, net, orders, others, pages, places, scheme, sending, startup, taskbar, torrent, update
+from .netdisk import window as pan
 
 if sys.platform == "darwin":
     from . import mac
@@ -121,7 +122,7 @@ def _load():
     return s
 
 
-class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks):
+class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks, pan.Pan):
     """Everything the pages can ask for. Names starting with _ are not visible to them."""
 
     def __init__(self):
@@ -153,6 +154,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         self._list = manager.Manager(self._settings, self._ended)
         self._list.player.tell = self._player_says
         self._begin_extra()
+        self._begin_pan()
         self._update = update.Updater(self._updated, lambda: self._settings["updates"] == "on")
         self._extension = _extension_version()
         self._source, self._page = EXTENSION, os.path.join(HERE, "ui", "guide.html")
@@ -232,7 +234,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
                 mark = _clipboard_mark()
                 if mark != self._copied:
                     self._copied = mark
-                    link = None if _clipboard_private() else "\n".join(core.find_links(_clipboard()))
+                    text = "" if _clipboard_private() else _clipboard()
+                    link = "" if text and self._pan_copied(text) else "\n".join(core.find_links(text or ""))
                     if link and link != self._own and not (self._others and self._others.ours(link)) and not self._list.same(link):
                         threading.Thread(target=self._check, args=(link,), daemon=True).start()
             if self._tray:
@@ -354,6 +357,9 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             return
         if "wait" in r:
             r = {"error": r["wait"]}
+        if "pan" in r:                      # a netdisk share in a form the clipboard watcher did not see, such as thunder://
+            self._pan_offer(r["pan"])
+            return
         if "error" in r:
             # Links that lead nowhere are only worth a line in the window, never a pop-up.
             self._offer = {"link": core.links.hidden(link), "state": "bad", "error": r["error"]}
@@ -555,12 +561,18 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
 
     def _fetch_for_phone(self, link, name):
         """Somebody shared a link to PinDown on a phone: that is a clear order, so begin."""
+        share = self._pan_shares(link)
+        if share:                               # the user chooses the files here
+            self._open_pan(self._pan_share(share[0]))
+            return
         link = core.find_link(link) or link.strip()
         while "wait" in (r := self.look_up(link)) and not self._over.wait(5):
             pass                                # the order stands until the network is back
         if "wait" in r:
             return
-        if "error" in r:
+        if "pan" in r:
+            self._open_pan(r["pan"])
+        elif "error" in r:
             self._pop("failed", FAILED, title=self._t("from_device").format(name=name), error=r["error"])
         elif r["variants"] or r["torrent"] and r["count"] > 1:
             self._open_new(link)
@@ -571,13 +583,22 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
 
     def _open_new(self, link, more=None):
         """Many versions or files behind one link: let the user choose. `more`: {"name", "folder"} that were given with it."""
+        self._in_main(f"openNew({json.dumps(link)}, null, {json.dumps(more)})")
+
+    def _open_pan(self, share):
+        """The files of a netdisk share, {"key", "url", "code"}, for the user to choose from (pan.js)."""
+        self._pan_offered(share["url"])
+        self._in_main(f"openPan({json.dumps(share)})")
+
+    def _in_main(self, code):
+        """Bring up the main window and run this in it."""
         def show():
             end = time.time() + 20              # a browser or a phone may be faster than our own page
             self._show()
             self._main.events.loaded.wait(20)
             while self._main.evaluate_js("typeof settings") != "object" and time.time() < end:
                 time.sleep(0.1)
-            self._main.evaluate_js(f"openNew({json.dumps(link)}, null, {json.dumps(more)})")
+            self._main.evaluate_js(code)
         threading.Thread(target=show, daemon=True).start()
 
     # ---- downloads from the browser
@@ -630,6 +651,10 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         link, final = (core.links.unwrap(str(data.get(k) or "")) for k in ("url", "finalUrl"))
         if link.lower().startswith("ed2k:"):    # another program may know what to do with it
             return {"take": False}
+        share = not media and self._pan_of(link)
+        if share:                               # a netdisk share: the user chooses the files
+            self._open_pan(share)
+            return {"take": True}
         if link.lower().startswith("magnet:"):
             if data.get("private") is True:
                 self._list.visitors[self._list.address(link)] = _visitor(data)
@@ -924,6 +949,10 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
             if first:                       # the next card follows as soon as the file was checked
                 self._size_card(False)
                 return
+        elif mode == "offer" and c.get("state") == "netdisk":
+            self._offer = None
+            if first:
+                self._open_pan({"key": c["key"], "url": c["link"], "code": c["code"]})
         elif mode == "offer":
             if first and not c["variants"]:
                 self._offer = None
@@ -931,6 +960,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
                 if "id" in r:
                     self._pop("progress", PROGRESS, id=r["id"], title=c["title"])
                     return
+                self._open_new(c["link"])          # the window says what is wrong, and it can be tried again there
             else:
                 self._offer = None
                 self._open_new(c["link"])
@@ -1036,10 +1066,12 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
 
     def paste(self):
         text = _clipboard()
+        self._pan_shares(text)              # the code of a netdisk share stands beside its link
         return "\n".join(core.links_in(text)) or text[:2000]
 
     def links(self, text):
         """The links in a text that was pasted or dropped."""
+        self._pan_shares(text)
         return core.links_in(str(text))
 
     def own_copy(self, link):
@@ -1081,6 +1113,10 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         return os.path.normpath(os.path.join(self._list.folder_for(category), "" if files and getattr(files[0], "release", False) else sub))
 
     def look_up(self, link):
+        """What is behind a link; for a netdisk share {"pan": {"key", "url", "code"}}, and the netdisk's sheet takes over."""
+        share = self._pan_of(link)
+        if share:
+            return {"pan": share}
         try:
             sub, files = self._list.look_up(link)
         except core.UserError as e:
@@ -1091,7 +1127,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         names = [f.path.replace(os.sep, "/") for f in files]
         kind = self._list.category(link, files, sub)
         bt, release = bool(getattr(files[0], "torrent", "")), getattr(files[0], "release", False)
-        return {"title": (sub if bt or release else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
+        as_named = bt or release or getattr(files[0], "netdisk", "")
+        return {"title": (sub if as_named else sub.replace("_", "/", 1)) or names[0], "torrent": bt, "category": kind, "folder": self.folder_for(kind, link),
                 "files": [{"name": n, "size": f.size} for n, f in zip(names, files)], "count": len(files),
                 "stream": self._qualities(files[0]) if getattr(files[0], "stream", False) else None,
                 "size": sum(max(f.size, 0) for f in files), "variants": release or not bt and sum(n.lower().endswith(".gguf") for n in names) > 1,
@@ -1153,7 +1190,9 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         for link in links:
             r = self.add(link, None, None, None, folder, start=start, queue=queue)
             added, bad = added or r.get("id"), bad or r.get("error")
-        return {"id": added} if added else {"error": bad}
+        if not added:
+            return {"error": bad}
+        return {"id": added, "failed": bad} if bad else {"id": added}          # some came, and the rest is said
 
     def relink(self, id, link):
         try:
@@ -1569,7 +1608,7 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
 
     def _doze(self):
         """Without a window its page is let go after a while, and the card's as well when nothing is on its way."""
-        if not WINDOWS or self._leaving or not self._corner:
+        if not WINDOWS or self._leaving or not self._corner or self._pan_signing():     # a new page would take the cookies
             return
         moving = self._list.moving() or bool(self._list.unpacking)
         self._hidden = (self._hidden or time.time()) if self._away else 0.0
@@ -1623,6 +1662,8 @@ class Api(guide.Guide, sending.Sending, extra.Extra, gone.Gone, checksum.Checks)
         self._over.set()
         self.stop_test()
         self._update.close()
+        if self._pan_signing():
+            self._login.close()
         self._main.hide()                   # looks instant; saving may take a moment
         self.card_close()
         for g in (self._steam, self._others):

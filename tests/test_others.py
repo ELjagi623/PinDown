@@ -218,6 +218,14 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.browser("first")[0], {"take": True})
         self.assertEqual((self.ran, self.copied), ([], []))
 
+    def test_a_copied_link_that_cannot_be_added_is_not_dropped_in_silence(self):
+        self.api._check(T.BASE + "/file.bin?offer")
+        opened = []
+        self.api.add = lambda *a, **k: {"error": {"key": "no_connection", "values": {}}}
+        self.api._open_new = lambda link, more=None: opened.append(link)
+        self.api.card_press("first")
+        self.assertEqual((opened, self.api._card), ([T.BASE + "/file.bin?offer"], {}))
+
     def test_a_copied_link(self):
         url = T.BASE + "/file.bin?offer"
         self.api._check(url)

@@ -1,6 +1,6 @@
 "use strict";
 /* The small card in the corner: a copied link, a question, the progress of what was started here, or a finished file. */
-let card = {}, hideAt = 0, over = false, timer = 0;
+let card = {}, hideAt = 0, over = false, timer = 0, disk = "";        // disk: the netdisk of a copied share link
 
 const SIGN = {
   done: "M6.5 12.6l3.7 3.7 7.3-8.2", down: "M12 5.8v11.4M7.2 12.8l4.8 4.6 4.8-4.6", bad: "M12 6.6v6.6M12 17.2v.01",
@@ -9,7 +9,8 @@ const SIGN = {
 };
 /* orb: colour of the water, how full it is (0..1), the sign on it; a sign without `full` stands in a full orb. */
 const LOOK = {
-  offer: () => ({ sign: "down", title: card.title, left: contents(card), first: "download", second: "options" }),
+  offer: () => card.state === "netdisk" ? { sign: "down", title: t("pan_found", { name: disk }), left: card.code ? t("pan_code_is", { code: card.code }) : "", first: "pan_parse", second: "" }
+    : { sign: "down", title: card.title, left: contents(card), first: "download", second: "options" },
   browser: () => ({ sign: "down", clock: true, title: card.count > 1 ? t("files", { n: card.count }) : card.title, left: card.size ? size(card.size) : t("from_browser"), first: "download", second: "use_browser" }),
   wait: () => ({ full: .5, title: card.title, left: t("check_link"), first: "download", second: "" }),
   browser_keeps: () => ({ sign: "globe", title: card.title, left: t("browser_keeps"), first: "ok", second: "" }),
@@ -100,6 +101,7 @@ async function tick() {
     return;
   }
   const fresh = now.serial !== card.serial, empty = !card.mode;
+  if (fresh && now.state === "netdisk") disk = (await api.pan_list()).find?.((p) => p.key === now.key)?.name || "";
   if (fresh) hideAt = now.seconds ? Date.now() + now.seconds * 1000 : 0;
   card = now;
   lang = card.language;

@@ -57,6 +57,7 @@
 - **Hugging Face 和魔搭社区**：下载完整的模型、数据集或指定文件，也支持 hf-mirror.com。模型可直接保存到 LM Studio 或 Hugging Face 库读取的位置，下载后即可使用。这些文件和 GitHub Release 文件会按官方校验值进行校验。
 - **校验文件**：新建下载时可粘贴校验值（SHA-256、SHA-512、SHA-1 或 MD5），已下载的文件可用“校验文件…”核对。不一致的文件予以保留，但不会自动解压。
 - **FTP 和 FTPS**：下载 `ftp://` 和 `ftps://` 链接，服务器支持时分段下载并可断点续传。仅使用电脑下载。
+- **网盘链接**：解析百度网盘、夸克网盘、阿里云盘、迅雷云盘、UC 网盘、115 网盘、天翼云盘、移动云盘、123 云盘、PikPak 和光鸭网盘的链接。复制分享链接时弹窗询问是否解析；在 PinDown 中登录对应网盘后选择文件下载。部分网盘限制单条连接的速度，PinDown 会同时建立多条连接。部分分享文件需先转存到网盘的 PinDown 文件夹才能下载。网盘功能尚未逐一使用真实账号验证。
 - **文件页面**：粘贴 GitHub Release 页面后可选择需要下载的文件，也可直接粘贴 Google Drive 和 Dropbox 的文件分享链接。
 - **常用功能**：剪贴板链接识别、按类型分类保存、ZIP、RAR、7z 自动解压（含分卷）、悬浮球显示速度，以及全部完成后睡眠或关机。
 - **自动更新**：Windows 程序、安卓 App 和浏览器扩展均可自动更新。在 Mac 上，PinDown 会打开下载页面。
@@ -234,6 +235,7 @@ PinDown.exe /d 链接 /p 文件夹 /f 文件名 /n
 - 对于非私有种子，PinDown 还会向公共 Tracker 查询参与者。与任何 Tracker 一样，它们会获知此电脑的公网 IP 地址和种子的标识。在获取种子信息之前，可能无法判断磁力链接是否属于私有种子；此时按公开种子处理，但其 Tracker 地址包含个人密钥的除外。一旦确认为私有种子，PinDown 会立即从公共 Tracker 注销。列表每月从公开项目 [ngosang/trackerslist](https://github.com/ngosang/trackerslist) 更新一次。两项功能均可在**设置 > 高级**中关闭。
 - 边下边播时，PinDown 通过本机上一个包含随机密钥的地址向播放器提供文件，其他电脑和网页无法打开该地址。
 - 检查更新时仅向 GitHub 请求一个公开文件，可在设置中关闭。
+- 网盘登录在各网盘的网页中完成，PinDown 只保存登录后得到的凭据，不保存密码。凭据保存在本机（Windows 针对当前用户账户加密，Mac 为仅当前用户可读的文件），只发送给对应网盘，不发送到手机或其他电脑。百度网盘的授权使用 OpenList 项目的应用 ID。
 
 ## 从源码构建
 
@@ -251,8 +253,10 @@ python pindown.py        # 运行
 
 Copyright (C) 2026 PinDown contributors。PinDown 是自由软件，以 [GNU 通用公共许可证第 3 版](LICENSE)（GPL 3.0）发布，不提供任何担保。允许使用、修改和分发，包括收费分发；分发 PinDown 或其修改版本时，须以相同许可证提供源代码。
 
+网盘功能（`app/netdisk`）依据 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) 和 [LinkSwift](https://github.com/hmjz100/LinkSwift) 编写，以 [GNU Affero 通用公共许可证第 3 版](app/netdisk/LICENSE)（AGPL 3.0）发布；两种许可证的第 13 条允许二者合并。其他第三方组件见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
 1.2.0 及更早版本以 MIT 许可证发布。随附字体仍适用 SIL 开放字体许可证。
 
 ## 致谢
 
-PinDown 使用了 [pywebview](https://pywebview.flowrl.com)、[libtorrent](https://libtorrent.org)、[Inter](https://github.com/rsms/inter) 和[思源黑体](https://github.com/adobe-fonts/source-han-sans)。
+网盘功能参考了 [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)、[LinkSwift](https://github.com/hmjz100/LinkSwift) 和 [OpenList](https://github.com/OpenListTeam/OpenList)。PinDown 使用了 [pywebview](https://pywebview.flowrl.com)、[libtorrent](https://libtorrent.org)、[Inter](https://github.com/rsms/inter) 和[思源黑体](https://github.com/adobe-fonts/source-han-sans)。

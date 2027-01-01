@@ -57,6 +57,7 @@ On a network limited to about 4 MB/s per device, 228 MB took 38 seconds with one
 - **Hugging Face and ModelScope**: downloads whole models and datasets or selected files, also from hf-mirror.com. Models can be saved directly where LM Studio or the Hugging Face library looks for them, ready to use. Files are checked against their published checksums, as are GitHub release files.
 - **File verification**: paste a checksum (SHA-256, SHA-512, SHA-1 or MD5) for a new download, or check a finished file with **Verify file…**. A file that does not match is kept but not unpacked.
 - **FTP and FTPS**: downloads `ftp://` and `ftps://` links in segments where the server allows it, with resume. Only the computer takes part.
+- **Netdisk links**: opens links of Baidu Netdisk, Quark, Aliyun Drive, Xunlei, UC, 115, Tianyi Cloud, China Mobile Cloud, 123, PikPak and Guangya. When a sharing link is copied, PinDown asks whether to open it; sign in to the netdisk in PinDown and select the files. Some netdisks limit the speed of each connection, so PinDown opens many. Some shared files are first saved to a PinDown folder in your netdisk. Not every netdisk has been tried with a real account yet.
 - **Pages of files**: paste a GitHub release page and select its files, or paste the sharing link of a file on Google Drive or Dropbox.
 - **Everyday tools**: clipboard detection, sorting by file type, extraction of ZIP, RAR and 7z archives (split ones too), a floating speed indicator, and sleep or shutdown when all downloads are complete.
 - **Automatic updates** for the Windows program, the Android app and the browser extension. On a Mac, PinDown opens the download page.
@@ -234,6 +235,7 @@ Pages of other cloud drives and ed2k links are not supported; downloads from clo
 - To play a file during its download, PinDown makes it available to the player at an address on this computer that contains a random key. Other computers and web pages cannot open it.
 - For the Steam option, PinDown reads the log files that Steam keeps on this computer, to see whether the setting was accepted and which game is being downloaded. Nothing from them is stored or sent, apart from the name of the game, which is shown on the devices that assist.
 - Update checks request a public file from GitHub and can be turned off in Settings.
+- You sign in to a netdisk on its own web page. PinDown keeps what the sign-in yields, never the password. It is stored on this computer (encrypted by Windows for your user account; on a Mac in a file only your user can read), sent only to that netdisk and never to a phone or another computer. The sign-in to Baidu Netdisk uses the application ID of the OpenList project.
 
 ## Building from source
 
@@ -251,8 +253,10 @@ On a Mac with Apple silicon, `./build_mac.sh` creates `dist/PinDown.app` and a d
 
 Copyright (C) 2026 PinDown contributors. PinDown is free software under the [GNU General Public License, version 3](LICENSE), without any warranty. It may be used, changed and distributed, also for a fee; anyone who distributes it or a changed version must provide the source code under the same license.
 
+The netdisk support (`app/netdisk`) follows [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader) and [LinkSwift](https://github.com/hmjz100/LinkSwift) and is licensed under the [GNU Affero General Public License, version 3](app/netdisk/LICENSE); section 13 of both licenses allows the two to be combined. Other third-party components are listed in the [third-party notices](THIRD_PARTY_NOTICES.md).
+
 Versions up to 1.2.0 were released under the MIT License. The bundled fonts remain under the SIL Open Font License.
 
 ## Acknowledgements
 
-PinDown uses [pywebview](https://pywebview.flowrl.com), [libtorrent](https://libtorrent.org), [Inter](https://github.com/rsms/inter) and [Source Han Sans](https://github.com/adobe-fonts/source-han-sans).
+The netdisk support follows [GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader), [LinkSwift](https://github.com/hmjz100/LinkSwift) and [OpenList](https://github.com/OpenListTeam/OpenList). PinDown uses [pywebview](https://pywebview.flowrl.com), [libtorrent](https://libtorrent.org), [Inter](https://github.com/rsms/inter) and [Source Han Sans](https://github.com/adobe-fonts/source-han-sans).

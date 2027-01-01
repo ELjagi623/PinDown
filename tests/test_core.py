@@ -31,6 +31,7 @@ core.PIECE_MIN = core.PIECE_MAX = 256 * 1024
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     delay, cut, expired, wrong, slow, starts = 0, 0.0, set(), False, 0, 0
+    busy = (0, 0.0)             # parts from this byte on are refused until this time
     line, turn, gate = 0, 0.0, threading.Lock()     # bytes per second for everybody together
     asked = []
 
@@ -69,6 +70,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         lo, hi = int(m[1]), min(int(m[2]), len(DATA) - 1)
         Site.starts += hi > lo
         Site.asked.append((lo, hi))
+        if Site.busy[0] and lo >= Site.busy[0] and time.time() < Site.busy[1]:
+            return self.reply(503)
         body = DATA[lo:hi + 1]
         if Site.wrong and lo:
             body = bytes(len(body))
@@ -121,7 +124,7 @@ _real_range = core.range_command
 class Tests(unittest.TestCase):
     def setUp(self):
         Site.delay, Site.cut, Site.expired, Site.wrong, Site.slow, Site.line = 0, 0.0, set(), False, 0, 0
-        Site.asked, core.helpers[:] = [], []
+        Site.asked, core.helpers[:], Site.busy = [], [], (0, 0.0)
         self.phones = ["fake"]
         core.find_phones = lambda: (list(self.phones), "test")
         core.wake = lambda serial, asleep=False: None
@@ -257,6 +260,15 @@ class Tests(unittest.TestCase):
             self.assertEqual(d.error.key, "not_found")
         finally:
             core.SITE_PATIENCE = old
+
+    def test_a_part_that_stays_refused_while_others_bring_data_is_not_a_failure(self):
+        big = 4 * 1024 * 1024
+        with mock.patch.multiple(core, PIECE_MIN=big, PIECE_MAX=big, WORKERS=2, SITE_PATIENCE=2):
+            Site.slow = 0.008                       # the other part takes longer than the site's patience
+            Site.busy = big, time.time() + 4.5
+            d = self.get(mode="off")
+        self.check(d)
+        self.assertGreaterEqual(sum(lo == big for lo, hi in Site.asked), 3)     # refused, refused again, then served
 
     def test_same_download_twice_at_once_is_refused(self):
         Site.delay = 0.5
