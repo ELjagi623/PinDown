@@ -370,6 +370,8 @@ class Wireless:
         self.here = {}                      # phone id -> {"address", "seen", "asked", "until", "no"}; `until`: when it counts as gone
         self.cables = {}                    # phone id -> {"serial", "address", "no"} for phones on the cable
         self.asked_cable = {}               # serial -> (phone id or "", when)
+        self.removed = set()                # ids of phones the user has taken away: they are not paired again by themselves
+        self.installing = threading.Lock()  # one pairing over the cable at a time
         self.renewed = set()                # serials that were given a newer app, or refused it
         self.on, self.quiet = False, 0.0    # may the radios be used? Not before this time.
         self.got, self.first = 0, None      # what came by radio since when, to see if it is worth it
@@ -397,12 +399,14 @@ class Wireless:
             phones = {str(i): dict(p) for i, p in saved["phones"].items() if Keys(p["code"])}
             self.next, self.secret, self.phones = Keys(saved["next"]), bytes.fromhex(saved["secret"])[:10], phones
             self.open_, self.on = bool(saved.get("open")), saved.get("on") is True
+            self.removed = {str(i) for i in saved.get("removed") or ()}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
 
     def _save(self):
         with self.lock:
-            data = {"next": self.next.code, "secret": self.secret.hex(), "phones": self.phones, "open": self.open_, "on": self.on}
+            data = {"next": self.next.code, "secret": self.secret.hex(), "phones": self.phones, "open": self.open_, "on": self.on,
+                    "removed": sorted(self.removed)}
             try:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 with open(self.path + ".new", "w", encoding="utf-8") as f:
@@ -428,6 +432,8 @@ class Wireless:
             for i in [device.split(":")[-1]] if device else list(self.phones):
                 p, there = self.phones.pop(i, None), self.cables.get(i) or self.here.get(i)
                 self.here.pop(i, None)
+                if p:
+                    self.removed.add(i)
                 if p and there:
                     threading.Thread(target=self._once, args=(Keys(p["code"]), there["address"], {"do": "bye"}), daemon=True).start()
             self.secret = secrets.token_bytes(10)
@@ -782,6 +788,7 @@ class Wireless:
                     now = time.time()
                     with self.lock:
                         self.phones[id] = {"name": name, "code": keys.code, "address": address}
+                        self.removed.discard(id)
                         self.here[id] = {"address": address, "seen": now, "asked": now, "until": now + FAR, "no": ""}
                         self.found.pop(id, None)
                     self._save()
@@ -799,16 +806,19 @@ class Wireless:
     # ---- phones on the cable
 
     def _cables(self):
-        """Reach the app on every paired phone that core sees on the cable."""
+        """Reach the app on every paired phone that core sees on the cable, and pair those that have it but are not."""
         plugged = {s for s, note in dict(getattr(core, "plugged", {})).items() if note != "phone_unauthorized"}
         for id, c in list(self.cables.items()):
             if c["serial"] not in plugged or id not in self.phones or time.time() - c["seen"] > 12:
                 self._unplug(id)
         for s in plugged - {c["serial"] for c in self.cables.values()}:
             id, when = self.asked_cable.get(s, ("", 0))
-            if time.time() - when > (5 if id in self.phones else 300):      # the question also wakes a sleeping app
+            # The question also wakes a sleeping app.
+            if time.time() - when > (5 if id in self.phones else 300 if id in self.removed else 30):
                 m = re.search(r'data="id:(\w+)', core.adb("-s", s, "shell", f"am broadcast -n {APP}/.Pair", timeout=8))
                 self.asked_cable[s] = id, _ = m.group(1) if m else "", time.time()
+                if id and id not in self.phones and id not in self.removed:
+                    self._adopt(s)
                 if id in self.phones:
                     port = core.adb("-s", s, "forward", "tcp:0", f"tcp:{PORT}", timeout=8).strip()
                     if port.isdigit():
@@ -1011,6 +1021,7 @@ class Wireless:
             old, before = self.phones.get(id), dict(self.phones.get(id) or {})
             if keys.code == self.next.code:                     # a new phone, or a known one that was paired again
                 self.phones[id] = {"name": name, "code": keys.code}
+                self.removed.discard(id)
                 self.next = Keys(_new_code())
                 self.meeting = {"state": "done", "name": name, "kind": "android", "code": ""}        # the sheet says so
             elif not old or old["code"] != keys.code:           # a copy of the code on another phone
@@ -1047,7 +1058,40 @@ class Wireless:
         if os.path.exists(apk):
             core.adb("-s", serial, "install", "-r", "-g", apk, timeout=120)
 
+    def _adopt(self, serial):
+        """A phone on the cable has the app but is not paired: pair it over the cable without asking; on the phone the user
+        has allowed this computer in already. Not while something is downloaded: the phone helps through its own curl then,
+        and would be interrupted."""
+        if core.together or not self.installing.acquire(blocking=False):
+            return
+        try:
+            # Android lets an app that is not in front start working only if it is exempt from saving power.
+            core.adb("-s", serial, "shell", f"dumpsys deviceidle whitelist +{APP}", timeout=8)
+            self._pair_cable(serial)
+        finally:
+            self.installing.release()
+
+    def _pair_cable(self, serial):
+        """Give the app on this phone a code through the cable. False if it did not take it."""
+        code = _new_code()
+        radio = "true" if self.on else "false"          # otherwise the app switches Bluetooth on
+        m = re.search(r"paired id:(\w+)", core.adb("-s", serial, "shell", f"am broadcast -n {APP}/.Pair --es code {code} --ez radio {radio}"))
+        if not m:
+            return False
+        name = core.adb("-s", serial, "shell", "settings get global device_name; getprop ro.product.model").strip().splitlines()
+        with self.lock:
+            self.phones[m.group(1)] = {"name": next((n.strip()[:40] for n in name if n.strip() not in ("", "null")), "Android"), "code": code}
+            self.removed.discard(m.group(1))
+            self.asked_cable.pop(serial, None)
+        self._save()
+        core.forget_phone(serial)                       # from now on the app helps, not the phone's curl
+        return True
+
     def install(self, serial):
+        with self.installing:
+            self._install(serial)
+
+    def _install(self, serial):
         apk = os.path.join(HERE, "PinDown.apk")
         if not os.path.exists(apk):
             raise core.UserError("app_missing")
@@ -1058,15 +1102,8 @@ class Wireless:
         core.adb("-s", serial, "shell", f"dumpsys deviceidle whitelist +{APP}; "
                  f"cmd appops set {APP} POST_NOTIFICATION allow; am start -n {APP}/.MainActivity")
         time.sleep(1.5)                         # a new app has to be opened once before it may receive anything
-        code = _new_code()
-        m = re.search(r"paired id:(\w+)", core.adb("-s", serial, "shell", f"am broadcast -n {APP}/.Pair --es code {code}"))
-        if not m:
+        if not self._pair_cable(serial):
             raise core.UserError("app_refused")
-        name = core.adb("-s", serial, "shell", "settings get global device_name; getprop ro.product.model").strip().splitlines()
-        with self.lock:
-            self.phones[m.group(1)] = {"name": next((n.strip()[:40] for n in name if n.strip() not in ("", "null")), "Android"), "code": code}
-            self.asked_cable.pop(serial, None)
-        self._save()
 
 
 def _look(info):

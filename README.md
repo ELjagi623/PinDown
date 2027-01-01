@@ -118,6 +118,8 @@ If the phone is not listed, select **Phone not listed** and enter the pairing co
 2. Connect the phone and select **Allow** on it.
 3. Select **Install app**. The app wakes the phone when it is needed and shows a notification when a download starts.
 
+A phone that already has the app is paired by itself when it is connected by cable and USB debugging is allowed. A phone that was removed on the computer is not added again by itself.
+
 For the cable, PinDown downloads Android Platform Tools from Google. HarmonyOS 5 and later are not supported.
 
 > [!TIP]

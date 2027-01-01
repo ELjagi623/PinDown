@@ -8,7 +8,7 @@
     <string name="off">已停用</string>
     <string name="off_note">仅使用电脑下载</string>
     <string name="not_paired">未配对</string>
-    <string name="not_paired_note">在电脑端 PinDown 中选择“添加设备 > Android”。两台设备须连接同一 Wi-Fi，请保持此页面打开。</string>
+    <string name="not_paired_note">在电脑端 PinDown 中选择“添加设备 > Android”。两台设备须连接同一 Wi-Fi，请保持此页面打开。使用数据线时无需同一 Wi-Fi：启用 USB 调试并连接电脑，即可自动配对。</string>
     <string name="pair">配对</string>
     <string name="paired">已配对</string>
     <string name="bad_code">配对码不完整</string>

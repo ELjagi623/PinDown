@@ -441,6 +441,50 @@ class WirelessTests(unittest.TestCase):
             core.adb = real
             core.plugged = {}
 
+    def test_cable_pairs_by_itself(self):
+        """The app on a phone at the cable is paired without a click. Not while something is downloaded, and not again after the
+        user has taken the phone away."""
+        folder = tempfile.mkdtemp()
+        folders.append(folder)
+        w = W.Wireless(os.path.join(folder, "phone.json"))
+        w.air = False
+        p = Phone(W._new_code())
+        asked = []
+        real = core.adb, core.plugged, core.together
+
+        def adb(*a, timeout=0):
+            asked.append(a)
+            if "--es code" in a[-1]:
+                code = a[-1].split("--es code ")[1].split()[0]
+                p.key = hashlib.sha256(b"PinDown pair " + code.encode()).digest()
+                return 'result=0, data="paired id:phone1"'
+            if "am broadcast" in a[-1]:
+                return 'result=0, data="id:phone1"'
+            if "device_name" in a[-1]:
+                return "Pretended\nModel\n"
+            return str(p.port) if a[2:4] == ("forward", "tcp:0") else ""
+        codes = lambda: [a[-1] for a in asked if "--es code" in a[-1]]
+        core.adb, core.plugged, core.together = adb, {"SERIAL": "phone_ready"}, True
+        try:
+            w._cables()
+            assert not w.names and not codes(), "paired in the middle of a download"
+            core.together, w.asked_cable = False, {}
+            w._cables()
+            assert w.names == {"phone1": "Pretended"} and len(codes()) == 1, w.names
+            assert codes()[0].endswith("--ez radio false"), "the app would switch Bluetooth on"
+            assert until(lambda: w.look()[0] == ["air:phone1"]), w.look()
+            w.forget("air:phone1")
+            assert until(lambda: p.unpaired)
+            w._cables()
+            again = W.Wireless(w.path)                      # remembered after a restart
+            again._cables()
+            assert not w.names and not again.names and len(codes()) == 1, "a phone that was taken away came back"
+            assert again._pair_cable("SERIAL") and not again.removed, "set up again by the user"
+            assert W.Wireless(w.path).names == {"phone1": "Pretended"} and not W.Wireless(w.path).removed
+        finally:
+            core.adb, core.plugged, core.together = real
+            p.close()
+
 
 if __name__ == "__main__":
     unittest.main()

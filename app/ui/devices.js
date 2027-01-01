@@ -185,6 +185,13 @@ async function followPairing() {
   $("#use-cable").hidden = !p.ios;
   cable = p.cable.find((c) => c.note !== "phone_unauthorized") || p.cable[0];
   put($("#usb-note"), cable ? called({ name: cable.name }) + comma() + t(cable.note) : t("use_usb_note"));
+  const usb = $("#use-usb"), first = !!cable && !cable.app;      // a phone at the cable that is not set up yet: that way comes first
+  if (first !== (usb.parentElement.id === "usb-first")) {
+    const old = $("#pair").offsetHeight;
+    $(first ? "#usb-first" : "#android-gos").append(usb);
+    $("#usb-first").hidden = !first;
+    grow(old);
+  }
   for (const box of $$("#pair .mine")) {
     const own = p.known.filter((d) => d.own && d.kind === box.dataset.kind), was = JSON.stringify([own, lang]);
     if (box.dataset.was === was) continue;

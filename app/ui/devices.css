@@ -27,6 +27,7 @@
 .go svg { flex: none; width: 18px; height: 18px; color: var(--soft); }
 .gos { margin-top: 10px; border-top: 1px solid var(--line); }
 #pair .gos .line { min-height: 48px; }
+#usb-first { margin: 0 0 12px; border-top: 0; border-bottom: 1px solid var(--line); }
 #pair [data-page="web"] .line { border-top: 1px solid var(--line); }
 #pair .back { align-self: flex-start; flex: none; display: flex; align-items: center; gap: 2px; margin-left: -8px; padding: 0 8px 0 0; }
 #pair .back svg { width: 20px; height: 20px; }

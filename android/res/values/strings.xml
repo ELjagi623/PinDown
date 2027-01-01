@@ -8,7 +8,7 @@
     <string name="off">Disabled</string>
     <string name="off_note">Downloads on the computer only</string>
     <string name="not_paired">Not paired</string>
-    <string name="not_paired_note">In PinDown on the computer, select “Add a device” > “Android”. Both devices must use the same Wi-Fi. Keep this screen open.</string>
+    <string name="not_paired_note">In PinDown on the computer, select “Add a device” > “Android”. Both devices must use the same Wi-Fi. Keep this screen open. With a USB cable, no shared Wi-Fi is needed: turn on USB debugging and connect the phone to pair automatically.</string>
     <string name="pair">Pair</string>
     <string name="paired">Paired</string>
     <string name="bad_code">Incomplete pairing code</string>
